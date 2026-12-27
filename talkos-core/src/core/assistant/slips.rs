@@ -357,13 +357,31 @@ fn meant_by(low: &[String], i: usize) -> Vec<String> {
         .take(3)
         .map(|(_, target)| target.to_string())
         .collect();
-    if meant.is_empty() {
+    // "Invoice" is one word, and no "in voice".
+    if meant.is_empty() && !is_whole(word) {
         meant.extend(STARTS.iter().find_map(|start| {
             let rest = word.strip_prefix(start)?;
             (rest.len() > 2 && targets().contains_key(rest)).then(|| format!("{start} {rest}"))
         }));
     }
     meant
+}
+
+/// Real words that begin with another one, for a computer without a list.
+const WHOLE: &[&str] = &[
+    "invoice",
+    "inside",
+    "onscreen",
+    "onset",
+    "offset",
+    "offside",
+    "offscreen",
+    "showtime",
+    "turnkey",
+];
+
+fn is_whole(word: &str) -> bool {
+    WHOLE.contains(&word.trim_end_matches('s')) || in_their_language(word)
 }
 
 /// Same letters first, then fewer slips, the same start, and the likelier word.
@@ -417,6 +435,14 @@ fn targets() -> &'static HashMap<&'static str, usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_whole_word_is_not_taken_apart() {
+        for whole in ["open my invoice", "find the invoices", "the mouse offset"] {
+            assert_eq!(likeliest(whole), None, "{whole}");
+        }
+        assert_eq!(likeliest("openfirefox").as_deref(), Some("open firefox"));
+    }
 
     #[test]
     fn slips_are_read_as_what_was_meant() {

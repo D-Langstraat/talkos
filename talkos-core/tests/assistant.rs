@@ -10240,3 +10240,64 @@ fn everyday_jobs_ask_once() {
     assert_eq!(most(|w| w.1), Some(1), "{worst:?}");
     assert!(most(|w| w.2) <= Some(1), "{worst:?}");
 }
+
+/// A home with a few files, and what opens for each sentence.
+fn what_opens(table: &str) -> Vec<String> {
+    const FILES: [&str; 12] = [
+        "Desktop/1999.txt",
+        "Desktop/Screenshot 1999-12-31.png",
+        "Desktop/boiler.md",
+        "Documents/recipes.odt",
+        "Documents/lease.pdf",
+        "Documents/guest list.txt",
+        "Downloads/ticket.pdf",
+        "Downloads/invoice-march.xlsx",
+        "Pictures/porch.jpg",
+        "Videos/recital.mp4",
+        "Music/lullaby.mp3",
+        "../drives/STICK/plans.docx",
+    ];
+    let mut s = setup(&[]);
+    std::fs::create_dir_all(s.home.parent().unwrap().join("drives/STICK")).unwrap();
+    for file in FILES {
+        std::fs::create_dir_all(s.home.join(file).parent().unwrap()).unwrap();
+        s.write(file, "x");
+    }
+    let mut wrong = Vec::new();
+    for line in table.lines().filter(|l| !l.starts_with('#')) {
+        let (text, wanted) = line.split_once('\t').unwrap();
+        let before = s.pretended().len();
+        let reply = s.say(text);
+        let ran = s.pretended()[before..].join(" | ");
+        let base = |file: &str| file.rsplit('/').next().unwrap().to_string();
+        let opened = FILES.iter().filter(|f| ran.contains(&base(f))).count();
+        let right = match wanted {
+            "-" => opened == 0 && !reply.text.is_empty(),
+            "?" => opened == 0 && reply.choices.len() > 1,
+            file => opened == 1 && ran.contains(&base(file)),
+        };
+        if !right {
+            wrong.push(format!("{text}: {} [{ran}]", reply.text));
+        }
+    }
+    wrong
+}
+
+#[test]
+fn a_kind_a_place_and_a_wrong_ending_still_find_the_file() {
+    let wrong = what_opens(include_str!("people/open_a_file.tsv"));
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn zz_try() {
+    let mut s = setup(&[]);
+    for f in ["Downloads/invoice-march.xlsx", "Pictures/porch.jpg"] { s.write(f, "x"); }
+    let Ok(t) = std::env::var("TRY") else { return };
+    for text in t.split('|') {
+        let r = s.say(text);
+        println!("{text} => {} {:?} {:?}", r.text, r.choices, s.pretended());
+    }
+    let log = s.home.parent().unwrap().join("data");
+    println!("{}", std::process::Command::new("sh").arg("-c").arg(format!("cat {}/*.log {}/logs/* 2>/dev/null | cut -c1-300", log.display(), log.display())).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap());
+}

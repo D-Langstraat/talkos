@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use chrono::{Datelike, Local, NaiveDate, NaiveTime, TimeZone, Weekday};
 
+use super::as_background;
 use super::engine::{Assistant, OnProgress, Session, MANY_FILES};
 use super::one_color;
 use super::reply::{Progress, Reply};
@@ -2121,26 +2122,21 @@ impl Assistant {
         if !self.parts.desktop.has_preferences() {
             return Reply::sorry(t!("everyday.i_dont_know_where_this_desktop"));
         }
-        let direct = self.parts.home.join(paths::expand_home(name));
-        let picture = if direct.is_file() {
-            Some(direct)
-        } else {
-            let query = Query {
-                words: name.split_whitespace().map(str::to_string).collect(),
-                kind: Some(Kind::Picture),
-                ..Query::default()
-            };
-            find::search(&self.parts.home, &query, 1)
-                .pop()
-                .map(|hit| hit.path)
-        };
-        let Some(picture) = picture else {
+        let Some(picture) = self.picture_called(name) else {
             return Reply::missed(t!("everyday.i_cant_find_a_picture_called", name = name));
         };
         self.use_picture(&picture)
     }
 
     pub(super) fn use_picture(&mut self, picture: &Path) -> Reply {
+        if !self.parts.desktop.has_preferences() {
+            return Reply::sorry(t!("everyday.i_dont_know_where_this_desktop"));
+        }
+        let copy = match self.keep_as_background(picture) {
+            Ok(copy) => copy,
+            Err(e) => return Reply::sorry(t!("get_picture.not_saved", e = e)),
+        };
+        let picture = copy.as_deref().unwrap_or(picture);
         let address: Vec<String> = picture
             .to_string_lossy()
             .split('/')
@@ -2148,8 +2144,14 @@ impl Assistant {
             .collect();
         let address = format!("'file://{}'", address.join("/"));
         let shown = paths::friendly(picture);
+        let name = picture.file_name().unwrap_or_default().to_string_lossy();
+        let says = match copy.is_some() {
+            true => t!("as_background.is_it_and_is_kept", name = name),
+            false => t!("everyday.is_your_background_now", shown = shown),
+        };
+        let undo = copy.as_deref().map(as_background::without);
         self.background(
-            &t!("everyday.is_your_background_now", shown = shown),
+            &says,
             t!("everyday.the_desktop_didnt_take_that_picture"),
             &[
                 ("picture-uri", &address),
@@ -2157,6 +2159,7 @@ impl Assistant {
                 // After a plain color, no picture shows until this says how.
                 ("picture-options", "'zoom'"),
             ],
+            undo.into_iter().collect(),
         )
     }
 
@@ -2174,10 +2177,17 @@ impl Assistant {
                 ("color-shading-type", "'solid'"),
                 ("picture-options", "'none'"),
             ],
+            Vec::new(),
         )
     }
 
-    fn background(&mut self, says: &str, refused: &str, values: &[(&str, &str)]) -> Reply {
+    fn background(
+        &mut self,
+        says: &str,
+        refused: &str,
+        values: &[(&str, &str)],
+        undo: Vec<String>,
+    ) -> Reply {
         let schema = "org.gnome.desktop.background";
         let mut set = Vec::new();
         for (key, value) in values {
@@ -2196,7 +2206,7 @@ impl Assistant {
                 after: (*value).to_string(),
             });
         }
-        self.remember_change(says, "background".to_string(), set, Vec::new())
+        self.remember_change(says, "background".to_string(), set, undo)
             .in_a_word(t!("few_words.done"), "")
     }
 

@@ -56,26 +56,82 @@ fn a_free_picture_comes_after_one_yes_and_says_where_from() {
     );
     assert!(server.requests().is_empty(), "nothing goes out unasked");
     let reply = s.say("1");
-    let file = s.home.join("Desktop/red barn.png");
-    assert!(file.is_file(), "{reply:?}");
+    // It is only seen. Nothing lies anywhere in their folders.
+    assert!(reply.text.contains("isn't saved"), "{reply:?}");
+    let in_theirs = |s: &Setup| -> Vec<String> {
+        ["Desktop", "Pictures", "Downloads", "Documents"]
+            .iter()
+            .flat_map(|name| std::fs::read_dir(s.home.join(name)).unwrap().flatten())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect()
+    };
+    assert_eq!(in_theirs(&s), Vec::<String>::new());
+    let labels: Vec<&str> = reply.choices.iter().map(|c| c.label.as_str()).collect();
+    assert_eq!(labels, ["Open it", "Save as…", "Save to Desktop"]);
+    let file = PathBuf::from(&reply.pictures[0].path);
+    assert!(file.is_file() && file.ends_with("red barn.png"));
     let whose = reply.credit.as_deref().unwrap_or_default();
     assert_eq!(whose, "Wikimedia Commons · Ada Low, CC BY 4.0");
     // It is seen in the answer, and opens when someone wants it bigger.
     assert_eq!(reply.pictures.len(), 1);
-    assert_eq!(reply.pictures[0].path, file.to_string_lossy());
     assert!(!reply.step_aside);
-    assert!(
-        reply.choices.iter().any(|c| c.label == "Open it"),
-        "{reply:?}"
-    );
+    let save = reply.choices[2].say.clone();
     // The page that said it was a picture isn't kept, and the one with both
     // words in its name comes first.
-    let about = reply.details.clone().unwrap();
+    let about = reply.all_details.clone().unwrap();
     assert!(about.contains("Red barn in snow"), "{about}");
-    // Another one lands beside it.
-    let reply = s.say("another one");
-    assert!(reply.text.contains("red barn (2).png"), "{reply:?}");
-    assert!(reply.details.unwrap().contains("Old red barn"));
+    // One press keeps it.
+    assert!(s.say(&save).ok);
+    assert_eq!(in_theirs(&s), ["red barn.png"]);
+    // Something else in between, and it still knows which picture.
+    s.say("volume up");
+    let reply = s.say("another picture");
+    assert!(reply.all_details.clone().unwrap().contains("Old red barn"), "{reply:?}");
+    assert_eq!(in_theirs(&s), ["red barn.png"]);
+}
+
+#[test]
+fn a_shown_picture_becomes_the_background_by_asking() {
+    for said in [
+        "make it my background",
+        "make the red barn jpg my background",
+        "set my wallpaper to the red barn picture",
+    ] {
+        let (mut s, _server) = with_pictures();
+        for name in ["picture-uri", "picture-uri-dark", "picture-options"] {
+            let key = format!("org.gnome.desktop.background {name}");
+            let old = "'old'".to_string();
+            s.runner.settings.lock().unwrap().insert(key, old);
+        }
+        s.say("always look things up without asking me");
+        s.say("find a picture of a red barn");
+        s.say("volume up");
+        let reply = s.say(said);
+        assert!(reply.ok && !reply.missed, "{said}: {reply:?}");
+        let kept = s.home.join(".local/share/backgrounds/red barn.png");
+        assert!(kept.is_file(), "{said}: {reply:?}");
+        assert!(reply.text.contains("red barn.png"), "{said}: {reply:?}");
+        let back = s.say("undo");
+        assert!(back.ok, "{said}: {back:?}");
+        assert!(s.pretended().join("\n").contains("gio trash") || !kept.exists(), "{said}: {back:?} {:?}", s.pretended().last());
+    }
+    let (mut s, _server) = with_pictures();
+    let reply = s.say("make the blue barn picture my background");
+    assert!(reply.text.contains("no picture called blue barn"), "{reply:?}");
+    assert!(reply.choices[0].say.contains("as my background"));
+}
+
+#[test]
+fn several_are_saved_with_one_press() {
+    let (mut s, _server) = with_pictures();
+    s.say("always look things up without asking me");
+    let reply = s.say("show me two pictures of a red barn");
+    assert_eq!(reply.pictures.len(), 2, "{reply:?}");
+    assert_eq!(reply.choices[0].label, "Save all to Desktop");
+    assert_eq!(std::fs::read_dir(s.home.join("Desktop")).unwrap().count(), 0);
+    let press = reply.choices[0].say.clone();
+    assert!(s.say(&press).ok);
+    assert_eq!(std::fs::read_dir(s.home.join("Desktop")).unwrap().count(), 2);
 }
 
 #[test]
@@ -132,7 +188,7 @@ fn a_site_that_was_busy_for_a_moment_still_brings_it() {
     std::fs::create_dir_all(s.home.join("Desktop")).unwrap();
     s.say("always look things up without asking me");
     let reply = s.say("get me a picture of a red barn");
-    assert!(s.home.join("Desktop/red barn.png").is_file(), "{reply:?}");
+    assert_eq!(reply.pictures.len(), 1, "{reply:?}");
 }
 
 #[test]
@@ -152,8 +208,7 @@ fn a_number_is_the_button_in_sight() {
         let (mut s, _server) = with_pictures();
         s.say(before);
         s.say("get me a picture of a red barn");
-        s.say("1");
-        assert!(s.home.join("Desktop/red barn.png").is_file(), "{before}");
+        assert_eq!(s.say("1").pictures.len(), 1, "{before}");
     }
 }
 
@@ -201,7 +256,7 @@ fn a_second_site_helps_out() {
     assert!(asks.text.contains("Openverse"), "{asks:?}");
     assert!(second.requests().is_empty());
     let reply = s.say("1");
-    assert!(s.home.join("Desktop/red barn.jpg").is_file(), "{reply:?}");
+    assert!(reply.pictures[0].path.ends_with("red barn.jpg"), "{reply:?}");
     let whose = reply.credit.as_deref().unwrap_or_default();
     assert_eq!(whose, "Openverse · Bo Hill, CC BY-SA 2.0");
     assert_eq!(reply.pictures[0].what, "Red barn at dawn");
@@ -213,14 +268,8 @@ fn pictures_open_right_away_for_who_wants_that() {
     s.say("always look things up without asking me");
     s.say("always open the pictures you get");
     let reply = s.say("get me a picture of a red barn");
-    assert!(
-        reply.choices.iter().all(|c| c.label != "Open it"),
-        "{reply:?}"
-    );
+    assert!(reply.step_aside, "{reply:?}");
     s.say("don't open pictures right away");
     let reply = s.say("get me a picture of a red barn");
-    assert!(
-        reply.choices.iter().any(|c| c.label == "Open it"),
-        "{reply:?}"
-    );
+    assert!(!reply.step_aside, "{reply:?}");
 }

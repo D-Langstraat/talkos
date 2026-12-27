@@ -66,6 +66,7 @@ pub(super) fn of(text: &str) -> Option<Reading> {
         false save_it::understand(text);
         false own_desktop::understand(text);
         false mic_button::understand(text).map(|shown| (shown, mic_button::by_name(text)));
+        false as_background::understand(text);
         false clock::understand(bare);
         false beside_time::understand(text);
         false going::understand(text);

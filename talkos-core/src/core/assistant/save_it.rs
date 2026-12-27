@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 
 use super::engine::Assistant;
 use super::reply::{Choice, Reply};
+use super::the_file::Wanted;
 use crate::core::exec::plan::quote;
+use crate::core::files::find::Kind;
 use crate::core::paths;
 use crate::t;
 
@@ -120,11 +122,16 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     // backup. A path is a file.
     let a_path = what.starts_with(['"', '~', '/']);
     let (what, place) = first_name(what)?;
-    if !a_path && !(copy.is_some() && at_hand(&what)) {
+    if !a_path && !(copy.is_some() && (at_hand(&what) || a_picture(&what))) {
         return None;
     }
     let to = a_place(place.trim())?;
     (!what.is_empty()).then_some(Wish::Copy { what, to })
+}
+
+/// "The barn picture".
+fn a_picture(what: &str) -> bool {
+    Wanted::read(what, &|_| None).kind() == Some(Kind::Picture)
 }
 
 /// The file that was just dropped or shown.
@@ -258,6 +265,14 @@ fn copy_to(from: &Path, to: &Path) -> std::io::Result<()> {
     done
 }
 
+/// Under its own name, or beside one that has it already.
+pub(super) fn copy_into(from: &Path, folder: &Path) -> std::io::Result<PathBuf> {
+    let name = Path::new(from.file_name().unwrap_or_default());
+    let copy = a_free_name(folder, name).ok_or(std::io::ErrorKind::AlreadyExists)?;
+    copy_to(from, &copy)?;
+    Ok(copy)
+}
+
 impl Assistant {
     pub(super) fn save_a_copy(&mut self, wish: Wish) -> Option<Reply> {
         let (what, to) = match wish {
@@ -312,6 +327,7 @@ impl Assistant {
     fn the_one_meant(&self, what: &str) -> Option<PathBuf> {
         let path = match at_hand(what) {
             true => self.the_file_at_hand()?,
+            false if a_picture(what) => self.picture_called(what)?,
             false => paths::expand_home(what),
         };
         (path.is_absolute() && path.is_file()).then_some(path)

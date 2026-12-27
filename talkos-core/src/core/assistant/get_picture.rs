@@ -1,10 +1,12 @@
 //! "Get me a picture of a grass field."
 //!
 //! A free picture from the web, with no model needed: only the words of what
-//! should be on it go out, the file lands beside theirs and never on top of
-//! one, and the answer says where it is from and who made it.
+//! should be on it go out, and the answer says where it is from and who made
+//! it. It is only shown: nothing from the web lands in their folders until they
+//! say so. What shows it lies in a place of my own for a while.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use super::engine::{Assistant, OnProgress};
 use super::everyday;
@@ -14,6 +16,7 @@ use crate::core::exec::plan::quote;
 use crate::core::paths;
 use crate::core::picture_site::{self, From, Picture};
 use crate::core::settings::LookUp;
+use crate::core::stores;
 use crate::core::web_page::{self, Trouble};
 use crate::t;
 
@@ -33,6 +36,8 @@ pub(super) struct Wish {
     background: bool,
     /// They may well mean one of their own.
     or_theirs: bool,
+    /// They said that it should be kept, and not only seen.
+    saves: bool,
 }
 
 /// What was found for a wish, for "another one".
@@ -40,7 +45,17 @@ pub(super) struct Wish {
 pub(super) struct Shown {
     wish: Wish,
     rest: Vec<Picture>,
+    /// Where they lie now.
+    places: Vec<PathBuf>,
+    /// Nothing else was said since.
+    fresh: bool,
 }
+
+/// For so long, and no more than this altogether.
+const DAYS: u64 = 30;
+const MOST_BYTES: u64 = 200 * 1024 * 1024;
+/// A button that keeps all of them.
+const KEEP_ALL: &str = "save all of these pictures to ";
 
 const PICTURES: &[&str] = &[
     "picture",
@@ -213,9 +228,12 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         .any(|w| w.starts_with("wallpaper") || w == "background")
         && (all.contains("as my") || all.contains("as the") || all.contains("it my"));
     let first = verb.map(|at| low[at].as_str()).unwrap_or_default();
+    let place = place_in(&own[noun..], &low[noun..]);
+    let keeps = ["download", "save", "keep", "store"];
     Some(Wish {
+        saves: place.is_some() || low.iter().any(|w| is(w, &keeps)),
         of: of_what,
-        place: place_in(&own[noun..], &low[noun..]),
+        place,
         count: count.clamp(1, MOST),
         ending: ending_in(&low),
         background,
@@ -335,8 +353,9 @@ const OPENS: &[&str] = &[
     "open", "opens", "opening", "opened", "show", "showing", "viewer",
 ];
 
-/// "Another one", right after a picture.
-fn wants_another(text: &str) -> bool {
+/// "Another one", right after a picture. Later on it has to name a picture,
+/// because by then it may be another one of anything.
+fn wants_another(text: &str, fresh: bool) -> bool {
     let low = words_of(text).join(" ").to_lowercase();
     let low = low.strip_suffix(" please").unwrap_or(&low);
     [
@@ -356,6 +375,7 @@ fn wants_another(text: &str) -> bool {
         "get another one",
     ]
     .contains(&low)
+        && (fresh || low.contains("picture"))
 }
 
 impl Assistant {
@@ -364,9 +384,17 @@ impl Assistant {
         text: &str,
         progress: OnProgress,
     ) -> Option<Reply> {
-        let shown = self.pictures_found.take();
-        if let Some(shown) = shown.filter(|_| wants_another(text)) {
-            return Some(self.bring_pictures(shown.wish, shown.rest, progress));
+        if let Some(mut shown) = self.pictures_found.take() {
+            if wants_another(text, shown.fresh) {
+                return Some(self.bring_pictures(shown.wish, shown.rest, progress));
+            }
+            if let Some(place) = text.strip_prefix(KEEP_ALL) {
+                let reply = self.save_all(&shown.places, place.trim_matches('"'));
+                self.pictures_found = Some(shown);
+                return Some(reply);
+            }
+            shown.fresh = false;
+            self.pictures_found = Some(shown);
         }
         let once = text.strip_prefix(ONCE).map(str::trim);
         let wish = understand(once.unwrap_or(text))?;
@@ -404,9 +432,10 @@ impl Assistant {
             || progress(Progress::Doing(busy.clone())),
             || picture_site::search(&site, &words),
         );
-        // One yes was for both, and the other one hears the same words.
+        // One yes was for both, and the other one hears the same words. It is
+        // asked too when none of these looks like it.
         let gave = match gave {
-            Ok(gave) if !gave.pictures.is_empty() => Ok(gave),
+            Ok(gave) if picture_site::is_good(&gave, &words) => Ok(gave),
             // Without a line there is no other site either.
             Err(Trouble::Unreachable(e)) => Err(Trouble::Unreachable(e)),
             first => {
@@ -417,7 +446,10 @@ impl Assistant {
                     words = words
                 )));
                 match picture_site::search_second(&second, &words) {
-                    Ok(gave) if !gave.pictures.is_empty() => Ok(gave),
+                    Ok(other) if !other.pictures.is_empty() => Ok(match first {
+                        Ok(first) => picture_site::together(first, other, &words),
+                        Err(_) => other,
+                    }),
                     other => {
                         if let Err(e) = other {
                             self.log("WARN", &format!("no pictures from the second: {e}"));
@@ -483,13 +515,17 @@ impl Assistant {
                 format!("search the web for {} pictures", wish.of),
             );
         }
-        let place = wish.place.as_deref().unwrap_or("pictures");
-        // Where everything goes that he gets for them. A background stays with
-        // the pictures, or it would be gone once the desktop is tidied.
-        let usual = (wish.place.is_none() && !wish.background)
-            .then(|| self.save_button().map(|(_, folder)| folder))
-            .flatten();
-        let Some(folder) = usual.or_else(|| self.the_folder(place)) else {
+        let folder = match (&wish.place, wish.saves && !wish.background) {
+            (_, false) => match a_place_to_show() {
+                Ok(folder) => Some(folder),
+                Err(e) => return Reply::sorry(t!("get_picture.not_saved", e = e)),
+            },
+            (Some(place), true) => self.the_folder(place),
+            // Where everything goes that he keeps for them.
+            (None, true) => self.save_button().map(|(_, folder)| folder),
+        };
+        let Some(folder) = folder else {
+            let place = wish.place.unwrap_or_default();
             return Reply::missed(t!("make.i_cant_find_a_folder_called", place = place));
         };
         let mut kept: Vec<(PathBuf, Picture)> = Vec::new();
@@ -538,7 +574,10 @@ impl Assistant {
         let first = kept[0].0.clone();
         let shown = paths::friendly(&first);
         let folder = first.parent().map(paths::friendly).unwrap_or_default();
+        let saved = wish.saves && !wish.background;
         let says = match kept.as_slice() {
+            [_] if !saved => t!("get_picture.only_shown").to_string(),
+            many if !saved => t!("get_picture.they_are_only_shown", count = many.len()),
             [_] => t!("get_picture.here_it_is", shown = shown),
             many => t!(
                 "get_picture.here_they_are",
@@ -562,48 +601,84 @@ impl Assistant {
             .iter()
             .map(|(path, one)| {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
-                [&*name, &one.title, &one.by, &one.terms, &one.page]
+                let name = if saved { &*name } else { "" };
+                [name, &one.title, &one.by, &one.terms, &one.page]
                     .into_iter()
                     .filter(|part| !part.is_empty())
                     .collect::<Vec<_>>()
                     .join("\n  ")
             })
             .collect();
-        let undo = kept
-            .iter()
-            .map(|(path, _)| format!("gio trash -- {}", quote(&path.to_string_lossy())))
-            .collect();
-        let mut reply = self.remember_change(&says, format!("got {shown}"), Vec::new(), undo);
+        let mut reply = match saved {
+            true => {
+                let undo = kept
+                    .iter()
+                    .map(|(path, _)| format!("gio trash -- {}", quote(&path.to_string_lossy())))
+                    .collect();
+                self.remember_change(&says, format!("got {shown}"), Vec::new(), undo)
+            }
+            // There is nothing to take back.
+            false => Reply::say(says),
+        };
         if !reply.ok {
             return reply;
         }
-        reply = reply.details(about.join("\n\n")).for_anyone();
-        reply.credit = Some(credit.join(" · "));
+        reply = reply.for_anyone();
+        // Behind the line that says whose it is.
+        reply.all_details = Some(about.join("\n\n"));
+        reply.credit = Some(credit.join(" \u{b7} "));
         reply.pictures = in_sight;
+        for (path, _) in kept.iter().rev() {
+            self.at_hand.note(path);
+        }
         if wish.background {
             let set = self.use_picture(&first);
-            reply.text.push(' ');
-            reply.text.push_str(&set.text);
-        } else {
-            if kept.len() == 1 {
-                let opened = self.settings.web.open_pictures
-                    && self.launch_target(&shown, &first.to_string_lossy()).ok;
-                reply.step_aside = opened;
-                if !opened {
-                    let open = format!("open {}", first.display());
-                    reply = reply.choice(t!("get_picture.open_it"), open);
-                }
-            }
+            let mut whole = reply;
+            whole.ok = set.ok;
+            whole.text = set.text;
+            whole.choices = set.choices;
+            return whole;
+        }
+        if kept.len() == 1 {
+            let opened = self.settings.web.open_pictures
+                && self.launch_target(&shown, &first.to_string_lossy()).ok;
+            reply.step_aside = opened;
+            // The two ways to save it come beside this one by themselves.
+            let open = format!("open {}", first.display());
+            reply = reply.choice(t!("get_picture.open_it"), open);
+        } else if let Some((name, folder)) = self.save_button().filter(|_| !saved) {
             reply = reply.choice(
-                t!("get_picture.make_it_my_background"),
-                format!("set my wallpaper to {}", first.display()),
+                t!("get_picture.save_all_to", folder = name),
+                format!("{KEEP_ALL}\"{}\"", paths::friendly(&folder)),
             );
         }
-        if !rest.is_empty() && kept.len() == 1 {
-            reply = reply.choice(t!("get_picture.another_one"), "another one");
-            self.pictures_found = Some(Shown { wish, rest });
-        }
+        self.pictures_found = Some(Shown {
+            wish,
+            rest,
+            places: kept.into_iter().map(|(path, _)| path).collect(),
+            fresh: true,
+        });
         reply
+    }
+
+    fn save_all(&mut self, places: &[PathBuf], folder: &str) -> Reply {
+        let folder = paths::expand_home(folder);
+        let mut kept = Vec::new();
+        for place in places {
+            match super::save_it::copy_into(place, &folder) {
+                Ok(copy) => kept.push(copy),
+                Err(e) => return Reply::sorry(t!("get_picture.not_saved", e = e)),
+            }
+        }
+        let undo = kept.iter().map(|copy| super::as_background::without(copy));
+        let undo = undo.collect();
+        let folder = paths::friendly(&folder);
+        let says = t!(
+            "get_picture.here_they_are",
+            count = kept.len(),
+            folder = folder
+        );
+        self.remember_change(&says, format!("saved pictures in {folder}"), Vec::new(), undo)
     }
 
     pub(super) fn set_open_pictures(&mut self, open: bool) -> Reply {
@@ -638,6 +713,45 @@ impl Picture {
             (false, false) => format!("{}, {}", self.by, self.terms),
             (false, true) => self.by.clone(),
             (true, _) => self.terms.clone(),
+        }
+    }
+}
+
+/// A new folder of my own, so that a picture has a plain name in it. Those
+/// from long ago go first.
+fn a_place_to_show() -> std::io::Result<PathBuf> {
+    let all = stores::at("shown");
+    paths::create_private_dir(&all)?;
+    tidy(&all, DAYS, MOST_BYTES);
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
+    let folder = all.join(now.as_millis().to_string());
+    paths::create_private_dir(&folder)?;
+    Ok(folder)
+}
+
+/// Only what lies in there, and that is all mine.
+fn tidy(all: &Path, days: u64, most: u64) {
+    let mut folders: Vec<(SystemTime, u64, PathBuf)> = std::fs::read_dir(all)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let files = std::fs::read_dir(entry.path()).ok()?.flatten();
+            let size = files.filter_map(|f| Some(f.metadata().ok()?.len())).sum();
+            Some((entry.metadata().ok()?.modified().ok()?, size, entry.path()))
+        })
+        .collect();
+    folders.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut together = 0;
+    for (when, size, folder) in folders {
+        together += size;
+        let old = when
+            .elapsed()
+            .is_ok_and(|age| age > Duration::from_secs(days * 24 * 3600));
+        if old || together > most {
+            let _ = std::fs::remove_dir_all(folder);
         }
     }
 }
@@ -685,6 +799,37 @@ fn save_beside(folder: &Path, of: &str, ending: &str, bytes: &[u8]) -> std::io::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_was_only_shown_goes_after_a_while() {
+        let all = tempfile::tempdir().unwrap();
+        for name in ["1", "2", "3"] {
+            std::fs::create_dir(all.path().join(name)).unwrap();
+            std::fs::write(all.path().join(name).join("a.png"), [0; 100]).unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        tidy(all.path(), DAYS, 250);
+        let left = |name: &str| all.path().join(name).is_dir();
+        assert!(!left("1") && left("2") && left("3"));
+        tidy(all.path(), 0, MOST_BYTES);
+        std::thread::sleep(Duration::from_millis(1100));
+        tidy(all.path(), 0, MOST_BYTES);
+        assert!(!left("2") && !left("3"));
+    }
+
+    #[test]
+    fn only_who_says_so_gets_a_file() {
+        for (said, saves) in [
+            ("find a picture of a red barn", false),
+            ("get me a picture of a red barn", false),
+            ("show me pictures of a harbor", false),
+            ("download a picture of a red barn", true),
+            ("save a picture of a red barn", true),
+            ("put a picture of a sailboat on my desktop", true),
+        ] {
+            assert_eq!(understand(said).unwrap().saves, saves, "{said}");
+        }
+    }
 
     #[test]
     fn a_wish_for_a_picture_is_understood_however_it_is_said() {

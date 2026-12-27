@@ -3327,6 +3327,7 @@ self = "changes I made to my own code"
 setups_json = "apps and files you open together, like for work"
 looked_up_json = "what I looked up on the web for you, and the pages it was on"
 media_json = "where your music and films are, which episode you saw last, and which title has which number"
+shown = "pictures from the web that I only showed you, for 30 days"
 schedules_json = "your reminders and plans from an older version, until they move"
 leaving_json = "which chat you just deleted, for the seconds you can undo it"
 running_json = "the command that runs right now, until it ends"
@@ -4024,6 +4025,9 @@ i_can_get = "I can get a free one from {source}, or from {second} if that has no
 get_it = "Get it"
 fetching = "Getting: {title}"
 here_it_is = "Here it is: {shown}."
+only_shown = "Here it is. It isn't saved in your files."
+they_are_only_shown = "Here are {count}. They aren't saved in your files."
+save_all_to = "Save all to {folder}"
 here_they_are = "{count} pictures are in {folder} now."
 open_it = "Open it"
 they_open = "From now on a picture I get for you opens right away."
@@ -4034,8 +4038,6 @@ no_answer = "{source} didn't give me a picture."
 too_busy = "{source} is too busy right now."
 still_at_it = "{source} is busy, so I'm trying again"
 not_saved = "I couldn't save it: {e}"
-make_it_my_background = "Make it my background"
-another_one = "Another one"
 
 # "What did I ask you first?"
 [said_before]
@@ -4288,6 +4290,17 @@ you_said_yes_in_the_menu = "You said yes to {folder} in the menu, on {day} at {t
 from_before_hello = "I can read what's inside {names}, and until now I didn't ask you clearly enough. Is that still fine?"
 keep_it_so = "Keep reading in my folders"
 okay_kept = "Okay. You can take it back in the menu, or just say so."
+
+[the_file]
+nothing_is_there = "There's nothing called {name}. I looked in {place} first and then in all your files. {place} is empty."
+but_this_is_there = "There's nothing called {name}, in {place} or anywhere else in your files. This is in {place}. One of these?"
+not_that_one = "Not that one"
+
+[as_background]
+is_it_and_is_kept = "{name} is your background now. It's kept with your other backgrounds, in the background settings."
+which_one = "Which picture do you mean? Say its name, or show it to me first."
+no_such_picture = "I find no picture called {name}. Shall I look for one on the web?"
+look_for_one = "Look for one"
 
 [said_as]
 two = "{one} and {two}"

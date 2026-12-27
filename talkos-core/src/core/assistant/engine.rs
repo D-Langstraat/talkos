@@ -120,6 +120,7 @@ use super::suggest;
 use super::sure;
 use super::teach;
 use super::temper;
+use super::the_file::Found as FoundFiles;
 use super::timer;
 use super::to_do;
 use super::told;
@@ -2197,6 +2198,10 @@ impl Assistant {
                 return reply;
             }
             if let Some(reply) = self.about_a_web_page(session, text, progress) {
+                session.choices = reply.choices.clone();
+                return reply;
+            }
+            if let Some(reply) = self.about_a_background(text) {
                 session.choices = reply.choices.clone();
                 return reply;
             }
@@ -4709,20 +4714,19 @@ impl Assistant {
         }
 
         // Not an application: maybe a file or folder with that name.
-        let skip = ["file", "folder", "document", "the", "my"];
-        let query = Query {
-            words: said
-                .split_whitespace()
-                .filter(|w| !skip.contains(&w.to_lowercase().as_str()))
-                .map(str::to_string)
-                .collect(),
-            kind: lower.ends_with(" folder").then_some(Kind::Folder),
-            ..Query::default()
-        };
-        let hits = if query.words.is_empty() {
-            Vec::new()
-        } else {
-            find::search(&self.parts.home, &query, 5)
+        let wanted = self.wanted_file(said);
+        let folder = wanted.place().is_none() && lower.ends_with(" folder");
+        let FoundFiles { hits, sure } = match folder {
+            true => {
+                let query = Query {
+                    words: place.split_whitespace().map(str::to_string).collect(),
+                    kind: Some(Kind::Folder),
+                    ..Query::default()
+                };
+                let hits = find::search(&self.parts.home, &query, 5);
+                FoundFiles { hits, sure: false }
+            }
+            false => self.find_the_file(&wanted),
         };
         match hits.as_slice() {
             // "run python3 report.py"
@@ -4740,12 +4744,26 @@ impl Assistant {
                 }
                 .choice(t!("engine.just_open", app = app), format!("open {app}"))
             }
-            [] => match apps::package_for(&lower) {
-                Some(package) => Reply::sorry(t!("engine.theres_no_here_yet", said = said))
+            [] => match (self.not_there(&wanted), apps::package_for(&lower)) {
+                (Some(reply), _) => reply,
+                (_, Some(package)) => Reply::sorry(t!("engine.theres_no_here_yet", said = said))
                     .choice(t!("engine.install_one"), format!("install {package}")),
-                None => Reply::missed(t!("engine.i_cant_find_an_app_or", said = said)),
+                (_, None) => Reply::missed(t!("engine.i_cant_find_an_app_or", said = said)),
             },
             [only] => self.open_hit(only),
+            [first, rest @ ..] if sure => {
+                let reply = self.open_hit(first);
+                match rest {
+                    [other] => {
+                        let path = paths::friendly(&other.path);
+                        reply.choice(t!("the_file.not_that_one"), format!("open {path}"))
+                    }
+                    _ => {
+                        let others = format!("find files called {}", wanted.name());
+                        reply.choice(t!("the_file.not_that_one"), others)
+                    }
+                }
+            }
             several => {
                 let mut reply = Reply::say(t!("engine.i_found_a_few_which_one"));
                 for hit in several {
@@ -6016,6 +6034,7 @@ impl Assistant {
             changed_since: request.within.map(|within| SystemTime::now() - within),
             larger_than: None,
             largest_first: request.largest_first,
+            ..Query::default()
         };
         let mut hits = find::search(&root, &query, 9);
         if hits.is_empty() && query.kind.is_some() && !query.words.is_empty() {

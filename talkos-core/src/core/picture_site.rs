@@ -54,6 +54,8 @@ pub struct Picture {
     pub from: From,
     wide: u32,
     high: u32,
+    /// What people who look after the site say it shows: "Red houses in Norway".
+    shows: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -127,11 +129,149 @@ pub fn search(site: &str, words: &str) -> Result<Gave, Trouble> {
     })
 }
 
-/// How many of these words its name lacks.
-pub fn lacks(picture: &Picture, words: &str) -> usize {
-    let title = plain_words(&picture.title);
-    let words = plain_words(words);
-    words.iter().filter(|w| !title.contains(w)).count()
+/// The best of both sites on top.
+pub fn together(one: Gave, other: Gave, words: &str) -> Gave {
+    let mut gave = one;
+    gave.pictures.extend(other.pictures);
+    sort(&mut gave.pictures, words);
+    for (why, count) in other.left_out {
+        *gave.left_out.entry(why).or_default() += count;
+    }
+    gave
+}
+
+/// Whether the first one is likely what they asked for.
+pub fn is_good(gave: &Gave, words: &str) -> bool {
+    let first = gave.pictures.first();
+    first.is_some_and(|picture| fits(&picture.title, &picture.shows, words) >= GOOD)
+}
+
+fn sort(all: &mut [Picture], words: &str) {
+    all.sort_by_key(|p| {
+        let fits = fits(&p.title, &p.shows, words);
+        (std::cmp::Reverse(fits), p.high > p.wide)
+    });
+}
+
+/// The thing itself is on it, by its name or by what others say.
+const GOOD: i32 = 6;
+/// Here the place begins, or what else is there: "a tulip at the red house".
+const THEN: &[&str] = &[
+    "in", "at", "on", "near", "of", "from", "by", "with", "beside", "under", "over", "behind",
+    "along", "above", "to", "for", "and", "during", "seen",
+];
+
+/// How well a picture fits. What it is a picture of counts most: "house" in
+/// "a red house by a lake" is the thing, and in "tulip at Myddelton House" it's
+/// a part of the name of a place.
+fn fits(title: &str, shows: &[String], words: &str) -> i32 {
+    let asked = plain_words(words);
+    let small = ["a", "an", "the", "some"];
+    let asked: Vec<&String> = asked.iter().filter(|w| !small.contains(&w.as_str())).collect();
+    let end = asked.iter().position(|w| THEN.contains(&w.as_str()));
+    let thing = &asked[..end.filter(|end| *end > 0).unwrap_or(asked.len())];
+    let Some(head) = thing.last() else {
+        return 0;
+    };
+    let mut score = 0;
+    let said = Said::read(title);
+    // The thing, with all that was said about it right beside it.
+    if said.has_in_a_row(thing) {
+        score += 4;
+    }
+    if said.subject().is_some_and(|w| w == *head) {
+        score += 4;
+    } else if said.is_only_in_a_name(head) {
+        score -= 4;
+    }
+    let mut best = 0;
+    for one in shows {
+        let one = Said::read(one);
+        let about_it = one.subject().is_some_and(|w| w == *head) && !one.is_only_in_a_name(head);
+        best = best.max(match (about_it, one.has_in_a_row(thing)) {
+            (true, true) => 6,
+            (true, false) => 3,
+            _ => 0,
+        });
+    }
+    score += best;
+    let everywhere: Vec<String> = shows.iter().flat_map(|one| plain_words(one)).collect();
+    let in_title = plain_words(title);
+    for word in asked.iter().filter(|w| !THEN.contains(&w.as_str())) {
+        score += match (in_title.contains(word), everywhere.contains(word)) {
+            (true, _) => 2,
+            (_, true) => 1,
+            _ => -2,
+        };
+    }
+    score
+}
+
+/// A title, word by word.
+struct Said {
+    /// As it is compared, whether it begins with a capital, and whether it is
+    /// one of many: "houses".
+    words: Vec<(String, bool, bool)>,
+    /// "Red House In The Snow" says nothing with its capitals.
+    all_capital: bool,
+}
+
+impl Said {
+    fn read(text: &str) -> Self {
+        // What comes after a comma is where, or a number.
+        let words: Vec<(String, bool, bool)> = text
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(|w| {
+                let low = w.to_lowercase();
+                let root = root(&low);
+                let many = root != low;
+                (root, w.starts_with(char::is_uppercase), many)
+            })
+            .collect();
+        let long = |w: &&(String, bool, bool)| !THEN.contains(&w.0.as_str()) && w.0 != "the";
+        let all_capital = words.len() > 1 && words.iter().filter(long).all(|(_, big, _)| *big);
+        Self { words, all_capital }
+    }
+
+    /// The last word before the place begins: "red wooden houses in Bergen".
+    fn subject(&self) -> Option<&String> {
+        let end = self.words.iter().position(|(w, ..)| THEN.contains(&w.as_str()));
+        let front = &self.words[..end.unwrap_or(self.words.len())];
+        // "Red barn 2", "Red barn (12345678)".
+        let is_word = |w: &&(String, bool, bool)| w.0.chars().all(char::is_alphabetic);
+        front.iter().rev().find(is_word).map(|(w, ..)| w)
+    }
+
+    fn has_in_a_row(&self, thing: &[&String]) -> bool {
+        self.words
+            .windows(thing.len())
+            .any(|part| part.iter().zip(thing).all(|(have, want)| have.0 == **want))
+    }
+
+    /// "Myddelton House": a capital in the middle of plain words, or after a
+    /// name that has one too.
+    fn is_only_in_a_name(&self, word: &String) -> bool {
+        let mut there = self.words.iter().enumerate().filter(|(_, w)| w.0 == *word);
+        let in_a_name = |(at, (_, big, many)): (usize, &(String, bool, bool))| {
+            let after_a_name = at > 0 && self.words[at - 1].1 && !is_plain(&self.words[at - 1].0);
+            *big && !many && at > 0 && (!self.all_capital || after_a_name)
+        };
+        let first = there.next().map(in_a_name);
+        first == Some(true) && there.all(in_a_name)
+    }
+}
+
+/// Words that say how something is, and that are no name with a capital.
+fn is_plain(word: &str) -> bool {
+    const PLAIN: &[&str] = &[
+        "red", "blue", "green", "yellow", "white", "black", "brown", "orange", "pink", "purple",
+        "gray", "grey", "gold", "golden", "silver", "old", "new", "big", "small", "little", "wild",
+        "wooden", "stone", "young", "tall", "long", "dark", "bright", "beautiful", "abandoned",
+        "the", "a", "an", "two", "three", "fresh", "ripe", "baked", "sleeping", "empty", "snowy",
+        "sandy", "rusty", "hot", "cold", "fried", "flying", "domestic",
+    ];
+    PLAIN.contains(&word)
 }
 
 fn search_for(site: &str, asked: &str, words: &str) -> Result<Gave, Trouble> {
@@ -146,7 +286,7 @@ fn search_for(site: &str, asked: &str, words: &str) -> Result<Gave, Trouble> {
             ("gsrsearch", &format!("filetype:bitmap {asked}")),
             ("prop", "imageinfo"),
             ("iiprop", "url|size|mime|extmetadata"),
-            ("iiextmetadatafilter", "Artist|LicenseShortName"),
+            ("iiextmetadatafilter", "Artist|LicenseShortName|Categories"),
             ("iiurlwidth", WIDE),
         ],
         Follow::SameSite,
@@ -167,10 +307,9 @@ fn search_for(site: &str, asked: &str, words: &str) -> Result<Gave, Trouble> {
         }
     }
     all.sort_by_key(|(at, _)| *at);
-    // The site finds a word in long descriptions too. A picture of a thing has
-    // it in its name, and most screens are wide.
+    // The site finds a word in long descriptions too, and most screens are wide.
     let mut all: Vec<Picture> = all.into_iter().map(|(_, p)| p).collect();
-    all.sort_by_key(|p| (lacks(p, words), p.high > p.wide));
+    sort(&mut all, words);
     Ok(Gave {
         pictures: all,
         left_out,
@@ -192,6 +331,13 @@ struct Hit {
     license_version: Option<String>,
     width: Option<u32>,
     height: Option<u32>,
+    #[serde(default)]
+    tags: Vec<Tag>,
+}
+
+#[derive(Deserialize)]
+struct Tag {
+    name: String,
 }
 
 /// The same from the other site.
@@ -211,8 +357,7 @@ pub fn search_second(site: &str, words: &str) -> Result<Gave, Trouble> {
             Err(why) => *gave.left_out.entry(why).or_default() += 1,
         }
     }
-    gave.pictures
-        .sort_by_key(|p| (lacks(p, words), p.high > p.wide));
+    sort(&mut gave.pictures, words);
     Ok(gave)
 }
 
@@ -245,6 +390,7 @@ impl Hit {
             from: From::Openverse,
             wide,
             high,
+            shows: self.tags.iter().map(|tag| plain(&tag.name)).collect(),
         })
     }
 }
@@ -253,9 +399,22 @@ fn plain_words(text: &str) -> Vec<String> {
     text.to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
-        .map(|w| w.strip_suffix('s').filter(|w| w.len() > 2).unwrap_or(w))
-        .map(str::to_string)
+        .map(root)
         .collect()
+}
+
+/// "Houses" is "house", "cherries" "cherry" and "foxes" "fox".
+fn root(word: &str) -> String {
+    let long = |w: &&str| w.len() > 2;
+    if let Some(start) = word.strip_suffix("ies").filter(long) {
+        return format!("{start}y");
+    }
+    let hisses = ["xes", "ches", "shes", "sses", "toes"];
+    if hisses.iter().any(|end| word.ends_with(end)) {
+        return word[..word.len() - 2].to_string();
+    }
+    let one = word.strip_suffix('s').filter(long);
+    one.filter(|w| !w.ends_with('s')).unwrap_or(word).to_string()
 }
 
 /// Or why it can't be used.
@@ -277,6 +436,9 @@ fn picture(one: One, site: &str) -> Result<Picture, &'static str> {
         let value = info.extmetadata.get(name).map(|v| &v.value);
         plain(value.and_then(|v| v.as_str()).unwrap_or_default())
     };
+    let categories = info.extmetadata.get("Categories");
+    let categories = categories.and_then(|v| v.value.as_str()).unwrap_or_default();
+    let categories = categories.split('|').map(plain).collect();
     let title = one.title.trim_start_matches("File:");
     let title = title.rsplit_once('.').map_or(title, |(name, _)| name);
     Ok(Picture {
@@ -287,6 +449,7 @@ fn picture(one: One, site: &str) -> Result<Picture, &'static str> {
         file,
         by: of("Artist"),
         terms: of("LicenseShortName"),
+        shows: categories,
         from: From::Commons,
         wide: info.width,
         high: info.height,
@@ -334,6 +497,33 @@ pub fn fetch(picture: &Picture) -> Result<(Vec<u8>, &'static str), Trouble> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each line of the table: the wish, and titles with what they show. The
+    /// first is the one that fits.
+    fn wrong_first(table: &str) -> Vec<String> {
+        let mut wrong = Vec::new();
+        for line in table.lines().filter(|l| !l.is_empty() && !l.starts_with('#')) {
+            let mut parts = line.split('\t');
+            let words = parts.next().unwrap();
+            let score = |one: &str| {
+                let (title, shows) = one.split_once('|').unwrap_or((one, ""));
+                let shows: Vec<String> = shows.split('|').map(str::to_string).collect();
+                (fits(title, &shows, words), title.to_string())
+            };
+            let all: Vec<(i32, String)> = parts.map(score).collect();
+            let best = all[1..].iter().max().unwrap();
+            if best.0 >= all[0].0 {
+                wrong.push(format!("{words}: {:?} before {:?}", best, all[0]));
+            }
+        }
+        wrong
+    }
+
+    #[test]
+    fn what_it_is_a_picture_of_comes_first() {
+        let wrong = wrong_first(include_str!("../../tests/people/pictures_shown.tsv"));
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
 
     #[test]
     fn names_from_outside_are_only_names() {

@@ -91,6 +91,8 @@ pub struct Query {
     pub larger_than: Option<u64>,
     /// Prefer big files over recent ones.
     pub largest_first: bool,
+    /// Each word is one of the name, and not only letters somewhere in it.
+    pub whole_words: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -114,9 +116,18 @@ impl Hit {
 
 /// Look through `root`, best match first.
 pub fn search(root: &Path, query: &Query, limit: usize) -> Vec<Hit> {
-    let words: Vec<String> = query.words.iter().map(|w| w.to_lowercase()).collect();
+    first_of(root, std::slice::from_ref(query), limit)
+}
+
+/// What the first of these finds that finds anything. The folders are looked
+/// through once for all of them, as they are now.
+pub fn first_of(root: &Path, queries: &[Query], limit: usize) -> Vec<Hit> {
+    let words: Vec<Vec<String>> = queries
+        .iter()
+        .map(|q| q.words.iter().map(|w| w.to_lowercase()).collect())
+        .collect();
     let started = Instant::now();
-    let mut hits = Vec::new();
+    let mut found: Vec<Vec<Hit>> = vec![Vec::new(); queries.len()];
     // Nearby folders first, so running out of time costs the deep ones.
     let mut folders = VecDeque::from([root.to_path_buf()]);
     while let Some(folder) = folders.pop_front() {
@@ -136,17 +147,18 @@ pub fn search(root: &Path, query: &Query, limit: usize) -> Vec<Hit> {
             if meta.is_dir() && !NOISE.contains(&name.as_str()) {
                 folders.push_back(entry.path());
             }
-            if !kind_fits(query.kind, &name, meta.is_dir()) {
-                continue;
-            }
             let changed = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-            if query.changed_since.is_some_and(|since| changed < since)
-                || query.larger_than.is_some_and(|size| meta.len() < size)
-                || (meta.is_dir() && (query.larger_than.is_some() || query.largest_first))
-            {
-                continue;
-            }
-            if let Some(score) = score(&name, &words) {
+            for ((query, words), hits) in queries.iter().zip(&words).zip(&mut found) {
+                if !kind_fits(query.kind, &name, meta.is_dir())
+                    || query.changed_since.is_some_and(|since| changed < since)
+                    || query.larger_than.is_some_and(|size| meta.len() < size)
+                    || (meta.is_dir() && (query.larger_than.is_some() || query.largest_first))
+                {
+                    continue;
+                }
+                let Some(score) = score(&name, words, query.whole_words) else {
+                    continue;
+                };
                 hits.push(Hit {
                     path: entry.path(),
                     is_folder: meta.is_dir(),
@@ -157,6 +169,10 @@ pub fn search(root: &Path, query: &Query, limit: usize) -> Vec<Hit> {
             }
         }
     }
+    let first = queries.iter().zip(found).find(|(_, hits)| !hits.is_empty());
+    let Some((query, mut hits)) = first else {
+        return Vec::new();
+    };
     hits.sort_by(|a, b| {
         let by_size = if query.largest_first {
             b.size.cmp(&a.size)
@@ -187,7 +203,7 @@ fn kind_fits(kind: Option<Kind>, name: &str, is_folder: bool) -> bool {
 }
 
 /// How well a name fits. Every word has to be there in some form.
-fn score(name: &str, words: &[String]) -> Option<u32> {
+fn score(name: &str, words: &[String], whole: bool) -> Option<u32> {
     let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
     let parts: Vec<&str> = stem.split(|c: char| !c.is_alphanumeric()).collect();
     let mut total = 0;
@@ -200,6 +216,8 @@ fn score(name: &str, words: &[String]) -> Option<u32> {
             8
         } else if singular.is_some_and(|w| parts.contains(&w)) {
             7
+        } else if whole {
+            return None;
         } else if name.contains(word.as_str()) {
             5
         } else if parts.iter().any(|part| is_typo_of(word, part)) {

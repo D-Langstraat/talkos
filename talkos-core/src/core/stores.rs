@@ -82,6 +82,10 @@ pub const STORES: &[Store] = &[
         part: Part::Chats,
     },
     Store {
+        name: "shown",
+        part: Part::Chats,
+    },
+    Store {
         name: "schedules.json",
         part: Part::Chats,
     },

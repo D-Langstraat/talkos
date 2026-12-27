@@ -1,0 +1,43 @@
+# What someone says, and the file that has to open. Kinds are no endings, a
+# place is where to look first, and a slip or a wrong ending is no reason to
+# give up. "?" means a short list, "-" that nothing opens.
+open 1999 doc on the desktop	Desktop/1999.txt
+OPEN 1999 doc	Desktop/1999.txt
+open 1999	Desktop/1999.txt
+open the 1999 document on my desktop	Desktop/1999.txt
+open the note 1999	Desktop/1999.txt
+open 1999.doc	Desktop/1999.txt
+open the 1999 screenshot	Desktop/Screenshot 1999-12-31.png
+can you open my boiler note	Desktop/boiler.md
+open boiler from the desktop	Desktop/boiler.md
+open the lease	Documents/lease.pdf
+open my lease document	Documents/lease.pdf
+open lease.docx	Documents/lease.pdf
+open the lease file in documents	Documents/lease.pdf
+open guest list doc	Documents/guest list.txt
+please open the recipes doc in my documents	Documents/recipes.odt
+open the ticket in downloads	Downloads/ticket.pdf
+open the ticket pdf from my downloads folder	Downloads/ticket.pdf
+open the march invoice sheet	Downloads/invoice-march.xlsx
+open the invoice spreadsheet	Downloads/invoice-march.xlsx
+open the porch picture	Pictures/porch.jpg
+open the photo porch	Pictures/porch.jpg
+open the porch pic on the desktop	Pictures/porch.jpg
+open the recital video	Videos/recital.mp4
+open the lullaby song	Music/lullaby.mp3
+open lulaby	Music/lullaby.mp3
+open the plans doc on my usb stick	../drives/STICK/plans.docx
+open the bank letter	-
+open the zebra doc on the desktop	-
+pull up the porch photo	Pictures/porch.jpg
+bring up the boiler file	Desktop/boiler.md
+show me the lease	Documents/lease.pdf
+let me see the recital clip	Videos/recital.mp4
+i want to open the recipes document	Documents/recipes.odt
+open that note about the boiler	Desktop/boiler.md
+open the doc called lease	Documents/lease.pdf
+open the text file 1999	Desktop/1999.txt
+open porch.png	Pictures/porch.jpg
+open up my march invoice	Downloads/invoice-march.xlsx
+could you open the guest list document in my documents folder	Documents/guest list.txt
+open the invoce for march	Downloads/invoice-march.xlsx

@@ -2117,19 +2117,19 @@ fn find_files(said: &Said) -> Option<Intent> {
         "do i have",
         "do i have any",
         "get me",
-        "pull up",
         "list",
         "list out",
         "display",
         "give me",
     ]);
-    // Many at once are for the screen, and one can be for paper.
+    // Many at once are for the screen, and one can be for paper,
+    // or is there to be opened.
     let many = |rest: &Said| {
         rest.names_files()
             && (rest.has_any(&["all", "every"])
                 || rest.low.last().is_some_and(|word| word.ends_with('s')))
     };
-    let weak = weak.or_else(|| said.after_any(&["print out", "print"]).filter(many));
+    let weak = weak.or_else(|| said.after_any(&["print out", "print", "pull up"]).filter(many));
     let (rest, certain) = match (strong, weak) {
         (Some(rest), _) => (rest, true),
         (None, Some(rest)) => (rest, false),
@@ -3095,8 +3095,10 @@ pub(super) fn all_of_a_kind(what: &str) -> Option<(Kind, bool)> {
 pub(super) fn kind_of(word: &str) -> Option<Kind> {
     Some(match word {
         "picture" | "pictures" | "photo" | "photos" | "image" | "images" | "pics"
-        | "screenshots" | "screenshot" => Kind::Picture,
-        "video" | "videos" | "movie" | "movies" | "clips" => Kind::Video,
+        | "screenshots" | "screenshot" | "pic" => Kind::Picture,
+        "video" | "videos" | "movie" | "movies" | "clips" | "clip" | "film" | "films" => {
+            Kind::Video
+        }
         "song" | "songs" | "music" | "recording" | "recordings" | "mp3" | "mp3s" => Kind::Audio,
         "document" | "documents" | "docs" | "doc" => Kind::Document,
         "spreadsheet" | "spreadsheets" => Kind::Spreadsheet,
@@ -3108,7 +3110,7 @@ pub(super) fn kind_of(word: &str) -> Option<Kind> {
     })
 }
 
-fn has_extension(word: &str) -> bool {
+pub(super) fn has_extension(word: &str) -> bool {
     word.rsplit_once('.').is_some_and(|(stem, ext)| {
         (stem.is_empty() || stem.chars().any(char::is_alphanumeric))
             && (1..=5).contains(&ext.len())

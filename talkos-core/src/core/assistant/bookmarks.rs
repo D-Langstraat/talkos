@@ -492,7 +492,7 @@ impl Assistant {
     }
 
     /// "That folder", "the shared folder", "my invoices".
-    fn folder_meant(&self, said: &str) -> Option<PathBuf> {
+    pub(super) fn folder_meant(&self, said: &str) -> Option<PathBuf> {
         let low = said.to_lowercase();
         if [
             "it",
