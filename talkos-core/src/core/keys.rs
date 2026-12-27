@@ -60,10 +60,13 @@ pub fn place() -> PathBuf {
     stores::at(FILE)
 }
 
+/// For whoever gives it that way. No command that is started gets to see it.
+pub const IN_THE_ENVIRONMENT: &str = "TALKOS_CLOUD_KEY";
+
 /// The user's key, if they gave one.
 pub fn cloud_key() -> Option<String> {
     let read = |path: PathBuf| std::fs::read_to_string(path).ok();
-    std::env::var("TALKOS_CLOUD_KEY")
+    std::env::var(IN_THE_ENVIRONMENT)
         .ok()
         .or_else(|| read(stores::at(FILE)))
         .or_else(|| read(old_place()))

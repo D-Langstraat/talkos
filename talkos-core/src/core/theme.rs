@@ -205,6 +205,71 @@ impl<'de> Deserialize<'de> for Clock {
     }
 }
 
+/// The pieces of the time, as it is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TimePart {
+    Hours,
+    /// The two dots between them.
+    Colon,
+    Minutes,
+    /// AM or PM, where the clock counts to twelve.
+    Half,
+}
+
+impl TimePart {
+    pub const ALL: [Self; 4] = [Self::Hours, Self::Colon, Self::Minutes, Self::Half];
+}
+
+/// A piece of the time that has a color of its own. The others look like the
+/// whole of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TimeParts {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hours: Option<Rgb>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub colon: Option<Rgb>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minutes: Option<Rgb>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub half: Option<Rgb>,
+}
+
+impl TimeParts {
+    pub fn none(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn of(&self, part: TimePart) -> Option<Rgb> {
+        match part {
+            TimePart::Hours => self.hours,
+            TimePart::Colon => self.colon,
+            TimePart::Minutes => self.minutes,
+            TimePart::Half => self.half,
+        }
+    }
+
+    pub fn put(&mut self, part: TimePart, color: Option<Rgb>) {
+        let one = match part {
+            TimePart::Hours => &mut self.hours,
+            TimePart::Colon => &mut self.colon,
+            TimePart::Minutes => &mut self.minutes,
+            TimePart::Half => &mut self.half,
+        };
+        *one = color;
+    }
+
+    fn read(table: Option<&toml::Value>) -> Self {
+        let color = |key: &str| table?.get(key)?.as_str().and_then(Rgb::read);
+        Self {
+            hours: color("hours"),
+            colon: color("colon"),
+            minutes: color("minutes"),
+            half: color("half"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Theme {
@@ -222,6 +287,9 @@ pub struct Theme {
     pub left_of_time: Vec<Corner>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub right_of_time: Vec<Corner>,
+    /// What of the time has a color of its own.
+    #[serde(skip_serializing_if = "TimeParts::none")]
+    pub time_parts: TimeParts,
     pub colors: Colors,
     /// Other words for a piece of the window, by its name. Empty takes it away.
     pub words: BTreeMap<String, String>,
@@ -317,6 +385,7 @@ impl Default for Theme {
             clock: Clock::Usual,
             left_of_time: Vec::new(),
             right_of_time: Vec::new(),
+            time_parts: TimeParts::default(),
             colors: Colors::default(),
             words: BTreeMap::new(),
         }
@@ -434,6 +503,7 @@ impl Theme {
             ),
             left_of_time: side("left_of_time"),
             right_of_time: side("right_of_time"),
+            time_parts: TimeParts::read(table.get("time_parts")),
             colors: all.try_into().unwrap_or(made.colors),
             words: read_words(&table),
         }
@@ -637,14 +707,21 @@ const TRUE_WORDS: &[&str] = &[
     "menu.privacy",
     "menu.all_chats",
     "menu.delete",
-    "menu.by_itself",
+    "menu.when_im_away_he_does",
+    "menu.safety_copies",
     "menu.system_terminal",
     "menu.smart_terminal",
     "menu.task_bar",
     "menu.terminal_history",
     "menu.when_i_mistype",
     "menu.without_asking_first",
-    "menu.change_files_and_settings",
+    "menu.change_files",
+    "menu.change_settings",
+    "menu.update_everything",
+    "permissions.bash",
+    "permissions.may_run_bash",
+    "permissions.always_allowed",
+    "permissions.in_control",
     "menu.delete_with_a_way_back",
     "menu.what_cant_come_back",
     "menu.paco_speaks_out_loud",

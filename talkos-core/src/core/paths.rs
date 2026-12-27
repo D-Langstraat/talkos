@@ -38,10 +38,15 @@ pub fn socket_path() -> PathBuf {
     if let Some(path) = env::var_os("TALKOS_SOCKET").filter(|p| !p.is_empty()) {
         return PathBuf::from(path);
     }
-    match env::var_os("XDG_RUNTIME_DIR").filter(|p| !p.is_empty()) {
-        Some(runtime) => PathBuf::from(runtime).join("talkos.sock"),
-        None => data_dir().join("talkos.sock"),
-    }
+    runtime_dir().join("talkos.sock")
+}
+
+/// For what lives as long as they are signed in. Only they can enter it, and
+/// where there is none, their own folder serves: never one that is shared.
+pub fn runtime_dir() -> PathBuf {
+    env::var_os("XDG_RUNTIME_DIR")
+        .filter(|p| !p.is_empty())
+        .map_or_else(data_dir, PathBuf::from)
 }
 
 /// Turn `~` and `~/x` into a real path. Anything else is left alone.

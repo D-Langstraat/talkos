@@ -91,8 +91,8 @@ impl PiperTtsBackend {
         let model_path_buf = model_path.as_ref().to_path_buf();
         let config_path = Self::derive_config_path(&model_path_buf);
 
-        // Use system temp directory for WAV files
-        let temp_dir = std::env::temp_dir();
+        // What is said out loud is for nobody else on this computer.
+        let temp_dir = crate::core::paths::runtime_dir();
 
         Self {
             initialized: Mutex::new(false),

@@ -18,7 +18,7 @@ me=$(id -un)
 home=${TALKOS_HOME:-$HOME}
 data=${TALKOS_DATA_DIR:-${XDG_DATA_HOME:-$home/.local/share}/talkos}
 state=$data/backup
-lock=${XDG_RUNTIME_DIR:-/tmp}/talkos-backup-$me
+lock=${XDG_RUNTIME_DIR:-$data}/talkos-backup-$me
 own="TalkOS backup/$(uname -n), $me"
 # What has to stay free, in KiB, and how long older versions stay.
 spare=$((200 * 1024))
@@ -121,6 +121,9 @@ make_room() {
 make() {
     local drive=$1 base files now need free how skipped
     local -a keep plain
+    # The folders and lists on the drive are for nobody else. What gets copied
+    # keeps the rights that it has here.
+    umask 077
     # First of all, and without a word about it in what is known of the last
     # one: that belongs to the one that is running.
     mkdir -p "$(dirname "$lock")"
@@ -204,7 +207,6 @@ make() {
     sync -f "$drive"
     skipped=$(grep -c . <<<"$missed")
     mkdir -p "$data"
-    umask 077
     {
         printf 'done=%s\nskipped=%s\nhidden=%s\nat=%s\n' \
             "$(date -Iseconds)" "$skipped" "$hidden" "$drive"

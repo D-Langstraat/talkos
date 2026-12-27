@@ -217,6 +217,13 @@ back() {
     echo "$1" > "$state/back"
     rm -f "$state/went"
     ln -sfn "$state" "$flag"
+    # Without either of these the next start is one like any other, and nobody
+    # would know why nothing went back.
+    if [ "$(cat "$state/back" 2>/dev/null)" != "$1" ] || [ "$(readlink "$flag")" != "$state" ]; then
+        rm -f "$flag" "$state/back"
+        fail "I couldn't write down where to go back to, so nothing changes. The disk may be full."
+    fi
+    sync
     echo "Ready to go back at the next start."
 }
 

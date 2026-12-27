@@ -9,6 +9,9 @@
 //! The file is plain JSON a person can read: what was asked, what was set, and
 //! what was there before.
 
+use crate::core::keep;
+use crate::core::stores::Went;
+use crate::t;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -143,10 +146,7 @@ impl UndoLog {
     }
 
     fn written(&self) -> Vec<Change> {
-        std::fs::read_to_string(&self.path)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
+        keep::read(&self.path)
     }
 
     pub fn save(&self, all: Vec<Change>) -> Result<(), String> {
@@ -160,14 +160,7 @@ impl UndoLog {
         let extra = all.len().saturating_sub(KEPT);
         all.drain(..extra);
         let text = serde_json::to_string_pretty(&all).map_err(|e| e.to_string())?;
-        if let Some(folder) = self.path.parent() {
-            crate::core::paths::create_private_dir(folder).map_err(|e| e.to_string())?;
-        }
-        // Never half of it, whatever happens in between.
-        let new = self.path.with_extension("new");
-        std::fs::write(&new, text)
-            .and_then(|()| std::fs::rename(&new, &self.path))
-            .map_err(|e| e.to_string())
+        keep::write_ours(&self.path, text)
     }
 
     /// The newest one was written down before it happened, and now it has.
@@ -196,12 +189,15 @@ impl UndoLog {
 
     /// What was said in a chat that is deleted goes from here too. The change
     /// itself stays, so it can still be undone.
-    pub fn forget_words(&self, said: &[String]) -> Result<(), String> {
+    pub fn forget_words(&self, went: &Went) -> Result<(), String> {
         let mut all = self.all();
         let mut any = false;
         for change in &mut all {
-            if said.contains(&change.asked) {
+            let then = went.was_then(change.when.timestamp_millis());
+            if then || went.said.contains(&change.asked) {
                 change.asked.clear();
+                // It can name whatever they talked about.
+                change.about = t!("undo.from_a_deleted_chat").to_string();
                 any = true;
             }
         }
@@ -270,7 +266,7 @@ impl Hand<'_> {
                 };
                 let new = json_set(&text, key, value)
                     .ok_or_else(|| "I can't read its settings file".to_string())?;
-                std::fs::write(&file, new).map_err(|e| e.to_string())
+                keep::write(&file, new).map_err(|e| e.to_string())
             }
         }
     }
