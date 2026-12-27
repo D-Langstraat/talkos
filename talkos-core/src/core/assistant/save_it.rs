@@ -40,7 +40,7 @@ pub fn asks_where(say: &str) -> Option<&str> {
 
 /// What is said once they chose.
 pub fn put_there(what: &str, to: &str) -> String {
-    format!("{START}\"{what}\" to \"{to}\"")
+    [START, "\"", what, "\" to \"", to, "\""].concat()
 }
 
 /// `"~/two words.txt" to Documents` is one name and the rest.
@@ -276,7 +276,7 @@ impl Assistant {
             "if [ -e {0} ]; then gio trash -- {0}; fi",
             quote(&copy.to_string_lossy())
         );
-        let about = format!("saved a copy as {}", paths::friendly(&copy));
+        let about = t!("save_it.about", path = paths::friendly(&copy));
         Some(self.remember_change(&says, about, Vec::new(), vec![undo]))
     }
 

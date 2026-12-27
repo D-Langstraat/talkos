@@ -51,5 +51,5 @@ If that lists nothing, leave the update out.
 
 - The window doesn't open: `talkos --check` says which part isn't ready. `talkos` in the terminal does everything the window does.
 - A model answer is slow: go on talking. Only step 8 uses one.
-- Someone wants to see it as a window: `be a window among my others`, and `take your own desktop` brings the three back.
+- Someone wants to see it as a window: `go back to being a window`, and `take your own desktop` brings the three back.
 - Start over at any time with `talkos --fresh --yes`.

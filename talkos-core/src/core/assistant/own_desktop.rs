@@ -9,7 +9,7 @@ use crate::core::exec::plan::quote;
 use crate::t;
 
 pub(super) const TAKE: &str = "take your own desktop";
-pub(super) const WINDOW: &str = "be a window among my others";
+pub(super) const WINDOW: &str = "go back to being a window";
 const KEY: &str = "org.talkos.desktop own-desktop";
 const NAMES: &str = "org.talkos.desktop own-names";
 /// The name of his is the same in every language, until they give it another.
@@ -179,7 +179,7 @@ mod tests {
             ("three desktop mode please", Some(true)),
             ("turn on own desktop mode", Some(true)),
             (WINDOW, Some(false)),
-            ("go back to being a window", Some(false)),
+            ("be a window among my others", Some(false)),
             ("just be a normal window again", Some(false)),
             ("i don't want you to have your own desktop", Some(false)),
             ("turn own desktop mode off", Some(false)),
@@ -193,6 +193,15 @@ mod tests {
             ("put this on my own desktop", None),
         ] {
             assert_eq!(understand(said), own, "{said}");
+        }
+    }
+    /// A button whose words are only half understood does nothing.
+    #[test]
+    fn the_buttons_say_it_whole() {
+        use super::super::reading;
+        for said in [TAKE, WINDOW] {
+            let read = reading::of(said).unwrap();
+            assert!(reading::left_over(said, &read).is_empty(), "{said}");
         }
     }
 }

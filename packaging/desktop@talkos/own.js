@@ -33,11 +33,29 @@ const AT_FIRST = {
 };
 // Boxes that belong to what opened them, though they don't say so.
 const HELPERS = /^(zenity|xdg-desktop-portal|org\.gnome\.shell|gcr-|polkit|gjs$)/i;
+// Files opens the window that asks where to save, for every program. All of
+// its other windows say which one of its own they are.
+const asksWhere = window => /nautilus/i.test(window.get_wm_class() ?? '') &&
+    !window.get_gtk_window_object_path();
 const SLIDE = 120;
-// What starts by itself at a sign-in goes to its desktop without anybody.
-const SETTLES = 20 * 1000000;
+// What starts by itself at a sign-in goes to its desktop without anybody. In
+// seconds: when it starts, and when the last window of it is there.
+const SETTLES = 20;
+const AT_LAST = 120;
 
 const manager = () => global.workspace_manager;
+
+// For how many seconds a program runs.
+function ageOf(pid) {
+    const read = path => new TextDecoder().decode(GLib.file_get_contents(path)[1]);
+    try {
+        // Its name comes before that, and may hold anything.
+        const after = read(`/proc/${pid}/stat`).split(') ').at(-1).split(' ');
+        return Number(read('/proc/uptime').split(' ')[0]) - Number(after[19]) / 100;
+    } catch {
+        return 0;
+    }
+}
 
 function isBrowser(app) {
     const info = app?.get_app_info?.();
@@ -225,7 +243,7 @@ export class OwnDesktop {
         if (!this.on || !window || window.get_window_type() !== Meta.WindowType.NORMAL ||
             window.get_transient_for() || window.is_skip_taskbar() ||
             window.is_on_all_workspaces() || this._isOurs(window) ||
-            HELPERS.test(window.get_wm_class() ?? '') || this._awaits(window) ||
+            HELPERS.test(window.get_wm_class() ?? '') || asksWhere(window) || this._awaits(window) ||
             window.get_workspace() === null || this._known?.has(window))
             return;
         // Out of sight and back again is no new one.
@@ -242,10 +260,20 @@ export class OwnDesktop {
         if (to === from)
             return;
         window.change_workspace(to);
-        const byItself = GLib.get_monotonic_time() - this._since < SETTLES &&
-            !window.get_startup_id?.();
-        if (!byItself && from.active && this._settings.get_boolean('own-goes-along'))
+        if (!this._cameByItself(window) && from.active && this._settings.get_boolean('own-goes-along'))
             to.activate_with_focus(window, global.get_current_time());
+    }
+
+    // Whatever starts with the session takes nobody along, however late its
+    // window comes.
+    _cameByItself(window) {
+        const since = (GLib.get_monotonic_time() - this._since) / 1000000;
+        const idle = global.backend.get_core_idle_monitor().get_idletime() / 1000;
+        if (idle >= since)
+            return true;
+        if (since > AT_LAST || window.get_startup_id?.())
+            return false;
+        return since < SETTLES || since - ageOf(window.get_pid()) < SETTLES;
     }
 
     // To him from anywhere. False when there is no window, or it has the keys.
@@ -280,7 +308,9 @@ export class OwnDesktop {
     // To the desktop on that side of his. The one for the web starts the
     // browser when none is there yet, and never before someone goes there.
     aside(right) {
-        const at = manager().get_active_workspace_index() + (right ? 1 : -1);
+        // Beside his, also when a second press comes in on the way there.
+        const paco = this.role('paco') ?? manager().get_active_workspace();
+        const at = paco.index() + (right ? 1 : -1);
         const there = at >= 0 ? manager().get_workspace_by_index(at) : null;
         if (!there)
             return false;

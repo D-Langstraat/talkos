@@ -1352,14 +1352,14 @@ fn meant_for(low: &[&str], known: &[String]) -> Option<(Option<Which>, &'static 
     let fits = |w: &&str| known_word(w) || is_space(w) || ["give", "its", "their"].contains(w);
     let no = low.first() == Some(&"no") || has(&["don't", "dont", "without", "not"]);
     if role.is_empty() || no && role == "web" {
-        return low.iter().all(|w| fits(w)).then_some((None, "web"));
+        return low.iter().all(&fits).then_some((None, "web"));
     }
     // "Give the web its own desktop" is one more of them, for good.
     let one_more = has(&["own", "separate", "dedicated", "extra"])
         && has(&[
             "give", "gets", "get", "should", "want", "use", "keep", "put", "always",
         ]);
-    if role == "web" && one_more && !has(&["open"]) && low.iter().all(|w| fits(w)) {
+    if role == "web" && one_more && !has(&["open"]) && low.iter().all(fits) {
         return Some((Some(Which::New), "web"));
     }
     // A name like "Web" is the thing here as often as the place, so what

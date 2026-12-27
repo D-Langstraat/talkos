@@ -5465,17 +5465,11 @@ impl Assistant {
         if about == "where i am" || about == "where I am" {
             return t!("engine.im_back_where_i_was").to_string();
         }
-        if about.starts_with("the ") || about.starts_with("what ") {
-            let many = about.starts_with("the ")
-                && ["windows", "add-ons", "words"]
-                    .iter()
-                    .any(|w| about.contains(w));
-            let are = if many {
-                "are how they were"
-            } else {
-                "is how it was"
-            };
-            return format!("{} {are}.", start(about));
+        if about.starts_with("the ") {
+            return t!("engine.i_put_back", about = about);
+        }
+        if about.starts_with("what ") {
+            return t!("engine.is_how_it_was", thing = start(about));
         }
         if about.contains(['"', ' ']) {
             return t!("engine.undone", about = about);

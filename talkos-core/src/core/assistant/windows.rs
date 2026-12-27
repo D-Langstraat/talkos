@@ -89,7 +89,7 @@ impl Window {
 pub(super) fn call(method: &str, rest: &str) -> String {
     format!(
         "key=\"$(cat \"$XDG_RUNTIME_DIR/talkos-desktop-key\")\" && gdbus call --session \
-         --timeout 2 --dest org.talkos.Desktop --object-path /org/talkos/Desktop \
+         --timeout 5 --dest org.talkos.Desktop --object-path /org/talkos/Desktop \
          --method org.talkos.Desktop.{method} \"$key\"{rest}"
     )
 }
@@ -351,10 +351,11 @@ impl Assistant {
             Move::Minimize | Move::Close | Move::Force => {
                 // On a desktop of its own "away" goes to another one. Here
                 // they want it down. An older part only knows the first.
-                let goes = [" down", " away"].iter().any(|how| {
-                    let gone = self.run_quietly(&call("Place", how));
-                    gone.success() && !gone.stdout.contains("false")
-                });
+                let mut gone = self.run_quietly(&call("Place", " down"));
+                if gone.success() && gone.stdout.contains("false") {
+                    gone = self.run_quietly(&call("Place", " away"));
+                }
+                let goes = gone.success() && !gone.stdout.contains("false");
                 if !goes {
                     return Reply::sorry(t!("place.the_desktop_still_runs_an_older"));
                 }

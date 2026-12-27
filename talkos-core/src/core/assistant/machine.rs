@@ -26,7 +26,7 @@ struct Place {
 
 /// The desktop's own word about itself.
 const ON_THE_SCREEN: &str = "key=\"$(cat \"$XDG_RUNTIME_DIR/talkos-desktop-key\")\" && \
-     gdbus call --session --timeout 2 --dest org.talkos.Desktop \
+     gdbus call --session --timeout 5 --dest org.talkos.Desktop \
      --object-path /org/talkos/Desktop --method org.talkos.Desktop.State \"$key\"";
 
 const PLACES: &[Place] = &[
