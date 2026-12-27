@@ -1069,7 +1069,7 @@ exit 1
             drop(mine);
             assert_eq!(open_for(), None);
         });
-        let (mut asked, mut all) = (0, Vec::new());
+        let (mut asked, mut all, mut texts) = (0, Vec::new(), Vec::new());
         while !work.is_finished() {
             let asks = question();
             // Those that were over before this one was put.
@@ -1077,12 +1077,13 @@ exit 1
             if let Some(q) = asks {
                 asked += 1;
                 assert!(answer(q.id, &Secret::new("sesame")));
+                texts.push(q);
             }
             std::thread::sleep(Duration::from_millis(5));
         }
         work.join().unwrap();
         all.extend(said.try_iter().map(|_| std::mem::take(&mut asked)));
-        assert_eq!(all, [1, 0, 1, 1, 1, 0, 1, 1], "asked for each");
+        assert_eq!(all, [1, 0, 1, 1, 1, 0, 1, 1], "asked for each: {texts:?}");
     }
 
     /// One that is stopped ends its job, and the next one still works.

@@ -521,10 +521,10 @@ mod terminal {
             if let Some((id, at)) = self.open {
                 let answer = {
                     let mut asked = asked();
-                    match asked.as_mut().filter(|a| a.question.id == id) {
-                        Some(a) => a.answer.take().map(|answer| (a.question.hidden, answer)),
-                        None => None,
-                    }
+                    // Taken away with its answer, or it would stand there
+                    // open once more.
+                    let done = asked.take_if(|a| a.question.id == id && a.answer.is_some());
+                    done.and_then(|a| Some((a.question.hidden, a.answer?)))
                 };
                 if let Some((hidden, answer)) = answer {
                     // A box that closed in the meantime would show it.
