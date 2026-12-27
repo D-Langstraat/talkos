@@ -1248,6 +1248,26 @@ fn what_is_said_loosely_is_asked_about_the_first_time() {
     assert!(!s.say("and off again").by_key);
 }
 
+/// "What should I do? Say it another way, and I'll remember it." Then he does.
+#[test]
+fn what_they_answer_to_what_should_i_do_is_remembered() {
+    for answer in ["I meant make everything dark", "make everything dark"] {
+        let mut s = setup(&[]);
+        s.setting("org.gnome.desktop.interface color-scheme", "'default'");
+        s.reads(&["do: rig the ship"]);
+        let reply = s.say("rig the ship for the night");
+        assert!(reply.text.contains("remember"), "{reply:?}");
+        s.reads(&["do: make everything dark"]);
+        let reply = s.say(answer);
+        assert!(reply.ok && reply.text.contains("From now on"), "{reply:?}");
+        s.say("make everything light");
+        let before = s.readings();
+        let reply = s.say("rig the ship for the night");
+        assert!(reply.ok && reply.text.contains("dark"), "{reply:?}");
+        assert_eq!(s.readings(), before);
+    }
+}
+
 #[test]
 fn what_he_asks_about_first_is_learned_with_the_yes() {
     let mut s = setup(&[]);

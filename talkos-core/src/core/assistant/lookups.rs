@@ -16,7 +16,7 @@ use super::reply::{Progress, Reply};
 use super::said_at::by_the_clock;
 use super::sense;
 use crate::core::ai_router::LlmChatMessage;
-use crate::core::desktop::apps::App;
+use crate::core::desktop::apps::{App, Found};
 use crate::core::paths;
 use crate::core::stores;
 use crate::t;
@@ -491,6 +491,19 @@ impl Assistant {
         let here = looked_up.here.iter().map(|name| ("open", name));
         let had = looked_up.to_be_had.iter().map(|name| ("install", name));
         let said = words.join("\n");
+        // A program that the answer says nothing about is no advice.
+        orders.retain(|order| {
+            let low = order.to_lowercase();
+            let name = ["open ", "install "]
+                .iter()
+                .find_map(|deed| low.strip_prefix(deed));
+            let listed = |name: &str| {
+                let mut all = looked_up.here.iter().chain(&looked_up.to_be_had);
+                all.any(|own| own.eq_ignore_ascii_case(name))
+            };
+            name.filter(|name| listed(name) || matches!(self.app_called(name), Found::One(_)))
+                .is_none_or(|name| names(&said, name))
+        });
         for (deed, name) in here.chain(had) {
             let order = [deed, name.as_str()].join(" ");
             let there = orders.iter().any(|o| o.eq_ignore_ascii_case(&order));

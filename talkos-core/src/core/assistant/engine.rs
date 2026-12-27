@@ -799,6 +799,9 @@ pub struct Assistant {
     pub(super) guess_of: Option<String>,
     /// Why he asked, or didn't, for the answer that is on its way.
     pub(super) decided: Option<Reason>,
+    /// He asked what to do for words that he doesn't know, and said that he
+    /// will remember it.
+    pub(super) will_remember: bool,
     /// A look at the whole sentence said that it wants an answer, and nothing
     /// done.
     pub(super) only_asks: bool,
@@ -965,6 +968,7 @@ impl Assistant {
             took_it_for: None,
             guess_of: None,
             decided: None,
+            will_remember: false,
             only_asks: false,
             asked_which_background: None,
             offered: None,
@@ -2224,6 +2228,7 @@ impl Assistant {
                 return reply;
             }
         }
+        let will_remember = std::mem::take(&mut self.will_remember);
         if let Some(pending) = session.pending.take() {
             // The number of a button is that button.
             let picked = session
@@ -2310,16 +2315,20 @@ impl Assistant {
                 }
                 None if matches!(pending, Pending::Meant(_)) && !is_a_way_out(text) => {
                     let picked = pick(text, &session.choices);
-                    let whole = match meant::correction(text) {
-                        Some(meant::Correction::Meant(whole)) => whole,
-                        _ => picked.clone().unwrap_or_else(|| text.to_string()),
+                    let explained = match meant::correction(text) {
+                        Some(meant::Correction::Meant(whole)) => Some(whole),
+                        _ => None,
                     };
+                    // "Say it another way, and I'll remember it." With a
+                    // question they went on to something else.
+                    let promised = will_remember && !super::front::only_asks_all_along(text);
+                    let surely = picked.is_some() || explained.is_some() || promised;
+                    let whole = explained.or(picked).unwrap_or_else(|| text.to_string());
                     if let Pending::Meant(before) = pending {
                         let before = self.before.take().unwrap_or(Before {
                             text: before,
                             ..Before::default()
                         });
-                        let surely = picked.is_some();
                         return self.do_what_was_meant(session, &before, &whole, surely, progress);
                     }
                 }

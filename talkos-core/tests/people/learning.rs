@@ -158,8 +158,8 @@ fn say(kept: &Path, wish: &str, said: &str, count: &mut Count) -> (bool, Option<
 
 /// They answer his question, or put it right, the way one does. A model may
 /// read the same words in another way the second time, so they go by what he
-/// says now.
-fn teach(kept: &Path, wish: &str, said: &str, good_offer: Option<String>) {
+/// says now. Gives back what was said, for when it didn't stick.
+fn teach(kept: &Path, wish: &str, said: &str, good_offer: Option<String>) -> String {
     let (before, meant) = what_it_does(wish, needs(wish));
     let mut s = sits_down(kept, wish);
     let from = s.pretended().len();
@@ -167,16 +167,22 @@ fn teach(kept: &Path, wish: &str, said: &str, good_offer: Option<String>) {
     let right = look_around(&s, from, Some(&reply)).is(&meant, &before);
     let offer = reply.choices.first().filter(|_| reply.by_key);
     let is_it = |say: &String| say == wish || Some(say) == good_offer.as_ref();
-    if offer.is_some_and(|offer| is_it(&offer.say)) {
-        s.say("yes");
-    } else if !right {
-        s.say(&format!("I meant {wish}"));
+    let answer = match right {
+        _ if offer.is_some_and(|offer| is_it(&offer.say)) => "yes".to_string(),
+        false => format!("I meant {wish}"),
+        true => String::new(),
+    };
+    let mut talk = format!("{said} => {} | {:?}", reply.text, reply.choices);
+    if !answer.is_empty() {
+        let then = s.say(&answer);
+        talk += &format!("\n    {answer} => {}", then.text);
     }
     s.say("thanks");
     for _ in 0..2 {
         s.assistant.quiet_work();
     }
     copy_files(&s.home.join("../data"), kept);
+    talk
 }
 
 fn learns(table: &'static str, tell: bool) {
@@ -189,14 +195,15 @@ fn learns(table: &'static str, tell: bool) {
         let theirs: Vec<&Row> = rows.iter().filter(|row| row.who == who).collect();
         let (mut first, mut same) = (Count::default(), Count::default());
         let (mut new, mut without) = (Count::default(), Count::default());
+        let mut talks = Vec::new();
         for row in &theirs {
             let (_, offer) = say(kept.path(), row.wish, row.said, &mut first);
-            teach(kept.path(), row.wish, row.said, offer);
+            talks.push(teach(kept.path(), row.wish, row.said, offer));
         }
-        for row in &theirs {
+        for (row, talk) in theirs.iter().zip(&talks) {
             let (right, _) = say(kept.path(), row.wish, row.said, &mut same);
             if tell && !right {
-                println!("  {who}, the same words a week later: {}", row.said);
+                println!("  {who}, a week later it was gone: {talk}");
             }
             let Some((wish, said)) = row.later else {
                 continue;

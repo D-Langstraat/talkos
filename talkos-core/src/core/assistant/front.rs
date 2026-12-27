@@ -112,7 +112,7 @@ fn only_asks(text: &str) -> bool {
 }
 
 /// "What time is it and turn on the light" asks first and then says what to do.
-fn only_asks_all_along(text: &str) -> bool {
+pub(super) fn only_asks_all_along(text: &str) -> bool {
     let low = text.to_lowercase();
     let then = low
         .split(',')
@@ -436,9 +436,9 @@ impl Assistant {
         {
             understood.wants = Wants::Part;
         } else if understood.wants == Wants::Part
-            && limited
-            && !leaves_out_the_limit(text, &understood.request)
+            && (!limited || !leaves_out_the_limit(text, &understood.request))
         {
+            // "Call it Holidays instead" says nothing of a part.
             understood.wants = Wants::Act;
         }
         // "How do I make a call from here" is a question about it.
@@ -458,6 +458,14 @@ impl Assistant {
             && !asks_for_advice(text)
         {
             understood.wants = Wants::Look;
+        }
+        // "What date is it today" is known here to the letter, and no answer
+        // from memory is better.
+        let known_here = |reading: &reading::Reading| {
+            reading.looks && reading::left_anywhere(text, reading).is_empty()
+        };
+        if understood.wants == Wants::Talk && reading::of(text).as_ref().is_some_and(known_here) {
+            return None;
         }
         // "Why did you ask me that?" is answered from what is on record, in
         // their words and not in the example that it was taken for.
@@ -771,6 +779,7 @@ impl Assistant {
         }
         self.before = None;
         session.pending = Some(Pending::Meant(text.to_string()));
+        self.will_remember = true;
         reply
     }
 

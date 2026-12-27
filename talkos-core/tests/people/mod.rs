@@ -174,7 +174,12 @@ impl Came {
     pub fn changed_something(&self, before: &Came) -> bool {
         use talkos_core::core::exec::safety::{assess, Risk};
         let mut ran = self.ran.iter();
-        ran.any(|one| assess(one).risk != Risk::ReadOnly && !one.contains("Desktop.State"))
+        let looks = |one: &str| {
+            one.contains("Desktop.State")
+                || one.contains("ObjectManager GetManagedObjects")
+                || one.starts_with("journalctl ")
+        };
+        ran.any(|one| assess(one).risk != Risk::ReadOnly && !looks(one))
             || self.settings != before.settings
             || self.files != before.files
     }
