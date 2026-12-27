@@ -251,6 +251,11 @@ impl Runner for CarefulRunner {
             });
             let has = |line: &&str| {
                 let low = line.to_lowercase();
+                // Asked for by their names.
+                if let Some(names) = words.strip_prefix("--names-only '^(") {
+                    let names = names.trim_end_matches(")$'").replace('\\', "");
+                    return names.split('|').any(|n| low.split(' ').next() == Some(n));
+                }
                 words.split(' ').all(|word| low.contains(word))
             };
             let found: Vec<&str> = list.lines().filter(has).collect();
@@ -552,7 +557,14 @@ impl LlmClient for Model {
         let mut answers = self.answers.lock().unwrap();
         if answers.is_empty() {
             if let Ok(place) = std::env::var("REAL_MODEL") {
-                return people::really_ask(&place, request);
+                let answer = people::really_ask(&place, request.clone());
+                // SHOW=1 prints what the model got and what it said.
+                if std::env::var("SHOW").is_ok() {
+                    let last = request.messages.iter().flatten().next_back();
+                    let last = last.map(|m| m.content.as_str()).unwrap_or_default();
+                    println!("<<{last}>> {:?}", answer.as_ref().map(|a| &a.text));
+                }
+                return answer;
             }
             return Err(LlmError::Transport("not running".into()));
         }
@@ -1295,8 +1307,20 @@ fn the_model_asks_for_what_it_needs_and_a_figure_never_comes_from_its_head() {
     let asked = s.last_question();
     assert!(asked.contains("640 + 4% = 665.6"), "{asked}");
 
+    // Wrong a second time, and the figure of the calculator is said instead.
+    s.reads(&["talk: calc 1200 / 125"]);
+    let answers = ["You need 7 cups.", "You need 8 cups, I'd say."];
+    let answers = answers.map(String::from);
+    s.model.answers.lock().unwrap().extend(answers);
+    let reply = s.say("a cup is 125 grams of flour, how many cups are 1200");
+    assert_eq!(reply.text, "1200 / 125 = 9.6");
+
     // One more sum after it saw what there is, and a button for the advice.
-    s.reads(&["plan: programs sqlite viewer"]);
+    // Of what it knows by name, only what Ubuntu really has is left.
+    s.reads(&[
+        "plan: programs sqlite viewer",
+        "sqlitebrowser, made-up-browser",
+    ]);
     let answers = [
         "calc 12 * 3",
         "I'd take the SQLite browser.\ndo: install sqlitebrowser\ndo: sing a song",
@@ -1309,7 +1333,46 @@ fn the_model_asks_for_what_it_needs_and_a_figure_never_comes_from_its_head() {
     assert_eq!(says, ["install sqlitebrowser"]);
     let asked = s.last_question();
     assert!(asked.contains("sqlitebrowser - GUI editor"), "{asked}");
+    assert!(!asked.contains("made-up"), "{asked}");
     assert!(asked.contains("12 * 3 = 36"), "{asked}");
+}
+
+#[test]
+fn a_formula_is_shown_as_one_types_it() {
+    let mut s = setup(&[]);
+    s.model
+        .talks
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let says = r"Use \(x=\frac{-b\pm\sqrt{b^2-4ac}}{2a}\), and \(a\neq0\).";
+    s.model.answers.lock().unwrap().push(says.into());
+    let reply = s.say("can you explain how one finds the roots of a parabola");
+    assert_eq!(reply.text, "Use x = (-b ± √(b² - 4ac)) / (2a), and a ≠ 0.");
+}
+
+#[test]
+fn a_no_from_the_model_alone_is_no_answer() {
+    let mut s = setup(&[]);
+    s.reads(&["plan: programs swap memory"]);
+    let answers = [
+        "I can't add swap memory to this computer.",
+        r#"{"about":"This makes room.","command":"sudo fallocate -l 1G /swapfile","finished":false}"#,
+    ];
+    let answers = answers.map(String::from);
+    s.model.answers.lock().unwrap().extend(answers);
+    let reply = s.say("could you help me give this computer more swap memory");
+    assert!(
+        reply.asks && reply.text.contains("Should I work it out"),
+        "{reply:?}"
+    );
+    assert!(s.pretended().is_empty());
+    // The first step that changes something is shown, and waits.
+    let reply = s.say("yes");
+    assert!(reply.asks, "{reply:?}");
+    assert!(
+        format!("{reply:?}").contains("fallocate -l 1G"),
+        "{reply:?}"
+    );
+    assert!(s.pretended().is_empty());
 }
 
 #[test]

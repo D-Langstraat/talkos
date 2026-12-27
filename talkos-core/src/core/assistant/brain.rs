@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::gate::{CloudModel, Gate, Personal, Refused};
+use super::plain_math;
 use crate::core::ai_router::{LlmChatMessage, LlmClient, LlmError, LlmRequest};
 use crate::core::characters::prompt_guardrails::equals;
 use crate::core::exec::runner::stopping;
@@ -375,7 +376,14 @@ impl Brain {
         agreed: bool,
         on_text: &mut dyn FnMut(&str),
     ) -> Result<Answer, NoAnswer> {
-        let answer = self.ask_someone(question, agreed, on_text)?;
+        let mut pieces = plain_math::InPieces::default();
+        let mut readable = |piece: &str| {
+            let now = pieces.add(piece);
+            if !now.is_empty() {
+                on_text(&now);
+            }
+        };
+        let answer = self.ask_someone(question, agreed, &mut readable)?;
         self.answered = Some(answer.source.clone());
         Ok(answer)
     }
@@ -424,7 +432,7 @@ impl Brain {
                 Ok((text, model)) => {
                     let as_is = question.is_for_the_program();
                     return Ok(Answer {
-                        text: if as_is { text } else { without_marks(&text) },
+                        text: if as_is { text } else { shown(&text) },
                         source: Source::Local(model),
                         took_ms: started.elapsed().as_millis() as u64,
                     });
@@ -458,7 +466,7 @@ impl Brain {
             Ok(answer) => {
                 self.nothing_went_along = personal.is_empty();
                 Ok(Answer {
-                    text: without_marks(answer.text.trim()),
+                    text: shown(answer.text.trim()),
                     source: Source::Cloud(cloud.model().to_string()),
                     took_ms: started.elapsed().as_millis() as u64,
                 })
@@ -690,6 +698,12 @@ fn memory_in(said: &str) -> Option<(String, String)> {
         .filter(|inside| inside.ends_with("iB") && inside.starts_with(|c: char| c.is_ascii_digit()))
         .map(|size| size.replace("iB", "B"));
     Some((found.next()?, found.next()?))
+}
+
+/// What a model says, as it can be shown here: formulas as one types them, and
+/// no marks that would only stand there.
+fn shown(text: &str) -> String {
+    without_marks(&plain_math::readable(text))
 }
 
 /// Small models mark words with `, * and ** and lines with #, although nothing

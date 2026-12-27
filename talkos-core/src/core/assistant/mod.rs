@@ -111,6 +111,7 @@ mod pictures;
 mod pieces;
 mod place;
 mod places;
+mod plain_math;
 pub mod players;
 pub mod playing;
 mod private_chat;
