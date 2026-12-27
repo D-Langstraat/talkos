@@ -9,6 +9,7 @@
 
 use super::bash_or_talk::{self, Read};
 use super::engine::{Assistant, OnProgress, Pending, Session};
+use super::menu::{self, Row};
 use super::reply::Reply;
 use super::schedule::When;
 use super::understand::understand as intent_of;
@@ -86,6 +87,9 @@ const LEADS: &[&str] = &[
     "go ahead and",
     "that means",
     "it means",
+    "i mean",
+    "i mean that you should",
+    "i mean you should",
     "it should",
     "make it",
     "have it",
@@ -242,6 +246,8 @@ fn split_words(text: &str, makes_sense: &dyn Fn(&str) -> bool) -> Option<(String
                 "run",
                 "then",
                 "that means",
+                "it means",
+                "i mean",
                 "please",
                 "it should",
                 "i want u to",
@@ -314,6 +320,12 @@ pub(super) fn understand(text: &str, makes_sense: &dyn Fn(&str) -> bool) -> Opti
         let first = key(&does);
         let first = first.split(' ').next().unwrap_or_default();
         if QUESTIONS.contains(&first) && !makes_sense(&does) {
+            return None;
+        }
+        // "When I say soon I mean next week" explains a word, and asks for
+        // nothing.
+        let explains = after_loosely(after.trim(), "i mean").is_some();
+        if explains && !makes_sense(&does) {
             return None;
         }
         return made(&words, &does);
@@ -454,11 +466,25 @@ impl Assistant {
                     bash_or_talk::read_here(text, &(self.parts.apps)()),
                     Read::Bash { .. }
                 )
-                || super::everyday::understand(text).is_some())
+                || super::everyday::understand(text).is_some()
+                || self.knows(text))
     }
 
     pub(super) fn wants_a_shortcut(&self, text: &str) -> Option<Wish> {
         understand(text, &|rest| self.could_be_said(rest))
+    }
+
+    /// "When I say "snack board" I mean ...": a word explained in so many
+    /// words. Nobody has to read into that, and it changes nothing else.
+    pub(super) fn explains_a_word(&self, text: &str) -> bool {
+        let Some(words) = trigger_at(text.trim()).and_then(|at| text.trim().get(at..)) else {
+            return false;
+        };
+        let quoted = words.starts_with(['"', '\u{201c}', '`']);
+        let explains = quoted || words.to_lowercase().contains(" i mean ");
+        explains
+            && !text.contains('?')
+            && matches!(self.wants_a_shortcut(text), Some(Wish::Make(_, does)) if !does.is_empty())
     }
 
     /// What was typed is one of theirs. While an answer is waited for, it is
@@ -478,10 +504,10 @@ impl Assistant {
             let does = key(&todo.text);
             let verb = does.split(' ').next().unwrap_or_default();
             let words = key(words_of(todo));
+            let after = |verb: &str| said.strip_prefix(verb).map(str::trim_start);
             said == words
-                || said
-                    .strip_prefix(verb)
-                    .is_some_and(|rest| rest.trim_start() == words)
+                || after(verb) == Some(words.as_str())
+                || after("open ") == Some(words.as_str())
         })?;
         session.choices.clear();
         self.in_a_shortcut = true;
@@ -601,6 +627,19 @@ impl Assistant {
                     format!("remove the shortcut {words}"),
                 )
             })
+    }
+
+    /// The same for the page about how they talk.
+    pub(super) fn shortcut_rows(&self) -> Vec<Row> {
+        let row = |todo: &Todo| {
+            let words = words_of(todo);
+            let forget = format!("remove the shortcut {words}");
+            let button = [(t!("how_you_talk.forget"), forget.as_str())];
+            let mut row = menu::row(&format!("\"{words}\""), menu::Kind::Acts, &button, None);
+            row.about = Some(t!("how_you_talk.means", meant = todo.text));
+            row
+        };
+        self.shortcuts().iter().map(row).collect()
     }
 
     pub(super) fn shortcuts_in_words(&self) -> Vec<String> {

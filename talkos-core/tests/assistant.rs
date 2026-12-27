@@ -1045,6 +1045,18 @@ fn with_no_model_a_guess_is_only_offered() {
     assert!(s.pretended().len() > ran);
     assert_eq!(s.say("12 times 30").text, "360");
     assert_eq!(s.questions_to_the_model(), before);
+    // What is named goes without a question, whoever is there to read it.
+    for named in [
+        "please mute my speaker",
+        "turn up the volume on my speakers",
+    ] {
+        let reply = s.say(named);
+        assert!(
+            reply.ok && !reply.asks && !reply.by_key,
+            "{named}: {reply:?}"
+        );
+    }
+    assert!(s.say("turn it down, my sister is asleep").by_key);
 }
 
 /// Orders that say what to do and what with. The rules take in every word.
@@ -2847,6 +2859,42 @@ fn words_can_be_taught() {
     let mut s = setup(&[]);
     s.say("when i say tunes open spotify");
     assert_eq!(s.say("open tunes").text, "Opening Spotify.");
+}
+
+/// What somebody explains in so many words is the surest thing there is to
+/// learn. It works right away, with or without a model, and it is listed.
+#[test]
+fn what_they_say_they_mean_is_done() {
+    for way in [Way::Model, Way::Rules] {
+        let mut s = setup(&[]);
+        s.assistant.goes_by(Way::Rules);
+        s.say("add oat milk to my groceries list");
+        s.assistant.goes_by(way);
+        let told = s.say("when I say \"snack board\" I mean show my shopping list");
+        assert!(told.ok && !told.missed, "{told:?}");
+        s.assistant.goes_by(Way::Rules);
+        s.say("when I say tunes I mean Spotify");
+        s.say("when I say soon I mean next week");
+        s.assistant.goes_by(way);
+        let read = s.readings();
+        let reply = s.say("snack board");
+        let shown = format!("{} {}", reply.text, reply.details.unwrap_or_default());
+        assert!(shown.contains("oat milk"), "{shown}");
+        if way == Way::Model {
+            assert_eq!(s.say("tunes").text, "Opening Spotify.");
+        }
+        assert_eq!(s.say("open tunes").text, "Opening Spotify.");
+        assert_eq!(s.readings(), read, "nobody has to read their own words");
+        let known = s.say("what have you learned about how I talk").details;
+        let known = known.unwrap_or_default();
+        assert!(known.contains("snack board"), "{known}");
+        // A word that only explains something is no order.
+        let known = s
+            .say("what do you know about me")
+            .details
+            .unwrap_or_default();
+        assert!(known.contains("next week"), "{known}");
+    }
 }
 
 #[test]
@@ -11157,7 +11205,9 @@ fn what_0_5_18_had_learned_moves_along() {
         {"lesson":{"wants":{"said":"easy on my peepers","meant":"turn on night light"}},
          "since":"2026-12-02","learned_ms":2,"picked_up":true},
         {"lesson":{"not_that":{"said":"take me surfing","took_for":"open the calendar"}},
-         "since":"2026-12-03","learned_ms":3}
+         "since":"2026-12-03","learned_ms":3},
+        {"lesson":{"means":{"word":"bat cave","app":"turn off night light"}},
+         "since":"2026-12-04","learned_ms":4}
     ]"#;
     MemoryCache::new()
         .unwrap()
@@ -11166,6 +11216,10 @@ fn what_0_5_18_had_learned_moves_along() {
     s.restart();
     // With no model on this computer: nobody has to read it.
     let reply = s.say("easy on my peepers");
+    assert!(reply.ok && !reply.asks && !reply.missed, "{reply:?}");
+    // It was kept, and until now nothing came of it.
+    s.assistant.goes_by(Way::Model);
+    let reply = s.say("bat cave");
     assert!(reply.ok && !reply.asks && !reply.missed, "{reply:?}");
     let known = s
         .say("what have you learned about how I talk")

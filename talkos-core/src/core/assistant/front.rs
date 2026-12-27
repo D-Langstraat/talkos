@@ -29,6 +29,7 @@ use super::so_now;
 use super::understand::exactly;
 use super::work::Job;
 use crate::core::ai_router::LlmChatMessage;
+use crate::core::desktop::apps::Found;
 use crate::core::ways::How;
 use crate::t;
 use std::time::{Duration, Instant};
@@ -344,6 +345,7 @@ impl Assistant {
                 meant::correction(text),
                 Some(Correction::Meant(_) | Correction::NotThat | Correction::DontKeep)
             )
+            && !self.explains_a_word(text)
             // The hello asked for it.
             && !(self.first_words && self.first_name(text).is_some())
             && confirmation(text).is_none()
@@ -361,6 +363,7 @@ impl Assistant {
     ) -> Option<Reply> {
         // These very words, understood before, and nobody took it back.
         let theirs = self.learned.wants_word_for_word(text);
+        let theirs = theirs.or_else(|| self.what_they_told_me(text));
         if let Some(way) = theirs.filter(|way| self.knows(way)) {
             self.decide(&way, None, true);
             self.settled = true;
@@ -623,6 +626,18 @@ impl Assistant {
         whole
     }
 
+    /// What they said these words mean, when that is something to do. A word
+    /// for a time or a person only helps to understand them.
+    fn what_they_told_me(&self, text: &str) -> Option<String> {
+        let low = text.to_lowercase();
+        let opened = || self.learned.told_to_mean(low.strip_prefix("open ")?);
+        let meant = self.learned.told_to_mean(text).or_else(opened)?;
+        if let Found::One(app) = self.app_called(meant) {
+            return Some(format!("open {}", app.name));
+        }
+        self.knows(meant).then(|| meant.to_string())
+    }
+
     /// What these very words stand for, when he learned that.
     pub fn what_it_learned(&self, text: &str) -> Option<String> {
         self.learned.wants_word_for_word(text)
@@ -655,7 +670,7 @@ impl Assistant {
         if only_asks_all_along(text) || reading.as_ref().is_some_and(|reading| reading.looks) {
             return None;
         }
-        let left = reading.as_ref().map(|r| reading::left_over(text, r));
+        let left = reading.as_ref().map(|r| reading::left_anywhere(text, r));
         let heard = reading.map(|reading| reading::heard(text, &reading));
         let heard = heard.filter(|heard| self.knows(heard));
         let heard = heard.or_else(|| exactly(text)?.in_words());
@@ -670,6 +685,8 @@ impl Assistant {
         let gap = match left {
             Some(left) if !left.is_empty() => Some(Gap::Deed),
             _ if only_states(text) => Some(Gap::Deed),
+            // No rule read the whole of it, so what is over counts.
+            None if !self.over(text, &heard).is_empty() => Some(Gap::Deed),
             _ => self.left_open(text, "", &heard),
         };
         match self.decide(&heard, gap, false) {
@@ -677,6 +694,16 @@ impl Assistant {
             // Without anybody who understands it, a guess stays a question.
             Decision::DoAndSay | Decision::Ask => Some(self.ask_whether(text, heard)),
         }
+    }
+
+    /// Words of a sentence that this was made of without them.
+    fn over(&self, text: &str, heard: &str) -> Vec<String> {
+        let same = |said: &str| {
+            let made_of = exactly(said).and_then(|intent| intent.in_words());
+            let made_of = made_of.or_else(|| Some(self.sense_of(said)?.request));
+            made_of.is_some_and(|made_of| made_of == heard)
+        };
+        reading::over(text, heard, &same)
     }
 
     /// One plain word that he can't, and what comes nearest.

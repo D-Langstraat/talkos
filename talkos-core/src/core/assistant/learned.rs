@@ -864,6 +864,11 @@ impl Learned {
         Some(self.ways.as_ref()?.exactly(text)?.meant)
     }
 
+    /// "When I say tunes I mean Spotify", and now they say "tunes".
+    pub fn told_to_mean(&self, text: &str) -> Option<&str> {
+        self.app_for(text.trim().trim_end_matches(['.', '!', '?']))
+    }
+
     /// These very words did it again.
     pub fn was_used(&self, text: &str) {
         if let Some((ways, way)) = self.ways.as_ref().and_then(|w| Some((w, w.exactly(text)?))) {

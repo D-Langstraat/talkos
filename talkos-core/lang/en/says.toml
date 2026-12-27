@@ -4572,6 +4572,7 @@ since = "since {day}"
 used = { one = "used once", other = "used {count} times" }
 forget = "Forget"
 forget_all = "Forget all of them"
+told = "What you told him yourself"
 when_he_asks = "When Paco asks first"
 what_to_do = "What to do, with {area}"
 which_one = "Which one, with {area}"

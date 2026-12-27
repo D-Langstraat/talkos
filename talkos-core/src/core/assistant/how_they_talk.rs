@@ -73,7 +73,8 @@ pub(super) const FORGET_QUESTIONS: &str = "ask me as if we just met";
 
 impl Assistant {
     pub(super) fn row_for_how_they_talk(&self) -> Row {
-        let many = t!("how_you_talk.phrases", count = self.learned.how_many_ways());
+        let count = self.learned.how_many_ways() + self.shortcuts().len();
+        let many = t!("how_you_talk.phrases", count = count);
         menu::row(
             t!("how_you_talk.title"),
             Kind::Opens,
@@ -84,9 +85,12 @@ impl Assistant {
     }
 
     pub(super) fn page_of_how_they_talk(&self) -> Vec<Section> {
+        // What they told him in so many words comes first.
+        let told = self.shortcut_rows();
         let ways = self.learned.ways_from(0, ON_THE_PAGE);
+        let told = (!told.is_empty()).then(|| menu::section(t!("how_you_talk.told"), told));
         if ways.is_empty() {
-            return Vec::new();
+            return told.into_iter().collect();
         }
         let all = menu::row(
             "",
@@ -94,7 +98,8 @@ impl Assistant {
             &[(t!("how_you_talk.forget_all"), super::meant::FORGET_WAYS)],
             None,
         );
-        let mut sections = vec![menu::section("", ways.iter().map(line).collect())];
+        let mut sections: Vec<Section> = told.into_iter().collect();
+        sections.push(menu::section("", ways.iter().map(line).collect()));
         let questions = self.learned.questions();
         if !questions.is_empty() {
             let mut rows: Vec<Row> = questions.iter().map(about_questions).collect();

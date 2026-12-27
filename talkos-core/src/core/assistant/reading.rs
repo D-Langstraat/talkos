@@ -391,6 +391,34 @@ pub(super) fn left_over(text: &str, reading: &Reading) -> Vec<String> {
     unused(text, &about, &|said| of(said).as_ref() == Some(reading))
 }
 
+/// The same, with the talk around it: "because my sister is asleep". Where
+/// nobody can read that, it might as well say "unless".
+pub(super) fn left_anywhere(text: &str, reading: &Reading) -> Vec<String> {
+    // Too long to try it word by word, so nothing says that it's all of it.
+    if text.split_whitespace().count() > LONGEST {
+        return vec![text.to_string()];
+    }
+    let usual = exactly(text).and_then(|intent| intent.in_words());
+    let about = usual.unwrap_or_else(|| text.to_string());
+    let same = |said: &str| of(said).as_ref() == Some(reading);
+    unused_words(text, &about, &says_anything, &same).0
+}
+
+/// The same for what no rule read whole: every word that it was taken for
+/// this without.
+pub(super) fn over(text: &str, taken_for: &str, same: &dyn Fn(&str) -> bool) -> Vec<String> {
+    match text.split_whitespace().count() > LONGEST {
+        true => vec![text.to_string()],
+        false => unused_words(text, taken_for, &says_anything, same).0,
+    }
+}
+
+/// Words that nobody here knows too: they are what can't be read.
+fn says_anything(word: &str) -> bool {
+    sense::says_something_else(word)
+        || !sense::is_known(word) && !super::front::is_small(&word.to_lowercase())
+}
+
 /// The words that say something, and without which it still `reads_the_same`.
 /// Those that belong to what it is `about` don't count.
 /// Where one part of the sentence is understood whole and says all of it, the
@@ -400,9 +428,22 @@ pub(super) fn unused(
     about: &str,
     reads_the_same: &dyn Fn(&str) -> bool,
 ) -> Vec<String> {
+    match unused_words(text, about, &sense::says_something_else, reads_the_same) {
+        (_, true) => Vec::new(),
+        (lie, false) => lie,
+    }
+}
+
+/// All of them, and whether they are only the talk around it.
+fn unused_words(
+    text: &str,
+    about: &str,
+    counts: &dyn Fn(&str) -> bool,
+    reads_the_same: &dyn Fn(&str) -> bool,
+) -> (Vec<String>, bool) {
     let all: Vec<&str> = text.split_whitespace().collect();
     if all.len() > LONGEST {
-        return Vec::new();
+        return (Vec::new(), false);
     }
     let same = |words: &[&str]| reads_the_same(&words.join(" "));
     let lying = |words: &[&str]| -> Vec<String> {
@@ -418,7 +459,7 @@ pub(super) fn unused(
         let lie: Vec<usize> = (0..words.len())
             .filter(|i| {
                 let word = words[*i];
-                sense::says_something_else(word)
+                counts(word)
                     && !sense::belongs(word, about)
                     && !is_a_slip(word, about)
                     && unused(*i)
@@ -457,10 +498,7 @@ pub(super) fn unused(
         && parts(&all)
             .iter()
             .any(|part| reads_the_same(&part.join(" ")) && lying(part).is_empty());
-    match whole {
-        true => Vec::new(),
-        false => lie,
-    }
+    (lie, whole)
 }
 
 /// So many words that all lead to one thing leave little doubt.

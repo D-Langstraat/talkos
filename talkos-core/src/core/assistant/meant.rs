@@ -737,7 +737,8 @@ impl Assistant {
         }
         let forgets = about_ways(text)?;
         if !forgets {
-            let mut ways = self.learned.ways();
+            let mut ways = self.shortcuts_in_words();
+            ways.extend(self.learned.ways());
             ways.extend(self.titles_they_gave());
             if ways.is_empty() {
                 return Some(Reply::say(t!("meant.i_havent_picked_up_any_of")));

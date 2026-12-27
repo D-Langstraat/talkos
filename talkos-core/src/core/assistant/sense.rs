@@ -396,7 +396,7 @@ pub(super) fn opens_instead(text: &str, request: &str) -> bool {
 /// with a warm screen. The same words with another subject do.
 #[rustfmt::skip]
 const GOES_WITH: &[(&[Thing], &str)] = &[
-    (&[Sound, Music], "ear|ears|hear|hearing|listen|listening|output|room|blast|blasts|sleeping|neighbors|neighbours|baby|headache|level|decibels|knob|notch|racket|din|crazy|peace|calm|silently|tone|play|playing|plays|coming|comes|bass|quieter|louder|loudly|quietly|video|movie|radio|voice|voices|hush|shush|boom|echo|beat|beats|band|artist|singer|next|previous|skip"),
+    (&[Sound, Music], "speaker|speakers|music|ear|ears|hear|hearing|listen|listening|output|room|blast|blasts|sleeping|neighbors|neighbours|baby|headache|level|decibels|knob|notch|racket|din|crazy|peace|calm|silently|tone|play|playing|plays|coming|comes|bass|quieter|louder|loudly|quietly|video|movie|radio|voice|voices|hush|shush|boom|echo|beat|beats|band|artist|singer|next|previous|skip"),
     (&[Screen], "eyes|eyesight|vision|glow|glows|night|evening|sun|sunlight|outside|harsh|intense|strong|stronger|headache|shine|lamp|level|output|reading|sight|glasses|tired|strain|straining|lit|panel|lcd|darker|brighter|dimmer|lighter|lighting|contrast|sleeping"),
     (&[Letters], "size|sizes|sized|read|reads|reading|readable|legible|eyes|eyesight|glasses|squint|squinting|bigger|smaller|larger|sight|see|clearly|easily|written|type|typing|zoom|scale|old|blurry|page|pages|width|height|fine|vision|headline"),
     (&[Look], "back|used|bright|night|day|evening|glaring|harsh|prefer|tone|skin|reset|return|switch|shade|clean|classic|old|normal|before|eyes|application|application's|modern|gray|grey"),
