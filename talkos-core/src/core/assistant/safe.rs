@@ -75,7 +75,7 @@ pub(super) struct After {
 }
 
 impl Assistant {
-    fn targets(&self, commands: &[String], cwd: &Path) -> Targets {
+    pub(super) fn targets(&self, commands: &[String], cwd: &Path) -> Targets {
         copies::targets(commands, cwd, &self.parts.home)
     }
 

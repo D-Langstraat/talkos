@@ -106,6 +106,10 @@ pub const STORES: &[Store] = &[
         part: Part::Records,
     },
     Store {
+        name: "private-folder",
+        part: Part::Records,
+    },
+    Store {
         name: "always.json",
         part: Part::Records,
     },

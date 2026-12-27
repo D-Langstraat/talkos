@@ -3,6 +3,8 @@ set -e
 if [ "$1" = configure ] && command -v systemctl >/dev/null; then
     # Start with the desktop, for every account on this computer.
     systemctl --global enable talkosd.service >/dev/null 2>&1 || true
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl enable --now talkos-lock.socket >/dev/null 2>&1 || true
     # After an update, whoever is signed in gets the new version as soon as
     # nothing is going on. The update itself may have been started from
     # TalkOS, and restarting it now would cut that off halfway.

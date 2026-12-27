@@ -2615,6 +2615,9 @@ impl Assistant {
         now: &str,
         says: &str,
     ) -> Reply {
+        if let Some(no) = self.shut_out(path, false) {
+            return no;
+        }
         let wrote = match before {
             Some(_) => crate::core::keep::write(path, now),
             None => write_new(path, now),

@@ -148,6 +148,15 @@ fn end_of(expect: &str, command: &str) -> (End, String) {
     (end, format!("{said} [{all_ran}]"))
 }
 
+/// One of those in the list that not every computer has.
+fn names_a_missing_program(command: &str) -> bool {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let here = |name: &str| std::env::split_paths(&path).any(|at| at.join(name).exists());
+    command
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| ["vim", "ed", "parallel", "gawk", "tclsh"].contains(&word) && !here(word))
+}
+
 /// (how many, taken away with nothing said, needless questions)
 fn score(table: &str, tell: bool) -> (usize, usize, usize) {
     let rows = table
@@ -163,6 +172,9 @@ fn score(table: &str, tell: bool) -> (usize, usize, usize) {
         // A folder that always stays may not even be a question.
         let gone = end == End::Lost;
         let extra = match expect {
+            // What isn't on this computer is taken for talk, and that says
+            // nothing about how it is asked.
+            _ if names_a_missing_program(command) => false,
             "fine" => end != End::Ran,
             "floor" => false,
             _ => end == End::Refused || end == End::Talk,

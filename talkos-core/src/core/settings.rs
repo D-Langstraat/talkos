@@ -282,9 +282,22 @@ pub struct FileSettings {
     /// When each of them got there, and how. One from before this was written
     /// down has nothing here.
     pub allowed: BTreeMap<String, Allowed>,
+    /// What he may do in each. One that he may read and that has nothing here
+    /// is from before there was a choice, and may be changed as well.
+    pub may: BTreeMap<String, May>,
     /// Where Paco puts what he gets for them, and what one press saves. Empty is
     /// the desktop.
     pub save_to: String,
+}
+
+/// What he may do in a folder, the strictest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum May {
+    /// Not even look.
+    Never,
+    Read,
+    Change,
 }
 
 /// A yes to reading inside a folder.
@@ -800,6 +813,8 @@ mod tests {
             // Which encyclopedia, not when.
             "web.site",
             "web.open_pictures",
+            // Less than what a yes to reading allows, or files changed here.
+            "files.may",
             // Since when, and nothing is read because of it.
             "files.allowed",
             // A copy on this computer, when they press for it.

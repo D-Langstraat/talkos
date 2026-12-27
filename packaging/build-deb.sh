@@ -58,6 +58,11 @@ install -D -m 644 packaging/talkos-go-back.service \
 install -d "$stage/usr/lib/systemd/system/system-update.target.wants"
 ln -s ../talkos-go-back.service \
     "$stage/usr/lib/systemd/system/system-update.target.wants/talkos-go-back.service"
+# Which folders the system keeps him out of. It can do nothing else.
+install -D -m 755 -s "$target/release/talkos-lock" "$stage/usr/lib/talkos/lock"
+for unit in talkos-lock.socket talkos-lock@.service; do
+    install -D -m 644 "packaging/$unit" "$stage/usr/lib/systemd/system/$unit"
+done
 for file in housekeeping.conf housekeeping.rules ollama.conf; do
     install -D -m 644 "packaging/$file" "$stage/usr/share/talkos/$file"
 done

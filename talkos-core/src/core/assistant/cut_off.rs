@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::engine::Assistant;
 use crate::core::exec::how_far::how_far;
+use crate::core::exec::lock;
 use crate::core::exec::plan::{Plan, PlanResult};
 use crate::core::exec::safety::Risk;
 use crate::core::text::shorten;
@@ -34,7 +35,13 @@ impl Assistant {
                 self.log("WARN", &format!("no note of what runs: {e}"));
             }
         }
-        let result = plan.run(self.parts.runner.as_ref(), cwd, &self.parts.journal);
+        let whose = match plan.by_a_model {
+            true => plan.around.unwrap_or(lock::For::AModel),
+            false => lock::For::Them,
+        };
+        let result = lock::as_one_of(whose, || {
+            plan.run(self.parts.runner.as_ref(), cwd, &self.parts.journal)
+        });
         if noted {
             let _ = std::fs::remove_file(stores::at(FILE));
         }

@@ -2,8 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
-use talkos_core::core::exec::keeper;
+use talkos_core::core::assistant::folder_levels;
+use talkos_core::core::exec::{keeper, lock};
 use talkos_core::core::paths;
+use talkos_core::core::settings::Settings;
 use talkos_service::server;
 
 fn main() {
@@ -19,6 +21,7 @@ fn main() {
     let changed = talkos_core::core::stores::at("self").join("bin/talkosd");
     switch_to_changed_version(&changed);
 
+    keep_out_of_folders();
     keeper::can_keep();
     let started = talkos_service::assistant().and_then(|assistant| {
         let listener = server::listen(&paths::socket_path()).map_err(|e| e.to_string())?;
@@ -35,6 +38,16 @@ fn main() {
             std::process::exit(1);
         }
     }
+}
+
+/// The folders that are closed to him, held by the system before anything of
+/// his begins.
+fn keep_out_of_folders() {
+    let home = paths::home_dir();
+    let Ok(settings) = Settings::load() else {
+        return;
+    };
+    lock::shut_himself_in(&folder_levels::for_the_lock(&settings, &home));
 }
 
 fn trial_marker(changed: &Path) -> PathBuf {

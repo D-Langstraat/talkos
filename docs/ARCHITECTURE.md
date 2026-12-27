@@ -104,6 +104,18 @@ A question for the cloud is built twice. The version for the model here has what
 
 `self_repair.rs` lets TalkOS propose a change to its own code. It works on a copy, runs the tests, shows the difference and waits for a yes. The last version is one word away. The files that hold the safety rules can't be changed this way.
 
+## Folders that are closed to him
+
+Each folder can be `Never`, `Read only` or `Read and change`, and the nearest one counts (`folder_levels.rs`). `Private` in the home folder is always closed. Three things hold him to it:
+
+- What he does by a rule of his own asks `folder_levels.rs` first.
+- A command that a model wrote runs with AppArmor rules that the kernel holds, whatever it does and as whom (`exec/lock.rs`, `exec/lock_rules.rs`). What could get around them by what it is for, like a job for later or a whole disk, is asked about each time.
+- `talkosd` itself, and what it looks up, run with rules that keep closed folders shut.
+
+Only the administrator can put such rules in place. So `talkos-lock`, a small helper that systemd starts when it is called, does that, and nothing else: it says again which folders the rules of the user who asks name. It knows who asks from the socket.
+
+What this doesn't cover: what somebody types or opens themselves, and another program that runs as the same user. Without AppArmor only the first of the three holds, and he says so.
+
 ## Data
 
 People control their own data. `stores.rs` lists every place something is kept, and nothing else in the code may make a file in the data folder. The list is what the user sees, and what gets deleted.

@@ -1131,6 +1131,72 @@ fn a_folder_goes_on_the_list_with_a_yes_and_off_without_a_trace() {
         .contains("boat.txt"));
 }
 
+/// The nearest folder with a level counts, for looking inside and for changes,
+/// and a button always says what the way out is.
+#[test]
+fn each_folder_has_its_own_level() {
+    let mut s = setup(&[]);
+    std::fs::create_dir_all(s.home.join("Letters/drafts")).unwrap();
+    std::fs::create_dir_all(s.home.join("Private")).unwrap();
+    s.write("Letters/harbour.md", "The lighthouse is painted in June");
+    s.write("Letters/drafts/pier.md", "The pier is painted in July");
+    s.write("Private/diary.md", "The lagoon is mine");
+
+    // A yes to reading is no yes to more than that.
+    let reply = s.say("read my letters folder");
+    let labels: Vec<&str> = reply.choices.iter().map(|c| c.label.as_str()).collect();
+    assert_eq!(labels, ["Read only", "Read and change", "Cancel"]);
+    s.say("yes");
+    let reply = s.say("delete ~/Letters/harbour.md");
+    assert!(!reply.ok && !reply.asks, "{reply:?}");
+    assert!(reply.text.contains("only read in Letters"), "{reply:?}");
+    assert!(s.home.join("Letters/harbour.md").exists());
+    // Not by going through it into a folder that is made on the way either.
+    let reply = s.say("make a folder called New in ~/Letters");
+    assert!(!reply.ok, "{reply:?}");
+    assert!(!s.home.join("Letters/New").exists());
+
+    // One inside may have another one, and the rest stays as it was.
+    let reply = s.say("you may change my folder ~/Letters/drafts");
+    assert!(
+        reply.ok && reply.text.contains("change it too"),
+        "{reply:?}"
+    );
+    let reply = s.say("make a folder called New in ~/Letters/drafts");
+    assert!(reply.ok, "{reply:?}");
+    assert!(s.home.join("Letters/drafts/New").exists());
+    assert!(!s.say("make a folder called New in ~/Letters").ok);
+
+    // The button is all it takes.
+    let reply = s.say("make a folder called New in ~/Letters");
+    let change = reply.choices[0].say.clone();
+    assert!(s.say(&change).ok);
+    assert!(s.say("make a folder called New in ~/Letters").ok);
+
+    // Closed means its words are gone from the index too.
+    assert!(s.is_indexed("lighthouse"));
+    let reply = s.say("stay out of my letters folder");
+    assert!(reply.ok && reply.text.contains("stay out"), "{reply:?}");
+    assert!(!s.is_indexed("lighthouse"));
+    assert!(!s.say("delete ~/Letters/harbour.md").ok);
+    assert!(s.home.join("Letters/harbour.md").exists());
+
+    // And the private one can't be opened up at all.
+    for said in [
+        "you may change my folder ~/Private",
+        "only read my folder ~/Private",
+        "read my private folder",
+        "delete ~/Private/diary.md",
+    ] {
+        let reply = s.say(said);
+        assert!(!reply.ok && !reply.asks, "{said}: {reply:?}");
+        assert!(reply.text.contains("never look into"), "{said}: {reply:?}");
+    }
+    assert!(s.home.join("Private/diary.md").exists());
+    let may = Settings::load().unwrap().files.may;
+    assert!(!may.keys().any(|folder| folder.contains("Private")));
+}
+
 /// What was allowed before anyone wrote down when is asked about once.
 #[test]
 fn a_folder_from_before_is_told_about_once() {
@@ -6812,9 +6878,14 @@ fn one_press_in_the_menu_is_enough() {
     // What it says is found, also when nobody waited for it to be read.
     let reply = s.say("search my files for roses");
     assert!(format!("{reply:?}").contains("roses.txt"), "{reply:?}");
+    // Closed, it stays in sight, so that it can be opened again.
     let reply = press(&mut s, &first.1[0]);
     assert!(reply.ok && !reply.asks, "{reply:?}");
-    assert_eq!(page(&s).len(), 1);
+    assert_eq!(page(&s)[0].0, "~/Documents");
+    assert!(!s.is_indexed("roses"));
+    // Which is more than not being read, so that doesn't take it away.
+    s.say("stop reading ~/Documents");
+    assert_eq!(page(&s)[0].0, "~/Documents");
 
     let menu = s.assistant.menu();
     let rows = menu.tabs.iter().flat_map(|tab| &tab.sections);

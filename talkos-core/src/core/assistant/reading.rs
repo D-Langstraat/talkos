@@ -91,6 +91,7 @@ pub(super) fn of(text: &str) -> Option<Reading> {
         false menu::understand(text);
         false setup_screen::understand(text).then_some(());
         true firmware::understand(text).then_some(());
+        false folder_levels::understand(text);
         true read_in::understand(text);
         true in_use::understand(text);
         true sends::understand(text);

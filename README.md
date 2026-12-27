@@ -108,6 +108,7 @@ Tap **Super**, or type `talkos` in any terminal:
 | `import my chats` | Reads a chat export from Claude or ChatGPT in your Downloads, so Paco knows what was said before TalkOS. `forget my old chats` takes it all out again. |
 | `remove the clock`, `bring it back`, `move it to the right` | "It" is what you were just talking about: a piece of the desktop, a window, a file, the music or a setting. |
 | `remember Low Tide is a band from Cork` | Kept, and known in every chat after this one. A name he can't place gets "I don't know", not a story. |
+| `stay out of my letters folder`, `only read in my documents` | Each folder is Never, Read only or Read and change. The folder Private is always closed to Paco, and Ubuntu itself sees to that. |
 | `private chat` | A chat that is never written down, and gone when you end it. |
 | `how long do you keep my chats?` | Until you delete them. |
 | `what do you store?` | Every place, with sizes. |

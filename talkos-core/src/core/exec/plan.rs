@@ -6,6 +6,7 @@ use std::time::Duration;
 use super::consent::Author;
 use super::floor;
 use super::journal::{Journal, Record};
+use super::lock::For;
 use super::one_bar;
 use super::packages::without_noise;
 use super::right_name;
@@ -44,6 +45,11 @@ pub struct Plan {
     pub over_the_floor: bool,
     /// It installs something that wasn't asked for.
     pub own_idea: bool,
+    /// A model wrote it, so it runs with the rules of [`super::lock`].
+    pub by_a_model: bool,
+    /// It can get around those rules, and they are asked about just that.
+    /// With a yes it runs as this one.
+    pub around: Option<For>,
     /// There will be a copy, and that is why nobody asked, or what they were
     /// told. Without the copy it doesn't run.
     pub leans_on_a_copy: bool,
@@ -124,6 +130,8 @@ impl Plan {
             raised: false,
             over_the_floor: false,
             own_idea: false,
+            by_a_model: false,
+            around: None,
             leans_on_a_copy: false,
             folder: None,
             on_a_screen: None,

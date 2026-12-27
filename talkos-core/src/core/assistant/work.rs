@@ -15,7 +15,7 @@ use super::brain::{Carries, NoAnswer, Question, Task};
 use super::claims;
 use super::diagnose;
 use super::engine::{
-    ask_permission, last_lines, without_a_copy, Assistant, OnProgress, Pending, Session,
+    around, ask_permission, last_lines, without_a_copy, Assistant, OnProgress, Pending, Session,
 };
 use super::explain::Evidence;
 use super::gate::Personal;
@@ -718,7 +718,8 @@ impl Assistant {
                 reply.source = answer.source;
                 return reply;
             }
-            let plan = Plan::new(say.clone(), vec![command.clone()]);
+            let mut plan = Plan::new(say.clone(), vec![command.clone()]);
+            plan.by_a_model = true;
             // What can't work here goes back to the model with the reason,
             // instead of to the user.
             if looks_up_a_word(&command, &job.goal) {
@@ -796,6 +797,10 @@ impl Assistant {
             if let Some(fallen) = self.under_the_floor(session, &plan) {
                 return Reply::sorry(fallen.why()).details(command);
             }
+            if let Some(closed) = self.kept_out(session, &plan) {
+                return closed.details(command);
+            }
+            plan.around = around(&plan, rating.risk);
             // It was misunderstood once already, so a change is shown first.
             let asking = if job.miss.is_some() {
                 Asking::More
@@ -818,7 +823,8 @@ impl Assistant {
                 && (read_something
                     || plan.own_idea
                     || !self.covered_by_always(session, &plan, &rating, &cover));
-            if ask || plan.raised && !job.allowed.covers(&command) {
+            let gets_around = plan.around.is_some() && rating.risk > Risk::ReadOnly;
+            if ask || gets_around || plan.raised && !job.allowed.covers(&command) {
                 job.next = Some(plan.clone());
                 session.pending = Some(Pending::Job(Box::new(job)));
                 let mut reply = if rating.is_destructive() {
@@ -865,6 +871,10 @@ impl Assistant {
                         &self.here(session),
                     )
                 };
+                if gets_around {
+                    reply.text.push(' ');
+                    reply.text.push_str(t!("folder_levels.it_gets_around"));
+                }
                 reply.source = answer.source;
                 return reply.details(command);
             }
@@ -1305,6 +1315,7 @@ impl Assistant {
                 let forbidden =
                     plan.assess().is_forbidden() || self.under_the_floor(session, &plan).is_some();
                 let reply = reply.details(command.clone());
+                self.a_model_wrote(&command);
                 return Some(if forbidden {
                     reply
                 } else {

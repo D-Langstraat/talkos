@@ -39,6 +39,10 @@ fn opens(before: &Settings, after: &Settings) -> bool {
             .indexed_folders
             .iter()
             .any(|folder| !folders.contains(folder))
+        || after.files.may.iter().any(|(folder, may)| {
+            let was = before.files.may.get(folder).copied();
+            was.is_some_and(|was| *may > was)
+        })
         || more(old.approved.files, new.approved.files)
         || more(old.approved.settings, new.approved.settings)
         || more(old.approved.deletes, new.approved.deletes)

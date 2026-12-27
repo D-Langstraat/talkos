@@ -68,6 +68,10 @@ pub mod one_job {
         work()
     }
 }
+#[cfg(unix)]
+pub mod lock;
+#[cfg(unix)]
+mod lock_rules;
 pub mod package_work;
 pub mod packages;
 pub mod plan;

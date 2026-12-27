@@ -11,10 +11,11 @@
 use std::path::{Path, PathBuf};
 
 use super::engine::{Assistant, OnProgress, Pending, Session};
-use super::reply::{Progress, Reply};
+use super::folder_levels::said_for;
+use super::reply::{Choice, Progress, Reply};
 use super::said_at;
 use crate::core::paths;
-use crate::core::settings::{AiMode, Allowed};
+use crate::core::settings::{AiMode, Allowed, May};
 use crate::t;
 
 /// Said when someone wants to point at one. The window opens the desktop's own
@@ -134,19 +135,24 @@ pub(super) fn date_in_words(day: chrono::NaiveDate) -> String {
     }
 }
 
+/// One press is the yes, and how much of one.
+fn with_levels(mut reply: Reply, change: String) -> Reply {
+    reply.choices = vec![
+        Choice::new(t!("folder_levels.read"), "yes"),
+        Choice::new(t!("folder_levels.change"), change),
+        Choice::new(t!("folder_levels.cancel"), "no"),
+    ];
+    reply
+}
+
 impl Assistant {
-    pub(super) fn folders_to_read(
-        &mut self,
-        session: &mut Session,
-        wish: Wish,
-        progress: OnProgress,
-    ) -> Reply {
+    pub(super) fn folders_to_read(&mut self, session: &mut Session, wish: Wish) -> Reply {
         match wish {
             Wish::Which => self.which_folders(),
             Wish::Add(Some(said)) => self.read_folder(session, &said, None),
             Wish::Add(None) => self.which_to_add(),
             Wish::Choose => Reply::say(t!("read_in.say_its_name")),
-            Wish::Remove(said) => self.forget_folder(session, &said, progress),
+            Wish::Remove(said) => self.forget_folder(session, &said),
             Wish::Since(said) => self.since_when(said.as_deref()),
             Wish::Keep => self.keep_reading(),
         }
@@ -236,6 +242,9 @@ impl Assistant {
         if path == self.parts.home || self.parts.home.starts_with(&path) {
             return Reply::sorry(t!("engine.thats_your_whole_home_folder_pick"));
         }
+        if self.is_the_private_one(&path) {
+            return Reply::sorry(t!("folder_levels.its_private"));
+        }
         let shown = paths::friendly(&path);
         if self.settings.files.indexed_folders.contains(&shown) {
             let mut reply = self.since_when(Some(&shown));
@@ -248,33 +257,38 @@ impl Assistant {
         if self.by_menu && said.starts_with('/') {
             return self.read_in_at_once(&path);
         }
+        let more = said_for(May::Change, &path.to_string_lossy());
         session.pending = Some(Pending::ReadIn(path, then));
         // One quick yes, right where it was pressed.
         if self.by_menu {
-            return Reply::ask(t!("read_in.quick", name = name_of(&shown)), "yes");
+            return with_levels(
+                Reply::ask_back(t!("read_in.quick", name = name_of(&shown))),
+                more,
+            );
         }
         let cloud = match (self.status().mode, self.settings.voice.cloud) {
             (AiMode::Local, _) => t!("read_in.stays_here"),
             _ if self.settings.cloud.share_personal_context => t!("read_in.may_go_out"),
             _ => t!("read_in.asks_before_the_cloud"),
         };
-        Reply::ask(
-            t!("read_in.may_i", folder = shown, where_it_goes = cloud),
-            "yes",
+        with_levels(
+            Reply::ask_back(t!("read_in.may_i", folder = shown, where_it_goes = cloud)),
+            more,
         )
     }
 
     /// It is on the list from now on, and gets read as soon as nobody waits.
     fn read_in_at_once(&mut self, path: &Path) -> Reply {
-        if let Err(reply) = self.put_on_the_list(path) {
+        if let Err(reply) = self.put_on_the_list(path, May::Read) {
             return *reply;
         }
+        self.hold_to_the_levels();
         self.has_to_read = true;
         let shown = paths::friendly(path);
         Reply::say(t!("read_in.added", name = name_of(&shown)))
     }
 
-    fn put_on_the_list(&mut self, path: &Path) -> Result<(), Box<Reply>> {
+    pub(super) fn put_on_the_list(&mut self, path: &Path, may: May) -> Result<(), Box<Reply>> {
         let shown = paths::friendly(path);
         let files = &mut self.settings.files;
         if !files.indexed_folders.contains(&shown) {
@@ -286,9 +300,11 @@ impl Assistant {
             kept: false,
         };
         files.allowed.insert(shown.clone(), how);
+        files.may.insert(shown.clone(), may);
         if let Err(e) = self.settings.save() {
             self.settings.files.indexed_folders.retain(|f| *f != shown);
             self.settings.files.allowed.remove(&shown);
+            self.settings.files.may.remove(&shown);
             let sorry = Reply::sorry(t!("engine.i_couldnt_save_that", e = e));
             return Err(Box::new(sorry));
         }
@@ -306,9 +322,10 @@ impl Assistant {
         if self.by_menu && then.is_none() {
             return self.read_in_at_once(path);
         }
-        if let Err(reply) = self.put_on_the_list(path) {
+        if let Err(reply) = self.put_on_the_list(path, May::Read) {
             return *reply;
         }
+        self.hold_to_the_levels();
         let shown = paths::friendly(path);
         progress(Progress::Doing(t!("engine.reading", shown = shown)));
         if let Err(e) = self.update_files() {
@@ -351,12 +368,15 @@ impl Assistant {
             .cloned()
     }
 
-    pub(super) fn forget_folder(
-        &mut self,
-        session: &mut Session,
-        said: &str,
-        _progress: OnProgress,
-    ) -> Reply {
+    pub(super) fn forget_folder(&mut self, session: &mut Session, said: &str) -> Reply {
+        // What was found or answered from it goes with it.
+        session.results.clear();
+        let reply = self.forget_folder_at(said);
+        self.hold_to_the_levels();
+        reply
+    }
+
+    pub(super) fn forget_folder_at(&mut self, said: &str) -> Reply {
         let all = said == super::understand::EVERY_FOLDER;
         let gone: Vec<String> = match all {
             true => self.settings.files.indexed_folders.clone(),
@@ -379,12 +399,11 @@ impl Assistant {
             _ => None,
         };
         files.allowed.retain(|f, _| !gone.contains(f));
+        files.may.retain(|f, _| !gone.contains(f));
         if let Err(e) = self.settings.save() {
             // Not read any more from now on, but it would be after a restart.
             return Reply::sorry(t!("engine.i_couldnt_save_that", e = e));
         }
-        // What was found or answered from it goes with it.
-        session.results.clear();
         self.brain.forget_answers();
         let dropped = self
             .update_files()

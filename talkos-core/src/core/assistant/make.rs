@@ -683,6 +683,9 @@ impl Assistant {
     }
 
     pub(super) fn put_paper(&mut self, wanted: &NewPaper, name: &str, folder: &Path) -> Reply {
+        if let Some(no) = self.shut_out(folder, false) {
+            return no;
+        }
         let mut undo = Vec::new();
         if !folder.exists() {
             if let Err(e) = std::fs::create_dir(folder) {

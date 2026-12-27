@@ -528,6 +528,9 @@ impl Assistant {
             let place = wish.place.unwrap_or_default();
             return Reply::missed(t!("make.i_cant_find_a_folder_called", place = place));
         };
+        if let Some(no) = self.shut_out(&folder, false) {
+            return no;
+        }
         let mut kept: Vec<(PathBuf, Picture)> = Vec::new();
         let mut trouble = None;
         while kept.len() < wish.count && !found.is_empty() {
@@ -663,6 +666,9 @@ impl Assistant {
 
     fn save_all(&mut self, places: &[PathBuf], folder: &str) -> Reply {
         let folder = paths::expand_home(folder);
+        if let Some(no) = self.shut_out(&folder, false) {
+            return no;
+        }
         let mut kept = Vec::new();
         for place in places {
             match super::save_it::copy_into(place, &folder) {

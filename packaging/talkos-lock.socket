@@ -1,0 +1,13 @@
+[Unit]
+Description=Which folders TalkOS is kept out of
+ConditionSecurity=apparmor
+
+[Socket]
+ListenStream=/run/talkos-lock.sock
+SocketMode=0666
+Accept=yes
+MaxConnections=4
+MaxConnectionsPerSource=2
+
+[Install]
+WantedBy=sockets.target

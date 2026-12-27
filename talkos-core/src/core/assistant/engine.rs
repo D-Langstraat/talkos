@@ -47,6 +47,7 @@ use super::few_words;
 use super::finish;
 use super::firewall;
 use super::firmware;
+use super::folder_levels;
 use super::gate::{CloudModel, Gate, Personal, ALOUD};
 use super::get_model::{Download, Places};
 use super::get_picture;
@@ -160,6 +161,7 @@ use crate::core::exec::consent::{must_ask, Agreed, Approved, Asking};
 use crate::core::exec::copies::{Copies, Without};
 use crate::core::exec::journal::{self, Journal, Record};
 use crate::core::exec::lexer;
+use crate::core::exec::lock;
 use crate::core::exec::mistakes::{better_form, known_mistake};
 use crate::core::hands_off;
 use crate::core::numbers::Marks;
@@ -291,11 +293,55 @@ impl Ahead {
         let look = |command: String| {
             let said = match only_asks(&command) {
                 true => not_run(),
-                false => self.runner.run(&command, &self.home, PROBE_TIMEOUT),
+                false => lock::as_one_of(whose_look(&command), || {
+                    self.runner.run(&command, &self.home, PROBE_TIMEOUT)
+                }),
             };
             (command, said)
         };
         self.commands.into_iter().map(look).collect()
+    }
+}
+
+/// Can any of these get around the lock on folders? Without a lock there is
+/// nothing to ask about. Only reading a file that starts things is no way.
+pub(super) fn around(plan: &Plan, risk: Risk) -> Option<lock::For> {
+    if !lock::holds() {
+        return None;
+    }
+    let all = plan.commands.iter();
+    let found: Vec<lock::For> = all.filter_map(|line| lock::gets_around(line)).collect();
+    match found.contains(&lock::For::Them) {
+        true => Some(lock::For::Them),
+        false if risk <= Risk::ReadOnly => None,
+        false => {
+            let changed = folder_levels::changed_by(&plan.commands, Path::new("/"));
+            let theirs =
+                |path: &PathBuf| path.starts_with("/usr") && !path.starts_with("/usr/local");
+            let system = changed.iter().any(theirs).then_some(lock::For::ForLater);
+            found.first().copied().or(system)
+        }
+    }
+}
+
+/// What this opens for somebody is theirs, and everything else is a look of
+/// his own.
+fn whose_look(command: &str) -> lock::For {
+    const OPENS: &[&str] = &[
+        "setsid",
+        "gio open",
+        "gio launch",
+        "gtk-launch",
+        "xdg-open",
+        "systemd-run",
+        "systemctl",
+        "talkos-overlay",
+        "dbus-send",
+        "&",
+    ];
+    match OPENS.iter().any(|one| command.contains(one)) {
+        true => lock::For::Them,
+        false => lock::For::ALook,
     }
 }
 
@@ -720,6 +766,10 @@ pub struct Assistant {
     pub(super) says_its_back: std::cell::Cell<bool>,
     /// The last hello had nothing in it that anyone has to know.
     only_small_talk: std::cell::Cell<bool>,
+    /// What is done now is what a model made of a sentence.
+    a_model_said_it: std::cell::Cell<bool>,
+    /// The newest commands that a model wrote and that are there to be pressed.
+    models_lines: RefCell<VecDeque<String>>,
     /// What was looked up ahead for the hello.
     known: RefCell<Seen>,
     /// What the greeting offered, until the first thing said after it.
@@ -880,6 +930,8 @@ impl Assistant {
             to_install: None,
             says_its_back: std::cell::Cell::new(false),
             only_small_talk: std::cell::Cell::new(false),
+            a_model_said_it: std::cell::Cell::new(false),
+            models_lines: RefCell::default(),
             known: RefCell::default(),
             in_the_hello: std::cell::Cell::new(None),
             took_it_for: None,
@@ -2609,8 +2661,13 @@ impl Assistant {
         if firmware::understand(text) {
             return self.newer_firmware();
         }
+        if let Some(wish) = folder_levels::understand(text) {
+            session.pending = None;
+            session.results.clear();
+            return self.set_level(wish);
+        }
         if let Some(wish) = read_in::understand(text) {
-            return self.folders_to_read(session, wish, progress);
+            return self.folders_to_read(session, wish);
         }
         if let Some(wish) = in_use::understand(text) {
             return self.who_uses(wish);
@@ -3227,7 +3284,7 @@ impl Assistant {
             Intent::Listen(on) => self.set_voice(|v| v.listen = on, voice::microphone(on)),
             Intent::WhatWasSent => self.what_was_sent(),
             Intent::ReadFolder(folder) => self.read_folder(session, &folder, None),
-            Intent::ForgetFolder(folder) => self.forget_folder(session, &folder, progress),
+            Intent::ForgetFolder(folder) => self.forget_folder(session, &folder),
             Intent::Calculate(expression) => self.calculate(&expression),
             Intent::Weather(place) => self.weather(session, place),
             Intent::Play(wish) => self.playing(session, wish, progress),
@@ -3702,6 +3759,9 @@ impl Assistant {
             ))
             .details(plan.commands.join("\n"));
         }
+        if let Some(no) = self.kept_out(session, &plan) {
+            return no.details(plan.commands.join("\n"));
+        }
         // Below everything that can be switched on or agreed to.
         if let Some(fallen) = self.under_the_floor(session, &plan) {
             let shown = plan.commands.join("\n");
@@ -3721,7 +3781,17 @@ impl Assistant {
         }
         // A command changed to fit this computer is no longer what was typed.
         plan.typed &= plan.commands == typed;
+        plan.by_a_model |= self.a_model_said_it.get()
+            || plan
+                .commands
+                .iter()
+                .any(|line| self.models_lines.borrow().contains(line));
         self.with_a_snapshot_first(&mut plan);
+        if plan.by_a_model {
+            plan.around = around(&plan, rating.risk);
+            // What is known to only look may do so there without a question.
+            plan.show_first |= plan.around.is_some() && rating.risk > Risk::ReadOnly;
+        }
         if self.reaches_the_copies(session, &plan) {
             return Reply::sorry(t!("safe.never_the_copies")).details(plan.commands.join("\n"));
         }
@@ -3807,6 +3877,10 @@ impl Assistant {
         }
         if plan.undo.is_none() {
             text.push_str(cover.in_words());
+        }
+        if plan.around.is_some() {
+            text.push(' ');
+            text.push_str(t!("folder_levels.it_gets_around"));
         }
         let mut reply = ask_permission(text, &plan, &self.here(session));
         reply.careful = rating.is_destructive();
@@ -4572,7 +4646,8 @@ impl Assistant {
                     })
                 } else {
                     // A model wrote it, so it is shown first even if harmless.
-                    let plan = Plan::new(why.clone(), vec![command.to_string()]);
+                    let mut plan = Plan::new(why.clone(), vec![command.to_string()]);
+                    plan.by_a_model = true;
                     let (plan, notes) = match self.fit(session, plan) {
                         Ok(fitted) => fitted,
                         Err((command, problem)) => {
@@ -4971,7 +5046,7 @@ impl Assistant {
                 .runner
                 .run(command, &self.parts.home, PROBE_TIMEOUT)
         };
-        runner::without_showing(run)
+        runner::without_showing(|| lock::as_one_of(whose_look(command), run))
     }
 
     /// Starts with a program that is installed, and says what to do with it.
@@ -6494,6 +6569,9 @@ impl Assistant {
                 let Some(folder) = self.folder(&said) else {
                     return Reply::missed(t!("engine.i_cant_find_a_folder_called_2", said = said));
                 };
+                if let Some(no) = self.shut_out(&folder, true) {
+                    return no;
+                }
                 let mut names: Vec<String> = std::fs::read_dir(&folder)
                     .into_iter()
                     .flatten()
@@ -6541,6 +6619,9 @@ impl Assistant {
                     return Reply::sorry(t!("engine.a_folder_name_cant_have_a"));
                 }
                 let path = parent.join(&name);
+                if let Some(no) = self.shut_out(&parent, false) {
+                    return no;
+                }
                 // Creating an empty folder loses nothing, so no question.
                 match std::fs::create_dir(&path) {
                     Ok(()) => {
@@ -6833,7 +6914,11 @@ impl Assistant {
     }
 
     fn one_file(&self, session: &Session, said: &str) -> Result<PathBuf, Box<Reply>> {
-        self.one_file_in(session, said, None)
+        let found = self.one_file_in(session, said, None)?;
+        match self.shut_out(&found, true) {
+            Some(no) => Err(Box::new(no)),
+            None => Ok(found),
+        }
     }
 
     /// The single file or folder someone means, or a question about which.
@@ -7940,7 +8025,9 @@ impl Assistant {
             }
             intent => {
                 let known = intent.in_words();
+                self.a_model_said_it.set(true);
                 let reply = self.act(session, intent, progress);
+                self.a_model_said_it.set(false);
                 if let Some(known) = known {
                     self.note_what_it_meant(text, &known, &reply);
                 }
@@ -8064,12 +8151,22 @@ impl Assistant {
         claims::command_to_type(sentence).filter(|c| is_a_line_of_bash(c))
     }
 
+    /// Whoever presses it later runs it as the model's, and not as their own.
+    pub(super) fn a_model_wrote(&self, line: &str) {
+        let mut lines = self.models_lines.borrow_mut();
+        lines.push_back(line.to_string());
+        while lines.len() > 50 {
+            lines.pop_front();
+        }
+    }
+
     /// Ask to do it myself, with what the answer said besides.
     fn offer_to_run(&mut self, session: &mut Session, command: &str, said: &str) -> Option<Reply> {
-        let plan = Plan::new(
+        let mut plan = Plan::new(
             t!("engine.should_i_do_that_for_you"),
             vec![command.to_string()],
         );
+        plan.by_a_model = true;
         let (plan, _) = self.fit(session, plan).ok()?;
         if plan.assess().is_forbidden() {
             return None;
@@ -9754,6 +9851,7 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || news::understand(text)
         || wifi_password::understand(text)
         || in_use::understand(text).is_some()
+        || folder_levels::understand(text).is_some()
         || read_in::understand(text).is_some()
         || sends::understand(text).is_some()
         || stays::understand(text).is_some()

@@ -23,7 +23,7 @@ use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use super::answers::{From as Source, Screen, Terminal};
-use super::{keeper, only_sudo};
+use super::{keeper, lock, only_sudo};
 
 thread_local! {
     static DEEP: Cell<usize> = const { Cell::new(0) };
@@ -384,7 +384,7 @@ impl Session {
         {
             let orders = self.orders.lock().unwrap_or_else(|e| e.into_inner());
             let ends = [&its_out, &its_err, &its_trace].map(AsRawFd::as_raw_fd);
-            keeper::order(&orders, command, cwd, ends)?;
+            keeper::order(&orders, command, cwd, ends, lock::is_a_models())?;
         }
         let said = self.next_news()?;
         let pid = said

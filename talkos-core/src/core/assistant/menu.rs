@@ -13,12 +13,14 @@ use super::clock;
 use super::commands::{keep_in_words, See};
 use super::drawn_here;
 use super::engine::{Assistant, OnProgress, Session};
+use super::folder_levels::said_for;
 use super::permissions;
 use super::reads_at_once;
 use super::reply::Reply;
 use super::update_rows::{Part, There, UPDATES};
+use crate::core::exec::lock;
 use crate::core::exec::runner::Outcome;
-use crate::core::settings::{AiMode, BringsUp, Housekeeping, Keep, Showing, Typos};
+use crate::core::settings::{AiMode, BringsUp, Housekeeping, Keep, May, Showing, Typos};
 use crate::core::stores;
 use crate::core::theme::{self, Beside, Clock, Corner, Theme};
 
@@ -1039,10 +1041,24 @@ impl Assistant {
             true => t!("menu.he_reads_none"),
             false => t!("menu.he_reads_nothing_else"),
         };
-        let lines = folders.into_iter().map(|(folder, says)| {
-            let off = format!("stop reading {folder}");
-            let choices = [(t!("menu.remove"), off.as_str())];
-            let row = row(&folder, Kind::Acts, &choices, None);
+        let files = &self.settings.files;
+        let closed = files.may.iter().filter(|(_, may)| **may == May::Never);
+        let closed = closed.map(|(folder, _)| (folder.clone(), String::new()));
+        let mut all: Vec<(String, String)> = folders.into_iter().chain(closed).collect();
+        all.dedup_by(|a, b| a.0 == b.0);
+        let lines = all.into_iter().map(|(folder, says)| {
+            let levels = [May::Never, May::Read, May::Change];
+            let say = levels.map(|may| said_for(may, &folder));
+            let choices = [
+                (t!("folder_levels.never_label"), say[0].as_str()),
+                (t!("folder_levels.read"), say[1].as_str()),
+                (t!("folder_levels.change"), say[2].as_str()),
+            ];
+            let may = files.may.get(&folder).copied().unwrap_or(May::Change);
+            let row = pick(&folder, &choices, levels.iter().position(|one| *one == may));
+            if says.is_empty() {
+                return row;
+            }
             // Only what is new about it stands there, and the rest is asked for.
             match () {
                 () if !crate::core::paths::expand_home(&folder).is_dir() => row.about(&says),
@@ -1058,8 +1074,18 @@ impl Assistant {
             .iter()
             .map(|choice| (choice.label.as_str(), choice.say.as_str()))
             .collect();
+        let mut lines: Vec<Row> = lines.collect();
+        // Only where the system does hold him to it.
+        if lock::holds() {
+            let private = row(t!("folder_levels.private"), Kind::Shows, &[], None);
+            lines.push(
+                private
+                    .about(t!("folder_levels.private_about"))
+                    .more(t!("folder_levels.private_more")),
+            );
+        }
         vec![
-            section(title, lines.collect()),
+            section(title, lines),
             section(t!("menu.new_one"), vec![row("", Kind::Acts, &more, None)]),
         ]
     }

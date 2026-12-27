@@ -112,6 +112,7 @@ const ABILITIES: &[Ability] = &[
     can(FILES, "find search file files document documents photo photos lost where", "find my resume"),
     can(FILES, "what in folder list files show", "what's in my documents folder"),
     can(FILES, "read folder index inside files notes", "read my documents folder"),
+    can(FILES, "read only folder folders private closed stay out never change permission", "stay out of my documents folder"),
     can(FILES, "make create new folder folders file document", "make a folder called trips"),
     can(FILES, "move copy rename delete file files folder", "rename notes.txt to ideas.txt"),
     can(FILES, "save as copy one click button folder desktop downloads file", "make the save button save to Downloads"),

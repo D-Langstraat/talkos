@@ -129,6 +129,7 @@ fn all() -> [(&'static str, Vec<&'static str>); 12] {
         t!("news.same_buttons"),
         t!("news.only_shown"),
         t!("news.permissions"),
+        t!("news.folder_levels"),
         t!("news.one_password"),
         t!("news.drawn_here"),
         t!("news.turned"),

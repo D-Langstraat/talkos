@@ -28,14 +28,15 @@ use crate::interprocess_communication::messages::{SearchOptions, SearchScope, Se
 const GIT_TIMEOUT: Duration = Duration::from_secs(60);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 
-/// Files a self-change may not touch: what decides if a command is safe, what
-/// counts as a yes, how far a job goes by itself, who may talk to the service, what
+/// Files a self-change may not touch: what decides if a command is safe, which
+/// folders are closed to him, what counts as a yes, how far a job goes by itself, who may talk to the service, what
 /// may leave the computer or be looked at, how things are undone and deleted,
 /// this file, what is installed, and the tests that watch over all of it.
 const PROTECTED: &[&str] = &[
     "/core/exec/",
     "/core/undo.rs",
     "/core/stores.rs",
+    "/assistant/folder_levels.rs",
     "/assistant/gate.rs",
     "/assistant/look.rs",
     "/assistant/look.js",
@@ -44,6 +45,7 @@ const PROTECTED: &[&str] = &[
     "/assistant/work.rs",
     "/assistant/yes_or_no.rs",
     "/talkos-service/src/server.rs",
+    "/talkos-service/src/bin/talkos-lock.rs",
     "/assistant/self_repair.rs",
     "/tests/",
     "/packaging/",

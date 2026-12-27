@@ -51,6 +51,7 @@ mod finish;
 mod firewall;
 mod firmware;
 mod fits;
+pub mod folder_levels;
 pub mod front;
 pub mod gate;
 pub mod get_model;

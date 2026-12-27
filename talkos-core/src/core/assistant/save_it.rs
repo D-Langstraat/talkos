@@ -309,6 +309,11 @@ impl Assistant {
                 }
             }
         };
+        // A whole path is what they picked in the window for it.
+        let picked = to.starts_with('/');
+        if let Some(no) = self.shut_out(&folder, false).filter(|_| !picked) {
+            return Some(no);
+        }
         let copy = a_free_name(&folder, &name)?;
         if let Err(e) = copy_to(&from, &copy) {
             self.log("WARN", &format!("couldn't save a copy: {e}"));

@@ -454,6 +454,12 @@ fn start(checked: &Checked, cwd: &Path, ends: Option<Ends>) -> std::io::Result<B
     #[cfg(not(unix))]
     bash.arg(command).stdin(Stdio::null());
 
+    #[cfg(unix)]
+    if let Some(rules) = super::lock::wanted() {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: only system calls that are allowed between fork and exec.
+        unsafe { bash.pre_exec(move || super::lock::enter(&rules)) };
+    }
     let child = bash.spawn()?;
     // Holds the other end of the terminal until now.
     drop(bash);

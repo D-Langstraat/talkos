@@ -17,6 +17,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use super::lock;
+
 /// What the program is started with to be the keeper of a session.
 pub const KEEP: &str = "--keep-a-session";
 
@@ -78,6 +80,7 @@ pub(super) fn order(
     line: &str,
     cwd: &Path,
     ends: [RawFd; 3],
+    inside: bool,
 ) -> std::io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     let cwd = cwd.as_os_str().as_bytes();
@@ -89,7 +92,8 @@ pub(super) fn order(
     }
     // What belongs together with the open files is one byte, so that it can't
     // be cut in two.
-    send_files(to, ends)?;
+    let sign = if inside { ORDER_INSIDE } else { ORDER };
+    send_files(to, ends, sign)?;
     (&mut &*to).write_all(&all)
 }
 
@@ -98,6 +102,8 @@ const LET_GO: u8 = b'u';
 /// Is there a password that counts?
 const IS_IT_OPEN: u8 = b'q';
 const ORDER: u8 = b'o';
+/// With the rules of [`super::lock`].
+const ORDER_INSIDE: u8 = b'i';
 
 /// Whatever is at work is finished first. What it starts after that is asked
 /// for a password again.
@@ -128,8 +134,8 @@ const ROOM: usize = 64;
 #[repr(align(8))]
 struct Room([u8; ROOM]);
 
-fn send_files(to: &UnixStream, files: [RawFd; 3]) -> std::io::Result<()> {
-    let mut byte = [ORDER];
+fn send_files(to: &UnixStream, files: [RawFd; 3], sign: u8) -> std::io::Result<()> {
+    let mut byte = [sign];
     let mut part = libc::iovec {
         iov_base: byte.as_mut_ptr().cast(),
         iov_len: 1,
@@ -181,7 +187,7 @@ fn receive(from: &UnixStream) -> std::io::Result<Option<(u8, Option<[OwnedFd; 3]
         if got == 0 {
             return Ok(None);
         }
-        if byte[0] != ORDER {
+        if ![ORDER, ORDER_INSIDE].contains(&byte[0]) {
             return Ok(Some((byte[0], None)));
         }
         let head = libc::CMSG_FIRSTHDR(&message);
@@ -198,7 +204,7 @@ fn receive(from: &UnixStream) -> std::io::Result<Option<(u8, Option<[OwnedFd; 3]
             files.len(),
         );
         let files = files.map(|fd| OwnedFd::from_raw_fd(fd));
-        Ok(Some((ORDER, Some(files))))
+        Ok(Some((byte[0], Some(files))))
     }
 }
 
@@ -212,13 +218,14 @@ struct Order {
     line: OsString,
     cwd: PathBuf,
     ends: [OwnedFd; 3],
+    inside: bool,
 }
 
 fn next_order(from: &UnixStream) -> std::io::Result<Option<Said>> {
     use std::os::unix::ffi::OsStringExt;
-    let ends = match receive(from)? {
+    let (inside, ends) = match receive(from)? {
         None => return Ok(None),
-        Some((_, Some(ends))) => ends,
+        Some((sign, Some(ends))) => (sign == ORDER_INSIDE, ends),
         Some((IS_IT_OPEN, _)) => return Ok(Some(Said::IsItOpen)),
         Some((LET_GO, _)) => {
             let mut seconds = [0u8; 8];
@@ -240,7 +247,12 @@ fn next_order(from: &UnixStream) -> std::io::Result<Option<Said>> {
     };
     let cwd = PathBuf::from(OsString::from_vec(part()?));
     let line = OsString::from_vec(part()?);
-    Ok(Some(Said::Run(Order { line, cwd, ends })))
+    Ok(Some(Said::Run(Order {
+        line,
+        cwd,
+        ends,
+        inside,
+    })))
 }
 
 /// Make this process one that others can't look into, before it says that it's
@@ -383,6 +395,7 @@ fn start(order: Order) -> std::io::Result<Child> {
         .stdout(Stdio::from(out))
         .stderr(Stdio::from(err));
     let writes = trace.as_raw_fd();
+    let rules = order.inside.then(|| lock::For::AModel.mine()).flatten();
     // SAFETY: only a system call that is allowed between fork and exec, on a
     // descriptor that is open at that point.
     unsafe {
@@ -395,7 +408,7 @@ fn start(order: Order) -> std::io::Result<Child> {
             };
             match kept {
                 -1 => Err(std::io::Error::last_os_error()),
-                _ => Ok(()),
+                _ => rules.as_deref().map_or(Ok(()), lock::enter),
             }
         });
     }

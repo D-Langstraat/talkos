@@ -1223,6 +1223,20 @@ checks = [
     ["talkos-core/src/core/assistant/engine.rs", "It can't be undone. Shall I?"],
 ]
 
+[what_may_you_do_in_my_folders]
+asks = [
+    "what may you do in my folders",
+    "what is the private folder",
+    "which folder can you never look into",
+    "what does read only mean for a folder",
+]
+says = "You decide it for each folder, in the menu under Permissions. Never means I don't even look inside. Read only means I may read what's in it and change nothing. Read and change is both. A folder inside another one can have its own. Private, in your home folder, is always closed to me. Where Ubuntu's own lock is there, the system itself keeps out me and every command the AI writes, also with your password. What you type yourself isn't held back by it."
+words = "folder folders private closed never read only change permission permissions lock locked look inside touch"
+checks = [
+    ["talkos-core/src/core/exec/lock.rs", "pub const PRIVATE"],
+    ["talkos-core/src/core/assistant/folder_levels.rs", "May::Never"],
+]
+
 [what_is_a_private_chat]
 asks = ["what is a private chat"]
 says = "A chat that is never written down: not in your chats, not in search, not in what I know about you, not in my logs. It is only in memory, and gone when you end it, log out or restart. \"Private chat\" starts one. Files and settings changed in it stay changed, and other programs keep records of their own, like a browser's history."
