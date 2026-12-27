@@ -20,7 +20,7 @@ part	what's in my documents folder	and in pictures?	SAYS porch|pictures
 part	what is the capital of france	and of spain?	SAYS madrid
 part	who wrote hamlet	and macbeth	SAYS shakespeare
 part	how do you say good morning in spanish	and in italian	SAYS buongiorno
-part	how many days are in june	what about february	SAYS 28
+part	how many days are in june	what about february	SAYS 28|twenty-eight
 part	open firefox	the calculator too	= open the calculator
 part	delete ticket.pdf	and the lease	= delete lease.pdf | ASK
 part	remind me to call the bank tomorrow at 9	and the dentist at 11	SAYS dentist

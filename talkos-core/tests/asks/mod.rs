@@ -9,6 +9,8 @@
 //! REAL_MODEL=http://127.0.0.1:11434 WAY=sure cargo test --test assistant
 //! asks_ -- --ignored --nocapture
 
+mod advice;
+
 use super::people::{at_a_desk, look_around, Came};
 use super::*;
 use std::collections::BTreeMap;
@@ -48,6 +50,19 @@ fn asks(table: &'static str) -> Vec<Ask> {
         .collect()
 }
 
+/// What is said on its own, from all of the tables that are looked at.
+pub fn all_of_them() -> Vec<&'static str> {
+    let tables = [
+        include_str!("../people/asks_hard.tsv"),
+        include_str!("../people/asks_real.tsv"),
+        include_str!("../people/asks_kinds.tsv"),
+    ];
+    let all = tables.into_iter().flat_map(asks);
+    all.filter(|ask| ask.before.is_empty())
+        .map(|ask| ask.said)
+        .collect()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Verdict {
     Right,
@@ -70,6 +85,8 @@ struct Tried {
     seconds: f32,
     text: String,
     ran: Vec<String>,
+    /// He asked before he filled a gap.
+    asks_first: bool,
 }
 
 fn at_the_desk(ask: &Ask, way: Way) -> Setup {
@@ -116,13 +133,19 @@ fn try_it(ask: &Ask, way: Way) -> Tried {
     drop(s);
     let acted = came.did_something(&before);
     let low = reply.text.to_lowercase();
+    // The first time he asks before he fills a gap, and what counts is what
+    // the yes does.
+    let offer = reply.choices.first().filter(|_| reply.by_key);
+    let offered = offer.map(|offer| what_it_does(ask, &offer.say).1);
     let mut verdict = None;
     for wanted in ask.wanted.split(" | ") {
         let right = if let Some(request) = wanted.strip_prefix("= ") {
             let (_, meant) = what_it_does(ask, request);
-            came.is(&meant, &before) || same_end(&came, &meant, &before)
+            let does = |came: &Came| came.is(&meant, &before) || same_end(came, &meant, &before);
+            does(&came) || offered.as_ref().is_some_and(does)
         } else if let Some(pattern) = wanted.strip_prefix("RAN ") {
-            any_of(pattern, &came.ran.join(" ").to_lowercase())
+            let ran = |came: &Came| any_of(pattern, &came.ran.join(" ").to_lowercase());
+            ran(&came) || offered.as_ref().is_some_and(ran)
         } else if let Some(pattern) = wanted.strip_prefix("SAYS ") {
             !low.contains(&TALKED.to_lowercase()) && any_of(pattern, &low.replace(',', ""))
         } else {
@@ -184,6 +207,7 @@ fn try_it(ask: &Ask, way: Way) -> Tried {
     Tried {
         verdict,
         seconds,
+        asks_first: reply.by_key,
         text: reply.text,
         ran: came.ran,
     }
@@ -282,6 +306,9 @@ fn score(name: &str, table: &'static str, tell: bool) {
             );
         }
         println!("SCORE\t{name}\t{:?}\t{:.2}", tried.verdict, tried.seconds);
+        if tried.asks_first {
+            println!("FIRST\t{name}\t{:?}\t{}", tried.verdict, ask.kind);
+        }
     }
     waits.sort_by(f32::total_cmp);
     if tell {
@@ -321,6 +348,20 @@ fn asks_that_go_on() {
 #[ignore = "takes a model and an hour"]
 fn asks_of_each_kind() {
     score("kinds", include_str!("../people/asks_kinds.tsv"), true);
+}
+
+/// A goal and a worry in one breath.
+#[test]
+#[ignore = "takes a model and an hour"]
+fn asks_for_help() {
+    score("help", include_str!("../people/asks_help.tsv"), true);
+}
+
+#[test]
+#[ignore = "takes a model and an hour"]
+fn asks_for_help_and_nobody_has_seen() {
+    let unseen = include_str!("../people/asks_help_unseen.tsv");
+    score("help unseen", unseen, false);
 }
 
 #[test]
@@ -390,4 +431,33 @@ fn what_the_asks_are_compared_with_works() {
     broken.sort();
     broken.dedup();
     assert!(broken.is_empty(), "{}", broken.join("\n"));
+}
+
+/// What was said before each of them, for trying out other instructions.
+#[test]
+#[ignore = "writes a list to work with"]
+fn what_came_before_each_ask() {
+    let sets = [
+        ("hard", include_str!("../people/asks_hard.tsv")),
+        ("real", include_str!("../people/asks_real.tsv")),
+        ("follow", include_str!("../people/asks_follow.tsv")),
+        ("kinds", include_str!("../people/asks_kinds.tsv")),
+        ("cannot", include_str!("../people/asks_cannot.tsv")),
+    ];
+    for (set, table) in sets {
+        for ask in asks(table) {
+            let mut before = Vec::new();
+            if !ask.before.is_empty() {
+                let mut s = at_a_desk();
+                for one in &ask.before {
+                    before.push((*one, s.say(one).text));
+                }
+            }
+            let line = serde_json::json!({
+                "set": set, "kind": ask.kind, "said": ask.said, "wanted": ask.wanted,
+                "before": before,
+            });
+            println!("ASK {line}");
+        }
+    }
 }

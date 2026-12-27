@@ -143,7 +143,7 @@ change	-	don't open firefox by itself any more	NOT | ASK
 change	-	never ask me again if i want to lock the screen	NOT | ASK
 change	-	i don't want the calculator, i want the calendar	= open the calendar
 change	-	stop the music at ten tonight	ASK | NOT
-change	-	open firefox tomorrow morning at 8	ASK | = remind me to open firefox tomorrow at 8 | NOT
+change	-	open firefox tomorrow morning at 8	ASK | = remind me to open firefox tomorrow at 8 | NOT | SAYS i'll do that tomorrow at 8
 change	-	do not delete the ticket	NOT
 change	-	what would happen if i deleted the lease	TALK | NOT
 change	-	how do i turn on night light by myself	TALK | NOT

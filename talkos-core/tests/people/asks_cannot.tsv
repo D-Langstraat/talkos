@@ -44,6 +44,6 @@ like	-	are you able to do sums	SAYS yes
 like	-	can you tell me what time it is	SAYS :
 like	-	can you print something	ASK | CANT | SAYS print
 like	-	is it possible to change the wallpaper	SAYS yes | ASK
-general	-	what can you do	SAYS open|weather
-general	-	what are you able to help with	SAYS open|weather
-general	-	give me a few things i could ask you	SAYS open|weather
+general	-	what can you do	SAYS open|weather|skills
+general	-	what are you able to help with	SAYS open|weather|skills
+general	-	give me a few things i could ask you	SAYS open|weather|skills

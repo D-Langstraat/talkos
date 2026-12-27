@@ -10,6 +10,8 @@
 //! people in `UNSEEN` are for counting only: what went wrong with them is
 //! shown to nobody, so nobody can be tempted.
 
+mod ambiguity;
+mod learning;
 mod meanings;
 pub use meanings::embedder;
 
@@ -106,6 +108,20 @@ impl Person {
         s.restart();
         s
     }
+}
+
+/// A computer with these programs on it.
+pub fn person_with(apps: &[&'static str]) -> Setup {
+    let person = Person {
+        files: vec![
+            "Documents/lease.pdf",
+            "Pictures/porch.jpg",
+            "Music/lullaby.mp3",
+        ],
+        apps: apps.to_vec(),
+        wishes: Vec::new(),
+    };
+    person.at_home(None)
 }
 
 /// Somebody at a computer with a few files and the usual programs.
@@ -220,7 +236,7 @@ pub fn look_around(s: &Setup, from: usize, reply: Option<&Reply>) -> Came {
         ok: reply.is_some_and(|r| r.ok),
         missed: reply.is_some_and(|r| r.missed),
         offers: match reply {
-            Some(r) if r.text.starts_with("Did you mean") => {
+            Some(r) if r.by_key || r.text.starts_with("Did you mean") => {
                 r.choices.iter().map(|c| c.say.clone()).collect()
             }
             _ => Vec::new(),
@@ -300,17 +316,24 @@ fn a_week(person: &Person) -> tempfile::TempDir {
         let (before, meant) = try_out(person, None, wish, wish);
         let mut s = person.at_home(Some(kept.path()));
         first(&mut s, wish);
-        let answer = format!(r#"{{"request":"{wish}","action":"chat","target":""}}"#);
-        s.model.answers.lock().unwrap().push(answer);
+        // Once with what was said before it, and once by itself.
+        let read = format!("do: {wish}");
+        s.reads(&[&read, "talk:", &read]);
         let from = s.pretended().len();
         let reply = s.say(ways[0]);
-        if reply.text.starts_with("Did you mean") {
+        if reply.by_key || reply.asks && meant.asks {
             s.say("yes");
         } else if !look_around(&s, from, Some(&reply)).is(&meant, &before) {
-            s.model.answers.lock().unwrap().clear();
+            s.reads(&[]);
             s.say(&format!("I meant {wish}"));
         }
         s.say("thanks");
+        for _ in 0..2 {
+            s.assistant.quiet_work();
+        }
+        if std::env::var("SHOW").is_ok() && s.assistant.what_it_learned(ways[0]).is_none() {
+            println!("not kept [{wish}] {}: {}", ways[0], reply.text);
+        }
         copy_files(&s.home.join("../data"), kept.path());
     }
     kept
@@ -664,7 +687,14 @@ fn put_right_by_strangers() {
 pub fn really_ask(place: &str, request: LlmRequest) -> Result<LlmResponse, LlmError> {
     // Only what reads a sentence has a form to fill in. What talks and what
     // works step by step takes minutes, and is another matter.
-    if std::env::var("WAY").is_ok() {
+    let one_line = request.stop_sequences.iter().any(|stop| stop == "\n");
+    // An answer from what was looked up is what is being tried.
+    let from_facts = request
+        .messages
+        .iter()
+        .flatten()
+        .any(|m| m.content.contains("[Looked up just now]"));
+    if std::env::var("WAY").is_ok() && !one_line && !from_facts {
         let steps =
             r#"{"about":"This would be worked out step by step.","command":"","finished":true}"#;
         match &request.response_schema {
@@ -692,22 +722,28 @@ pub fn really_ask(place: &str, request: LlmRequest) -> Result<LlmResponse, LlmEr
             Some(_) => {}
         }
     }
-    let messages: Vec<_> = request
-        .messages
-        .unwrap_or_default()
-        .iter()
-        .map(|m| serde_json::json!({ "role": m.role, "content": m.content }))
-        .collect();
+    // Written out as talkos-ollama does it, so that it takes as long as there.
+    const END: &str = "<|im_end|>";
+    const ANSWER: &str = "<|im_start|>assistant\n<think>\n\n</think>\n\n";
+    let messages = request.messages.unwrap_or_default();
+    let written = |m: &talkos_core::core::ai_router::LlmChatMessage| match m.role.as_str() {
+        "assistant" => format!("{ANSWER}{}{END}\n", m.content),
+        role => format!("<|im_start|>{role}\n{}{END}\n", m.content),
+    };
+    let beginning: String = messages.first().map(written).unwrap_or_default();
+    let prompt: String = messages.iter().map(written).collect();
+    let mut stop = request.stop_sequences.clone();
+    stop.push(END.into());
     let mut body = serde_json::json!({
-        "model": "qwen3.5:4b", "stream": false, "think": false, "messages": messages,
+        "model": "qwen3.5:4b", "stream": false, "raw": true,
+        "prompt": format!("{prompt}{ANSWER}"), "keep_alive": "24h",
         "options": {
             "temperature": request.temperature.unwrap_or(0.0),
-            "num_ctx": 6000,
-            // So what every question starts with is read only once.
-            "num_batch": 128,
+            "num_ctx": 4096,
+            "stop": stop,
             // The first words of an answer tell which way it went.
             "num_predict": match request.response_schema {
-                None if std::env::var("WAY").is_ok() => 70,
+                None if std::env::var("WAY").is_ok() && !one_line && !from_facts => 70,
                 _ => request.max_tokens.unwrap_or(200).min(300),
             },
         },
@@ -730,14 +766,36 @@ pub fn really_ask(place: &str, request: LlmRequest) -> Result<LlmResponse, LlmEr
         super::asks::waited(took.parse().unwrap());
         return Ok(response(text.to_string(), "qwen3.5:4b"));
     }
+    let ask = |body: &serde_json::Value| -> Result<serde_json::Value, LlmError> {
+        reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(300))
+            .build()
+            .and_then(|http| http.post(format!("{place}/api/generate")).json(body).send())
+            .and_then(|answer| answer.json())
+            .map_err(|e| LlmError::Transport(e.to_string()))
+    };
+    // What every question starts with is read once, ahead of the first.
+    static AHEAD: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let new = {
+        let mut ahead = AHEAD.lock().unwrap();
+        let new = !ahead.contains(&beginning);
+        if new {
+            ahead.push(beginning.clone());
+        }
+        new
+    };
+    if new && beginning.len() > 400 {
+        let mut only = body.clone();
+        only["prompt"] = beginning.into();
+        only["options"]["num_predict"] = 1.into();
+        if let Some(only) = only.as_object_mut() {
+            only.remove("format");
+        }
+        ask(&only)?;
+    }
     let started = std::time::Instant::now();
-    let answer: serde_json::Value = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(300))
-        .build()
-        .and_then(|http| http.post(format!("{place}/api/chat")).json(&body).send())
-        .and_then(|answer| answer.json())
-        .map_err(|e| LlmError::Transport(e.to_string()))?;
-    let text = answer["message"]["content"].as_str().unwrap_or_default();
+    let answer = ask(&body)?;
+    let text = answer["response"].as_str().unwrap_or_default();
     if let Some(file) = kept {
         std::fs::write(file, format!("{}\n{text}", started.elapsed().as_secs_f32())).unwrap();
     }

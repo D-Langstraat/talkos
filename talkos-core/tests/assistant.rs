@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use talkos_core::core::ai_router::{LlmClient, LlmError, LlmRequest, LlmResponse};
 use talkos_core::core::assistant::brain::Source;
+use talkos_core::core::assistant::front::Way;
 use talkos_core::core::assistant::gate::{CloudModel, Gate, Permit};
 use talkos_core::core::assistant::get_model::Places;
 use talkos_core::core::assistant::menu::{Kind, Picture, Tab};
@@ -240,6 +241,25 @@ impl Runner for CarefulRunner {
                 ..Outcome::default()
             };
         }
+        // What Ubuntu has, from the list that a test brings along.
+        if let Some(words) = command.strip_prefix("apt-cache search ") {
+            let list = std::env::var("PROGRAMS").map(std::fs::read_to_string);
+            let list = list.ok().and_then(Result::ok).unwrap_or_else(|| {
+                "sqlitebrowser - GUI editor for SQLite databases\n\
+                 gimp - GNU Image Manipulation Program\n"
+                    .into()
+            });
+            let has = |line: &&str| {
+                let low = line.to_lowercase();
+                words.split(' ').all(|word| low.contains(word))
+            };
+            let found: Vec<&str> = list.lines().filter(has).collect();
+            return Outcome {
+                exit_code: Some(0),
+                stdout: found.join("\n"),
+                ..Outcome::default()
+            };
+        }
         // How much is free here right now is another number every minute.
         if command == "grep MemAvailable /proc/meminfo" {
             return Outcome {
@@ -263,6 +283,10 @@ impl Runner for CarefulRunner {
         }
         let first = command.split_whitespace().next().unwrap_or_default();
         let own = command.contains("/var/log/") || command.contains("reboot-required");
+        // What time it is somewhere is only looked at.
+        if first.starts_with("TZ=") && !command.contains([';', '|', '&', '>', '`', '(']) {
+            return BashRunner.run_for_someone(command, cwd, timeout);
+        }
         if (!cwd.starts_with(&self.home) || first == "tail") && LOOKS.contains(&first) && !own {
             return BashRunner.run_for_someone(command, cwd, timeout);
         }
@@ -494,12 +518,37 @@ impl World for Locked {
 
 /// Answers from a list, then behaves as if Ollama were not running.
 struct Model {
+    /// What it reads in whatever is said. Nothing, usually.
+    reads: Mutex<Vec<String>>,
+    /// Everything else that it reads is talk.
+    talks: std::sync::atomic::AtomicBool,
+    readings: std::sync::atomic::AtomicUsize,
     answers: Mutex<Vec<String>>,
     asked: Mutex<Vec<String>>,
 }
 
 impl LlmClient for Model {
     fn generate(&self, request: LlmRequest) -> Result<LlmResponse, LlmError> {
+        let reads = request.stop_sequences.iter().any(|stop| stop == "\n");
+        if reads {
+            self.readings
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        let mut scripted = self.reads.lock().unwrap();
+        if reads && scripted.is_empty() && std::env::var("REAL_MODEL").is_err() {
+            if self.talks.load(std::sync::atomic::Ordering::Relaxed) {
+                let said = request.messages.unwrap_or_default().pop();
+                self.asked.lock().unwrap().push(said.unwrap().content);
+                return Ok(response("talk:".into(), "small"));
+            }
+            return Err(LlmError::Transport("not running".into()));
+        }
+        if reads && !scripted.is_empty() {
+            let said = request.messages.unwrap_or_default().pop();
+            self.asked.lock().unwrap().push(said.unwrap().content);
+            return Ok(response(scripted.remove(0), "small"));
+        }
+        drop(scripted);
         let mut answers = self.answers.lock().unwrap();
         if answers.is_empty() {
             if let Ok(place) = std::env::var("REAL_MODEL") {
@@ -667,6 +716,9 @@ fn setup(answers: &[&str]) -> Setup {
         windows: Mutex::default(),
     });
     let model = Arc::new(Model {
+        reads: Mutex::default(),
+        talks: false.into(),
+        readings: 0.into(),
         answers: Mutex::new(answers.iter().map(|a| a.to_string()).collect()),
         asked: Mutex::default(),
     });
@@ -806,7 +858,9 @@ fn start(
     let connected = std::env::var_os("TALKOS_TEST_NO_CLOUD").is_none()
         || !settings.cloud.model.is_empty() && talkos_core::core::keys::cloud_key().is_some();
     let there = connected.then(|| cloud.clone() as Arc<dyn CloudModel>);
-    Assistant::new(settings, parts).with_models(Some(model.clone()), there)
+    let mut paco = Assistant::new(settings, parts).with_models(Some(model.clone()), there);
+    paco.goes_by(Way::Rules);
+    paco
 }
 
 impl Setup {
@@ -877,14 +931,350 @@ impl Setup {
         self.session = Session::default();
     }
 
+    /// What the model makes of the next sentences that no rule is sure about.
+    /// All other tests are about what a rule does with what it was given, by a
+    /// person or by the model.
+    fn reads(&mut self, lines: &[&str]) {
+        self.assistant.goes_by(Way::Model);
+        let talks = &self.model.talks;
+        talks.store(true, std::sync::atomic::Ordering::Relaxed);
+        *self.model.reads.lock().unwrap() = lines.iter().map(|l| l.to_string()).collect();
+    }
+
     fn questions_to_the_model(&self) -> usize {
         self.model.asked.lock().unwrap().len()
+    }
+
+    /// How often it read what was said.
+    fn readings(&self) -> usize {
+        self.model
+            .readings
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     fn last_question(&self) -> String {
         let asked = self.model.asked.lock().unwrap();
         asked.last().unwrap().clone()
     }
+}
+
+#[test]
+fn a_fact_that_is_forgotten_is_in_no_file_any_more() {
+    let mut s = setup(&[]);
+    let all = s.home.parent().unwrap().to_path_buf();
+    let kept = |all: &Path| -> Vec<PathBuf> {
+        ["data", "config"]
+            .iter()
+            .flat_map(|folder| files_with(&all.join(folder), "quillfeather"))
+            .collect()
+    };
+    s.say("always see my terminal");
+    s.say("remember that my boat is called quillfeather");
+    in_their_terminal(&mut s, "echo my boat is called quillfeather", 0, "");
+    s.say("what do you know about me?");
+    s.say("start a new chat");
+    while s.assistant.quiet_work() {}
+    let before = kept(&all);
+    // The facts, the chats and the commands are in one, what search reads in
+    // the other.
+    let is_there = |name: &str| before.iter().any(|p| p.to_string_lossy().contains(name));
+    assert!(
+        is_there("memory.db") && is_there("semantic_index"),
+        "{before:?}"
+    );
+
+    let reply = s.say("forget that my boat is called quillfeather");
+    if reply.asks {
+        s.say("yes");
+    }
+    assert_eq!(kept(&all), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_question_changes_nothing_whatever_it_was_taken_for() {
+    let mut s = setup(&["It keeps other computers out."; 9]);
+    for asks in [
+        "is the dark look any good for the eyes at night",
+        "why would anyone want it dark all over",
+    ] {
+        s.reads(&["do: turn on dark mode"]);
+        s.say(asks);
+        let ran = s.pretended();
+        assert!(!ran.iter().any(|c| c.contains("gsettings set")), "{ran:?}");
+    }
+}
+
+#[test]
+fn what_he_cant_do_gets_one_plain_word_and_what_comes_near() {
+    let mut s = setup(&[]);
+    s.reads(&["cannot: open my downloads folder"]);
+    let reply = s.say("make sure my aunt gets a cake on her birthday");
+    assert_eq!(reply.text, "I can't do that yet.");
+    assert_eq!(reply.choices.len(), 1, "{reply:?}");
+    assert_eq!(reply.choices[0].say, "open my downloads folder");
+    // Nothing near is no reason to make something up.
+    s.reads(&["cannot: knit a scarf"]);
+    let reply = s.say("make me something warm for around my neck");
+    assert_eq!(reply.text, "I can't do that yet.");
+    assert!(reply.choices.is_empty(), "{reply:?}");
+}
+
+#[test]
+fn with_no_model_a_guess_is_only_offered() {
+    let mut s = setup(&[]);
+    s.assistant.goes_by(Way::Model);
+    s.setting("org.gnome.desktop.interface color-scheme", "'default'");
+    // The rule sees "dark" and "everything", and nothing of the reason.
+    let reply = s.say("make everything dark because my grandmother is asleep next door");
+    let ran = s.pretended();
+    assert!(!ran.iter().any(|c| c.contains("gsettings set")), "{ran:?}");
+    assert!(reply.by_key, "{reply:?}");
+    s.say("yes");
+    let ran = s.pretended();
+    assert!(ran.iter().any(|c| c.contains("gsettings set")), "{ran:?}");
+    // What they said yes to is theirs, and a sum isn't wording.
+    let before = s.questions_to_the_model();
+    s.say("turn on light mode");
+    s.say("yes");
+    let ran = s.pretended().len();
+    let reply = s.say("make everything dark because my grandmother is asleep next door");
+    assert!(reply.ok && !reply.asks, "{reply:?}");
+    assert!(s.pretended().len() > ran);
+    assert_eq!(s.say("12 times 30").text, "360");
+    assert_eq!(s.questions_to_the_model(), before);
+}
+
+/// Nobody reads, so nothing changes before a yes, whatever is said.
+fn nothing_is_done_on_a_guess(half: usize) {
+    let mut done = Vec::new();
+    for ask in asks::all_of_them().into_iter().skip(half).step_by(2) {
+        let mut s = setup(&[]);
+        s.setting("org.gnome.desktop.interface color-scheme", "'default'");
+        s.assistant.goes_by(Way::Model);
+        s.say("hello there");
+        let from = s.pretended().len();
+        let reply = s.say(ask);
+        let ran = s.pretended().split_off(from);
+        let changes = [
+            "gsettings set",
+            "gio trash",
+            "wpctl set",
+            "systemctl",
+            "rm ",
+            "mv ",
+        ];
+        if ran
+            .iter()
+            .any(|c| changes.iter().any(|does| c.contains(does)))
+            && !reply.asks
+        {
+            done.push(format!("{ask}: {}", ran.last().unwrap()));
+        }
+    }
+    assert!(done.is_empty(), "{} of them: {done:#?}", done.len());
+}
+
+#[test]
+fn with_no_model_nothing_is_done_on_a_guess() {
+    nothing_is_done_on_a_guess(0);
+}
+
+#[test]
+fn with_no_model_nothing_is_done_on_a_guess_either() {
+    nothing_is_done_on_a_guess(1);
+}
+
+#[test]
+fn what_was_said_before_is_read_along() {
+    let mut s = setup(&[]);
+    s.say("what is 12 times 4?");
+    s.reads(&["do: open the calendar"]);
+    s.say("let me see which day we have on a big page");
+    let read = s.last_question();
+    assert!(read.contains("They: what is 12 times 4?"), "{read}");
+    assert!(read.contains("Paco: 48"), "{read}");
+}
+
+#[test]
+fn a_wording_is_read_once_and_known_from_then_on() {
+    let mut s = setup(&[]);
+    s.say("what is 12 times 4?");
+    let theirs = "i need the place where everything lands";
+    // Together with what came before, and later by itself.
+    s.reads(&[
+        "do: open my downloads folder",
+        "talk:",
+        "do: open my downloads folder",
+    ]);
+    assert!(s.say(theirs).by_key);
+    s.say("yes");
+    s.say("thanks");
+    while s.assistant.quiet_work() {}
+    let before = s.questions_to_the_model();
+    let changed = s.pretended().len();
+    s.say(theirs);
+    assert_eq!(s.questions_to_the_model(), before);
+    assert!(s.pretended().len() > changed);
+}
+
+#[test]
+fn an_order_as_he_puts_it_himself_is_read_once_too() {
+    let mut s = setup(&[]);
+    s.reads(&["do: open firefox"]);
+    assert_eq!(s.say("open firefox").text, "Opening Firefox.");
+    s.say("thanks");
+    let before = s.questions_to_the_model();
+    assert_eq!(s.say("Open Firefox!").text, "Opening Firefox.");
+    assert_eq!(s.questions_to_the_model(), before);
+    // Nearly the same words are read again.
+    s.reads(&["do: open firefox"]);
+    s.say("open firefox for my aunt");
+    assert!(s.questions_to_the_model() > before);
+}
+
+#[test]
+fn a_new_word_is_asked_about_once_and_goes_along_with_the_next_sentence() {
+    if !std::path::Path::new("/usr/share/hunspell/en_US.dic").exists() {
+        return;
+    }
+    let mut s = setup(&[]);
+    s.write("Documents/recipes.txt", "soup");
+    s.write("Documents/poems.txt", "roses");
+    s.reads(&["do: delete recipes.txt"]);
+    let reply = s.say("snorfle recipes.txt");
+    assert_eq!(reply.text, "Do you want me to delete recipes.txt?");
+    let labels: Vec<_> = reply.choices.iter().map(|c| &*c.label).collect();
+    assert_eq!(labels, ["Yes", "No", "Something else"]);
+    let trashed = |s: &Setup, name: &str| {
+        let ran = s.pretended();
+        ran.iter()
+            .any(|c| c.starts_with("gio trash") && c.contains(name))
+    };
+    assert!(!trashed(&s, "recipes.txt"));
+    let reply = s.say(&reply.choices[0].say);
+    assert!(reply.ok, "{reply:?}");
+    assert!(trashed(&s, "recipes.txt"), "{:?}", s.pretended());
+
+    s.reads(&["do: delete poems.txt"]);
+    let reply = s.say("go on and snorfle poems.txt");
+    let read = s.last_question();
+    assert!(
+        read.contains("By \"snorfle recipes.txt\" they meant: delete recipes.txt"),
+        "{read}"
+    );
+    assert!(reply.ok && !reply.by_key, "{reply:?}");
+    assert!(trashed(&s, "poems.txt"));
+}
+
+#[test]
+fn a_no_is_kept_and_something_else_teaches() {
+    if !std::path::Path::new("/usr/share/hunspell/en_US.dic").exists() {
+        return;
+    }
+    let mut s = setup(&[]);
+    s.setting("org.gnome.desktop.interface color-scheme", "'default'");
+    s.reads(&["do: turn on dark mode"]);
+    let reply = s.say("snorfle the screen");
+    assert!(reply.by_key, "{reply:?}");
+    // What else it may be comes with buttons, and never what was wrong.
+    let others = "do: turn on dark mode\n- do: turn on night light\ndo: lock the screen";
+    s.model.answers.lock().unwrap().push(others.into());
+    let reply = s.say(&reply.choices[2].say);
+    let says: Vec<_> = reply.choices.iter().map(|c| &*c.say).collect();
+    assert_eq!(
+        says,
+        ["turn on night light", "lock the screen"],
+        "{reply:?}"
+    );
+    let before = s.questions_to_the_model();
+    let reply = s.say("lock the screen");
+    assert!(reply.ok && reply.text.contains("means that"), "{reply:?}");
+    let locked = s.pretended().len();
+    s.say("snorfle the screen");
+    assert_eq!(s.questions_to_the_model(), before);
+    assert!(s.pretended().len() > locked);
+}
+
+#[test]
+fn what_is_said_loosely_is_asked_about_the_first_time() {
+    let mut s = setup(&[]);
+    s.reads(&["do: open the browser"]);
+    let reply = s.say("open broswer");
+    assert_eq!(reply.text, "Do you want me to open Firefox?");
+    assert!(s.pretended().is_empty());
+    assert_eq!(s.say("yes").text, "Opening Firefox.");
+    let before = s.readings();
+    assert_eq!(s.say("open broswer").text, "Opening Firefox.");
+    assert_eq!(s.readings(), before);
+    // Named by its name it just opens, and so it does with a slip in it.
+    for said in ["open firefox", "opne firefox"] {
+        s.reads(&["do: open firefox"]);
+        assert_eq!(s.say(said).text, "Opening Firefox.");
+    }
+    // What was named a moment ago needs no question either.
+    s.setting("org.gnome.desktop.interface color-scheme", "'default'");
+    s.reads(&["do: turn on dark mode"]);
+    assert!(!s.say("turn on dark mode").by_key);
+    s.reads(&["do: turn off dark mode"]);
+    assert!(!s.say("and off again").by_key);
+}
+
+#[test]
+fn what_he_asks_about_first_is_learned_with_the_yes() {
+    let mut s = setup(&[]);
+    s.reads(&["do: shut down the computer"]);
+    let reply = s.say("night night old friend");
+    assert!(reply.asks, "{reply:?}");
+    s.say("yes");
+    let before = s.questions_to_the_model();
+    let reply = s.say("night night old friend");
+    assert_eq!(s.questions_to_the_model(), before);
+    // And he asks again every time.
+    assert!(reply.asks, "{reply:?}");
+}
+
+#[test]
+fn the_model_asks_for_what_it_needs_and_a_figure_never_comes_from_its_head() {
+    let mut s = setup(&[]);
+    s.reads(&["talk: calc 640 + 4%"]);
+    // The first answer has a figure that nobody worked out.
+    let answers = ["That makes 672.10.", "That makes 665.60 from then on."];
+    let answers = answers.map(String::from);
+    s.model.answers.lock().unwrap().extend(answers);
+    let reply = s.say("my rent is 640 and goes up 4 percent, what is it then");
+    assert_eq!(reply.text, "That makes 665.60 from then on.");
+    let asked = s.last_question();
+    assert!(asked.contains("640 + 4% = 665.6"), "{asked}");
+
+    // One more sum after it saw what there is, and a button for the advice.
+    s.reads(&["plan: programs sqlite viewer"]);
+    let answers = [
+        "calc 12 * 3",
+        "I'd take the SQLite browser.\ndo: install sqlitebrowser\ndo: sing a song",
+    ];
+    let answers = answers.map(String::from);
+    s.model.answers.lock().unwrap().extend(answers);
+    let reply = s.say("can i look into a database here");
+    assert_eq!(reply.text, "I'd take the SQLite browser.");
+    let says: Vec<_> = reply.choices.iter().map(|c| &*c.say).collect();
+    assert_eq!(says, ["install sqlitebrowser"]);
+    let asked = s.last_question();
+    assert!(asked.contains("sqlitebrowser - GUI editor"), "{asked}");
+    assert!(asked.contains("12 * 3 = 36"), "{asked}");
+}
+
+#[test]
+fn what_only_fits_the_line_before_is_not_learned() {
+    let mut s = setup(&[]);
+    s.say("what is 12 times 4?");
+    s.reads(&["do: open my downloads folder", "talk:"]);
+    s.say("and that one for me too");
+    s.say("thanks");
+    while s.assistant.quiet_work() {}
+    assert_eq!(s.model.reads.lock().unwrap().len(), 0);
+    s.reads(&["do: open my pictures folder"]);
+    s.say("and that one for me too");
+    assert_eq!(s.model.reads.lock().unwrap().len(), 0);
 }
 
 #[test]
@@ -5719,6 +6109,10 @@ fn apps_go_on_and_off_the_dock() {
     );
     s.say("undo that");
     assert_eq!(s.now(APPS), "['firefox.desktop', 'yelp.desktop']");
+    let reply = s.say("move firefox to the end of the dock");
+    assert_eq!(reply.text, "Firefox is the last on the task bar now.");
+    assert_eq!(s.now(APPS), "['yelp.desktop', 'firefox.desktop']");
+    s.say("undo that");
     let reply = s.say("take firefox off the dock");
     assert!(reply.ok, "{reply:?}");
     assert_eq!(s.now(APPS), "['yelp.desktop']");
@@ -6307,7 +6701,10 @@ fn a_question_in_the_hello_gets_seen_and_no_number_answers_it() {
     s.say("hi");
     s.restart();
     let (hello, to_be_seen) = s.assistant.hello();
-    assert!(hello.contains("Can I see your terminal?"), "{hello}");
+    assert!(
+        hello.contains("if I can see your terminal. Okay?"),
+        "{hello}"
+    );
     assert!(to_be_seen);
     let reply = s.say("1");
     assert!(!reply.text.contains("From now on I see"), "{reply:?}");
@@ -6321,7 +6718,7 @@ fn what_ran_comes_from_the_list_and_never_from_a_model() {
     in_their_terminal(&mut s, "df -h", 0, "");
     let reply = s.say("what were my last terminal commands?");
     assert!(reply.text.contains("no record"), "{reply:?}");
-    assert!(reply.text.contains("Can I see your terminal?") && reply.asks);
+    assert!(reply.text.contains("if I can see your terminal. Okay?") && reply.asks);
     let reply = s.say("1");
     assert!(reply.text.contains("From now on I see"), "{reply:?}");
 
@@ -6541,7 +6938,7 @@ fn what_the_menu_does_can_be_typed() {
             .flat_map(|row| &row.choices)
         {
             let reply = s.say(&choice.say);
-            if reply.missed || reply.text.starts_with("Did you mean") {
+            if reply.missed || reply.by_key {
                 missed.push((choice.say.clone(), reply.text));
             }
             if reply.asks {
@@ -6562,7 +6959,11 @@ fn every_choice_in_the_menu_does_what_it_says() {
     let tabs: Vec<&str> = menu.tabs.iter().map(|tab| tab.name.as_str()).collect();
     assert_eq!(
         tabs,
-        [&names[..], &["os", "folders", "always", "updates"]].concat()
+        [
+            &names[..],
+            &["os", "folders", "how-you-talk", "always", "updates"]
+        ]
+        .concat()
     );
     // The settings of the computer itself are Ubuntu's own.
     assert_eq!(menu.tabs[6].leads.as_deref(), Some("open settings"));
@@ -10724,4 +11125,50 @@ fn an_answer_can_come_from_the_help_on_this_computer() {
     ]);
     let reply = s.say("how do I print on both sides?");
     assert!(!reply.text.contains("47"), "{reply:?}");
+}
+
+/// Until 0.5.18 they were lines in the same place as the facts.
+#[test]
+fn what_0_5_18_had_learned_moves_along() {
+    let mut s = setup(&[]);
+    s.setting(
+        "org.gnome.settings-daemon.plugins.color night-light-enabled",
+        "false",
+    );
+    let lines = r#"[
+        {"lesson":{"call_me":"Ren"},"since":"2026-12-01","learned_ms":1},
+        {"lesson":{"wants":{"said":"easy on my peepers","meant":"turn on night light"}},
+         "since":"2026-12-02","learned_ms":2,"picked_up":true},
+        {"lesson":{"not_that":{"said":"take me surfing","took_for":"open the calendar"}},
+         "since":"2026-12-03","learned_ms":3}
+    ]"#;
+    MemoryCache::new()
+        .unwrap()
+        .set("assistant.learned", lines)
+        .unwrap();
+    s.restart();
+    // With no model on this computer: nobody has to read it.
+    let reply = s.say("easy on my peepers");
+    assert!(reply.ok && !reply.asks && !reply.missed, "{reply:?}");
+    let known = s
+        .say("what have you learned about how I talk")
+        .details
+        .unwrap_or_default();
+    assert!(
+        known.contains("turn on night light") && known.contains("take me surfing"),
+        "{known}"
+    );
+    let kept = MemoryCache::new()
+        .unwrap()
+        .get("assistant.learned")
+        .unwrap();
+    let kept = kept.map_or(String::new(), |kept| kept.value);
+    assert!(kept.contains("Ren") && !kept.contains("peepers"), "{kept}");
+    // The second start finds nothing left to move.
+    s.restart();
+    let again = s
+        .say("what have you learned about how I talk")
+        .details
+        .unwrap_or_default();
+    assert_eq!(again.lines().count(), known.lines().count());
 }
