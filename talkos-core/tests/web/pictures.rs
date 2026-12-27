@@ -56,7 +56,7 @@ fn a_free_picture_comes_after_one_yes_and_says_where_from() {
     );
     assert!(server.requests().is_empty(), "nothing goes out unasked");
     let reply = s.say("1");
-    let file = s.home.join("Pictures/red barn.png");
+    let file = s.home.join("Desktop/red barn.png");
     assert!(file.is_file(), "{reply:?}");
     let whose = reply.credit.as_deref().unwrap_or_default();
     assert_eq!(whose, "Wikimedia Commons · Ada Low, CC BY 4.0");
@@ -129,10 +129,10 @@ fn a_site_that_was_busy_for_a_moment_still_brings_it() {
     });
     let mut s = setup(&[]);
     s.assistant.gets_pictures_from(&server.url());
-    std::fs::create_dir_all(s.home.join("Pictures")).unwrap();
+    std::fs::create_dir_all(s.home.join("Desktop")).unwrap();
     s.say("always look things up without asking me");
     let reply = s.say("get me a picture of a red barn");
-    assert!(s.home.join("Pictures/red barn.png").is_file(), "{reply:?}");
+    assert!(s.home.join("Desktop/red barn.png").is_file(), "{reply:?}");
 }
 
 #[test]
@@ -153,7 +153,7 @@ fn a_number_is_the_button_in_sight() {
         s.say(before);
         s.say("get me a picture of a red barn");
         s.say("1");
-        assert!(s.home.join("Pictures/red barn.png").is_file(), "{before}");
+        assert!(s.home.join("Desktop/red barn.png").is_file(), "{before}");
     }
 }
 
@@ -195,13 +195,13 @@ fn a_second_site_helps_out() {
     let mut s = setup(&[]);
     s.assistant.gets_pictures_from(&nothing.url());
     s.assistant.then_gets_pictures_from(&second.url());
-    std::fs::create_dir_all(s.home.join("Pictures")).unwrap();
+    std::fs::create_dir_all(s.home.join("Desktop")).unwrap();
     let asks = s.say("get me a picture of a red barn");
     // One yes is for both, so both are named.
     assert!(asks.text.contains("Openverse"), "{asks:?}");
     assert!(second.requests().is_empty());
     let reply = s.say("1");
-    assert!(s.home.join("Pictures/red barn.jpg").is_file(), "{reply:?}");
+    assert!(s.home.join("Desktop/red barn.jpg").is_file(), "{reply:?}");
     let whose = reply.credit.as_deref().unwrap_or_default();
     assert_eq!(whose, "Openverse · Bo Hill, CC BY-SA 2.0");
     assert_eq!(reply.pictures[0].what, "Red barn at dawn");

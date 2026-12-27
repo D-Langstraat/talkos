@@ -16,6 +16,7 @@ Made from the code by a test. TalkOS changes these by itself, and "undo" puts th
 | bounce keys | turn bounce keys on |
 | centered dock icons | turn centered dock icons on |
 | clock | set clock format to 24 |
+| coming to me after a drop on the taco | turn coming to me after a drop on the taco on |
 | corner clock | turn corner clock on |
 | cursor blinking | turn cursor blinking on |
 | dark or light style | make everything dark |

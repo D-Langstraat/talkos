@@ -148,6 +148,7 @@ pub fn serve(listener: UnixListener, assistant: Assistant) {
     {
         let mut assistant = shared.assistant();
         assistant.carry_over_desktop();
+        assistant.finds_its_place();
         assistant.finish_leaving(true);
         assistant.own_up_to_what_was_cut_off();
         assistant.pick_up_to_dos();

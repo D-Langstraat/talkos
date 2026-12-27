@@ -580,6 +580,7 @@ impl Open {
         &'a self,
         date: String,
         asks: Option<Element<'a, Message>>,
+        no_x: bool,
     ) -> Element<'a, Message> {
         if self.alone.is_some() {
             return self.view_alone(asks);
@@ -632,7 +633,7 @@ impl Open {
             None => look::faint(),
         };
         let inside = column![
-            self.head(date),
+            self.head(date, no_x),
             line(),
             self.names(),
             line(),
@@ -699,7 +700,7 @@ impl Open {
     }
 
     /// Right under the time: the date, and how the computer is.
-    fn head(&self, date: String) -> Element<'_, Message> {
+    fn head(&self, date: String, no_x: bool) -> Element<'_, Message> {
         let date = container(text(date).size(13).color(look::faint()))
             .center_x(Fill)
             .center_y(Fill);
@@ -725,7 +726,8 @@ impl Open {
         )
         .center_y(Fill)
         .padding(Padding::from([0, 10]));
-        stack![date, away, icons].height(HEAD).into()
+        let away = (!no_x).then_some(away);
+        stack![date].push(away).push(icons).height(HEAD).into()
     }
 
     fn icon<'a>(&'a self, number: usize, icon: &'a Icon) -> Element<'a, Message> {

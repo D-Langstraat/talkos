@@ -168,6 +168,9 @@ pub(super) fn understand(text: &str) -> Option<Place> {
         | "never on top" => return Some(Place::To("not-above")),
         _ => {}
     }
+    if goes_down(low) {
+        return Some(Place::To("down"));
+    }
     if let Some(place) = on_every_desktop(low).or_else(|| all_of_the_screen(low)) {
         return Some(place);
     }
@@ -228,6 +231,23 @@ pub(super) fn understand(text: &str) -> Option<Place> {
             _ => {}
         }
     }
+    // "Go to the left half", "take the right half of the screen": no app is
+    // named, so it is the one they talk to.
+    const BE_THERE: &[&str] = &[
+        "go", "take", "be", "use", "sit", "live", "stay", "move", "on", "in", "over", "half",
+        "side", "you", "can", "could", "only",
+    ];
+    if words.contains(&"half") {
+        let others: Vec<&str> = words
+            .iter()
+            .copied()
+            .filter(|w| side(w).is_none() && !BE_THERE.contains(w))
+            .collect();
+        let sides: Vec<&str> = words.iter().copied().filter_map(side).collect();
+        if let ([one], true) = (sides.as_slice(), own(&others)) {
+            return Some(Place::To(one));
+        }
+    }
     let (first, rest) = words.split_first()?;
     match *first {
         "snap" | "dock" | "move" | "go" | "put" | "stick" | "place" | "sit" => {
@@ -267,6 +287,51 @@ pub(super) fn understand(text: &str) -> Option<Place> {
         "smaller" if own(rest) && named(rest) => Some(Place::To("smaller")),
         _ => None,
     }
+}
+
+/// "Get out of the way", "hide for a bit, paco": he goes, and nothing else is
+/// named that could.
+fn goes_down(low: &str) -> bool {
+    const GO: &[&str] = &[
+        "out of the way",
+        "out of my way",
+        "out of my face",
+        "out of sight",
+        "step aside",
+        "move aside",
+        "make way",
+        "go away",
+        "go down",
+        "tuck away",
+        "disappear",
+        "vanish",
+        "get lost",
+        "shoo",
+        "scram",
+        "hide",
+        "duck",
+        "minimize",
+        "minimise",
+    ];
+    const WITH_IT: &[&str] = &[
+        "get", "go", "be", "move", "can", "could", "would", "will", "you", "your", "yourself",
+        "talkos", "smart", "terminal", "for", "a", "an", "bit", "moment", "minute", "while",
+        "second", "sec", "little", "hour", "i", "need", "to", "want", "work", "the", "of", "let",
+        "me", "and", "just", "there",
+    ];
+    let letter = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    let there = |go: &&&str| {
+        low.find(**go).is_some_and(|at| {
+            !letter(low[..at].chars().next_back()) && !letter(low[at + go.len()..].chars().next())
+        })
+    };
+    let Some(go) = GO.iter().find(there) else {
+        return false;
+    };
+    low.replacen(go, " ", 1)
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .all(|w| WITH_IT.contains(&w) || super::again::CHATTER.contains(&w))
 }
 
 /// How much of the screen is for this window, however that is said.
@@ -1198,6 +1263,9 @@ impl Assistant {
     }
 
     pub(super) fn place(&mut self, place: Place) -> Reply {
+        if place == Place::To("down") {
+            return self.with_my_window(super::windows::Move::Minimize);
+        }
         let percents;
         let mut first = None;
         let how: &str = match place {
@@ -1280,6 +1348,15 @@ impl Assistant {
                 }
             }
         };
+        // A place or a size is something for a window. Whoever asks for one
+        // while he has a desktop of his own gets both at once.
+        let all_of_it =
+            ["whole", "full", "as-it-was", "not-above", "not-everywhere"].contains(&how);
+        let own = !all_of_it && self.has_its_own_desktop() == Some(true);
+        if own && (how == "bigger" || matches!(place, Place::By(true, _))) {
+            return Reply::say(t!("own_desktop.no_bigger"))
+                .choice(t!("own_desktop.a_window_again"), super::own_desktop::WINDOW);
+        }
         let was = self.look_up("gsettings get org.talkos.desktop window-place");
         let above = self.look_up("gsettings get org.talkos.desktop window-above");
         let everywhere = self.look_up("gsettings get org.talkos.desktop window-everywhere");
@@ -1303,6 +1380,8 @@ impl Assistant {
         }
         let was = was.stdout.trim().trim_matches('\'').to_string();
         let back = match how {
+            // The place that the window had waits with the rest of that way.
+            _ if own => Self::way_command(true),
             "whole" | "full" => call("Place", " as-it-was"),
             "above" | "not-above" => match above.stdout.trim() {
                 "true" => call("Place", " above"),
@@ -1349,6 +1428,8 @@ impl Assistant {
             _ if sized => t!("place.that_big_and_next_time_too"),
             _ => t!("place.here_and_next_time_too_unsnap"),
         };
+        let both = own.then(|| t!("own_desktop.and_a_window", says = says));
+        let says = both.as_deref().unwrap_or(says);
         // Two of them are nothing that can be seen, and one hides nearly all.
         let word = match how {
             "above" | "not-above" | "everywhere" | "not-everywhere" => "",
@@ -1373,6 +1454,34 @@ impl Assistant {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn he_gets_out_of_the_way() {
+        for said in [
+            "get out of the way",
+            "paco, get out of my way for a minute",
+            "hide yourself for a bit",
+            "go away please",
+            "can you step aside, i need to work",
+            "minimize the smart terminal",
+            "hide",
+            "disappear for a while",
+        ] {
+            assert_eq!(understand(said), Some(Place::To("down")), "{said}");
+        }
+        for said in [
+            "minimize this window",
+            "hide the dock",
+            "move the calculator out of the way",
+            "hide my files",
+            "make the errors go away",
+            "why did my icons disappear",
+            "go down to desktop 2",
+            "minimize firefox",
+        ] {
+            assert_ne!(understand(said), Some(Place::To("down")), "{said}");
+        }
+    }
 
     #[test]
     fn a_desktop_with_a_number_is_a_place_to_go() {

@@ -684,6 +684,16 @@ pub fn held(said: &[String]) -> (String, &'static str) {
 }
 
 impl Assistant {
+    /// The one file that "it" would be now.
+    pub(super) fn the_file_at_hand(&self) -> Option<PathBuf> {
+        let dropped = self.dropped.as_ref().and_then(|d| d.places.last());
+        match dropped.map(Vec::as_slice) {
+            Some([one]) => Some(one.clone()),
+            Some(_) => None,
+            None => self.at_hand.newest(Path::is_file),
+        }
+    }
+
     /// Something was let go over the window or over the taco.
     pub fn is_here(&mut self, session: &mut Session, said: &[String]) -> Reply {
         let found: Vec<PathBuf> = said
@@ -714,6 +724,7 @@ impl Assistant {
             self.subject_before = self.subject.take();
             self.lies_here(found);
         }
+        let reply = self.with_ways_to_save(reply);
         session.choices = reply.choices.clone();
         // Words that follow are about it, and no answer to a list.
         session.asked_to_pick = false;

@@ -19,6 +19,8 @@ use crate::t;
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub(super) struct Desktop {
+    /// TalkOS has one of them to itself.
+    pub(super) own: bool,
     desktops: u32,
     /// The number of the one they look at.
     pub(super) here: u32,
@@ -45,6 +47,8 @@ pub(super) struct Space {
     pub(super) spare: bool,
     /// Where TalkOS is.
     pub(super) home: bool,
+    /// What it is for, when TalkOS has one of its own: "paco", "web", "work".
+    pub(super) role: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]

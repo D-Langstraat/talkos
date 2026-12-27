@@ -71,6 +71,9 @@ pub(super) enum Deed {
     Piece(&'static str, bool),
     /// "From now on take me there when you open something on another one."
     Follow(bool),
+    /// What a desktop is for: "web" pages, "work", which is everything else, or
+    /// "paco". `None` when the web should have none of its own.
+    For(Option<Which>, &'static str),
 }
 
 /// Words that hold a sentence together and add nothing to it.
@@ -477,6 +480,12 @@ pub(super) fn understand(text: &str, known: &[String]) -> Option<Deed> {
     }
     if !about && !low.iter().any(|w| ["it", "that", "there"].contains(w)) {
         return None;
+    }
+    // "I want my apps on the first desktop" asks for no list of them.
+    if !["show", "list", "see", "are", "is", "do"].contains(&low[0]) {
+        if let Some((which, role)) = meant_for(&low, known) {
+            return Some(Deed::For(which, role));
+        }
     }
     let asks = asked(&low, known);
     // "Is there another desktop to the right?" makes none.
@@ -1271,12 +1280,169 @@ fn goes(low: &[&str], known: &[String]) -> Option<Deed> {
     (left && (goes || low.iter().any(|w| is_space(w)))).then_some(Deed::Go(which))
 }
 
+/// "Open web pages on desktop 3", "use desktop 1 for my apps", "make desktop 2
+/// yours": from now on, and not one thing once.
+fn meant_for(low: &[&str], known: &[String]) -> Option<(Option<Which>, &'static str)> {
+    const WEB: &[&str] = &[
+        "web", "browser", "browsers", "browsing", "internet", "pages", "webpages", "websites",
+        "sites", "links",
+    ];
+    const WORK: &[&str] = &[
+        "apps",
+        "programs",
+        "windows",
+        "files",
+        "pictures",
+        "everything",
+    ];
+    const HIS: &[&str] = &["yours", "yourself", "paco", "talkos", "paco's"];
+    const VERBS: &[&str] = &[
+        "use",
+        "open",
+        "opens",
+        "put",
+        "keep",
+        "make",
+        "set",
+        "show",
+        "goes",
+        "belong",
+        "belongs",
+        "reserve",
+        "always",
+        "from",
+        "should",
+        "get",
+        "gets",
+        "into",
+        "as",
+        "new",
+        "any",
+        "all",
+        "else",
+        "other",
+        "separate",
+        "extra",
+        "don't",
+        "dont",
+        "not",
+        "without",
+        "dedicated",
+        "live",
+        "stay",
+        "sit",
+        "want",
+        "page",
+        "for",
+    ];
+    let has = |any: &[&str]| low.iter().any(|w| any.contains(w));
+    let role = match (has(WEB), has(WORK), has(HIS)) {
+        (true, false, false) => "web",
+        // "Web pages with everything else": the web has none of its own.
+        (true, true, false) if has(&["with", "same"]) => "",
+        (false, true, false) => "work",
+        (false, false, true) => "paco",
+        _ => return None,
+    };
+    let known_word = |w: &&str| {
+        [AROUND, WEB, WORK, HIS, VERBS, &["with", "same"]]
+            .iter()
+            .any(|all| all.contains(w))
+    };
+    let fits = |w: &&str| known_word(w) || is_space(w) || ["give", "its", "their"].contains(w);
+    let no = low.first() == Some(&"no") || has(&["don't", "dont", "without", "not"]);
+    if role.is_empty() || no && role == "web" {
+        return low.iter().all(|w| fits(w)).then_some((None, "web"));
+    }
+    // "Give the web its own desktop" is one more of them, for good.
+    let one_more = has(&["own", "separate", "dedicated", "extra"])
+        && has(&[
+            "give", "gets", "get", "should", "want", "use", "keep", "put", "always",
+        ]);
+    if role == "web" && one_more && !has(&["open"]) && low.iter().all(|w| fits(w)) {
+        return Some((Some(Which::New), "web"));
+    }
+    // A name like "Web" is the thing here as often as the place, so what
+    // stands behind "on" counts first.
+    let places = (0..low.len()).filter_map(|at| {
+        let (which, len) = which_at(&low[at..], known)?;
+        let there = !matches!(
+            which,
+            Which::That | Which::Unsaid | Which::Yours | Which::New
+        );
+        let named = matches!(which, Which::Named(_));
+        let behind = at > 0 && ["on", "to", "in", "onto"].contains(&low[at - 1]);
+        let article = at > 1 && ["on", "to", "in"].contains(&low[at - 2]);
+        (there && (!named || behind || article || len > 1)).then_some((at, which, len))
+    });
+    let (at, which, len) = places.min_by_key(|(_, which, _)| matches!(which, Which::Named(_)))?;
+    let rest = [&low[..at], &low[at + len..]].concat();
+    let has_left = |any: &[&str]| rest.iter().any(|w| any.contains(w));
+    let lasting = has_left(&[
+        "always", "should", "for", "belong", "belongs", "keep", "use", "from", "reserve", "goes",
+        "live", "stay", "yours",
+    ]);
+    let many = has_left(&[
+        "pages", "webpages", "websites", "sites", "links", "apps", "programs",
+    ]);
+    (rest.iter().all(known_word) && (lasting || many)).then_some((Some(which), role))
+}
+
 /// "Go there", "call it school": only right after one was talked about.
 pub(super) fn leans_on_the_last(deed: &Deed) -> bool {
     match deed {
         Deed::Rename(which, _) | Deed::Close(which) | Deed::Move(which, _) => *which == Which::That,
         _ => false,
     }
+}
+
+/// "My usual desktop", "the browser's desktop": one of the three by what it is
+/// for, and where in the text that stands. A name of its own goes before it.
+pub(super) fn what_it_is_for(text: &str) -> Option<(&'static str, usize, usize)> {
+    const WORK: &[&str] = &[
+        "normal", "usual", "regular", "ordinary", "standard", "main", "work", "ubuntu",
+    ];
+    const WEB: &[&str] = &["web", "browser", "browser's", "internet", "browsing"];
+    let low = text.to_lowercase().replace('\u{2019}', "'");
+    if low.len() != text.len() {
+        return None;
+    }
+    let mut words = Vec::new();
+    for part in low.split_whitespace() {
+        let from = part.as_ptr() as usize - low.as_ptr() as usize;
+        let word = part.trim_matches(|c: char| !c.is_alphanumeric());
+        let from = from + part.find(word).unwrap_or(0);
+        words.push((word, from, from + word.len()));
+    }
+    let is = |at: usize, any: &[&str]| words.get(at).is_some_and(|(w, _, _)| any.contains(w));
+    for (at, &(word, _, to)) in words.iter().enumerate() {
+        if !is_space(word) || word.ends_with('s') || at == 0 {
+            continue;
+        }
+        let role = match () {
+            () if is(at - 1, WORK) => "work",
+            () if is(at - 1, WEB) => "web",
+            // "Go back to my desktop". A new one or another one is no such.
+            () if at > 1
+                && is(at - 1, &["my", "the"])
+                && is(at - 2, &["to"])
+                && is(
+                    0,
+                    &[
+                        "go", "back", "switch", "return", "take", "bring", "jump", "get",
+                    ],
+                )
+                && at + 1 == words.len() =>
+            {
+                "work"
+            }
+            () => continue,
+        };
+        let article = at > 1 && is(at - 2, &["my", "the"]);
+        let (_, from, _) = words[at - 1 - usize::from(article)];
+        return Some((role, from, to));
+    }
+    None
 }
 
 /// Read without anything that was said or named before.
@@ -1299,6 +1465,72 @@ mod tests {
             count: 1,
             go: None,
         })
+    }
+
+    #[test]
+    fn what_a_desktop_is_for() {
+        for (said, meant) in [
+            (
+                "open web pages on desktop 3",
+                Some((Some(Which::Number(3)), "web")),
+            ),
+            (
+                "use desktop 1 for the internet",
+                Some((Some(Which::Number(1)), "web")),
+            ),
+            (
+                "the browser should always open on desktop 2",
+                Some((Some(Which::Number(2)), "web")),
+            ),
+            (
+                "i want my apps on the first desktop",
+                Some((Some(Which::First), "work")),
+            ),
+            (
+                "put new windows on school from now on",
+                Some((Some(Which::Named("School".into())), "work")),
+            ),
+            (
+                "make desktop 2 yours",
+                Some((Some(Which::Number(2)), "paco")),
+            ),
+            (
+                "i don't want a separate desktop for web pages",
+                Some((None, "web")),
+            ),
+            (
+                "give the browser its own desktop",
+                Some((Some(Which::New), "web")),
+            ),
+            ("don't give the web its own desktop", Some((None, "web"))),
+            (
+                "i want my browser on the same desktop as my files",
+                Some((None, "web")),
+            ),
+            (
+                "web pages should get a separate desktop",
+                Some((Some(Which::New), "web")),
+            ),
+            (
+                "open web pages on the same desktop as everything else",
+                Some((None, "web")),
+            ),
+            // One thing once, or something else.
+            ("open firefox on desktop 2", None),
+            ("go to desktop 3", None),
+            ("go to your desktop", None),
+            ("open the web desktop", None),
+            ("close desktop 2", None),
+            ("make a new desktop for homework", None),
+            ("show my apps on desktop 2", None),
+            ("are my apps on desktop 2", None),
+        ] {
+            let found = match read(said) {
+                Some(Deed::For(which, role)) => Some((which, role)),
+                _ => None,
+            };
+            assert_eq!(found, meant, "{said}");
+        }
     }
 
     #[test]

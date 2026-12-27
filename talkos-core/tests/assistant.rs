@@ -794,6 +794,11 @@ impl Setup {
         self.assistant.handle(&mut self.session, text, &mut |_| {})
     }
 
+    fn drop_on_it(&mut self, file: &Path) -> Reply {
+        let files = [file.display().to_string()];
+        self.assistant.is_here(&mut self.session, &files)
+    }
+
     fn write(&self, path: &str, text: &str) {
         std::fs::write(self.home.join(path), text).unwrap();
     }
@@ -1037,7 +1042,8 @@ fn reads_inside_files_only_where_allowed() {
     s.may_read("documents");
     let reply = s.say("find notes about the ferry");
     assert!(reply.details.unwrap().contains("trip.md"));
-    assert_eq!(reply.choices.len(), 1);
+    // One file: open it, or keep it somewhere else.
+    assert_eq!(reply.choices.len(), 3);
 
     s.say("stop reading my documents");
     assert!(!s.say("find notes about the ferry").ok);
@@ -1833,8 +1839,8 @@ fn this_window_is_his_own() {
         ("make yourself full screen", "full"),
         ("exit full screen, paco", "as-it-was"),
         ("get out of full screen", "as-it-was"),
-        ("minimize this window", "away"),
-        ("close this window", "away"),
+        ("minimize this window", "down"),
+        ("close this window", "down"),
     ] {
         let from = s.pretended().len();
         let reply = s.say(said);
@@ -1875,12 +1881,13 @@ fn a_picture_is_not_looked_at_and_that_is_said() {
         assert!(!reply.asks, "{reply:?}");
     }
     let offered = s.say("describe it").choices;
-    assert_eq!(offered.len(), 3, "{offered:?}");
-    let how_big = s.say(&offered[1].say);
+    // Beside "open it" are the two ways to keep it somewhere else.
+    assert_eq!(offered.len(), 5, "{offered:?}");
+    let how_big = s.say(&offered[3].say);
     assert!(how_big.ok && how_big.text.contains("20"), "{how_big:?}");
     let opened = s.say(&offered[0].say);
     assert!(opened.ok, "{opened:?}");
-    let wall = s.say(&offered[2].say);
+    let wall = s.say(&offered[4].say);
     // There is no desktop here to take it.
     assert!(!wall.missed && wall.text.contains("desktop"), "{wall:?}");
 }
@@ -6295,6 +6302,10 @@ fn every_choice_in_the_menu_does_what_it_says() {
                     continue;
                 }
                 for (k, choice) in row.choices.iter().enumerate().rev() {
+                    // Opens the box for folders, where there is one.
+                    if choice.say == talkos_core::core::assistant::save_it::CHOOSE {
+                        continue;
+                    }
                     let mut reply =
                         s.assistant
                             .picked_in_the_menu(&mut s.session, &choice.say, &mut |_| {});
@@ -8120,7 +8131,7 @@ fn a_whole_layout_goes_on_and_off_in_one_go() {
     let reply = s.say("undo that");
     assert!(!reply.text.contains("layout"), "{reply:?}");
     let reply = s.say("what layouts are there");
-    assert_eq!(reply.choices.len(), 2);
+    assert_eq!(reply.choices.len(), 3);
     assert_eq!(s.questions_to_the_model(), 0);
 }
 
@@ -9276,6 +9287,120 @@ fn a_file_gets_an_icon_on_the_desktop() {
     assert!(reply.text.contains("can't find"), "{reply:?}");
     let reply = s.say("can my boss read our chats");
     assert!(reply.text.starts_with("Only you"), "{reply:?}");
+}
+
+/// Full screen on a desktop of his own is one way to have him, and a window
+/// the other. A side or a size means the window, and nobody has to know that.
+#[test]
+fn a_side_is_for_a_window_and_the_dock_is_theirs_either_way() {
+    let mut s = setup(&[]);
+    s.setting("org.talkos.desktop own-desktop", "'own'");
+    const DOCK: &str = "org.gnome.shell.extensions.dash-to-dock";
+    for (key, now) in [
+        ("manualhide", "false"),
+        ("dock-fixed", "true"),
+        ("dock-position", "'BOTTOM'"),
+    ] {
+        s.setting(&format!("{DOCK} {key}"), now);
+    }
+    s.setting("org.talkos.desktop window-place", "'whole'");
+    let reply = s.say("go to the left half");
+    assert!(reply.ok && reply.text.contains("a window"), "{reply:?}");
+    let ran = s.pretended().join("\n");
+    assert!(
+        ran.contains("Desktop.Place") && ran.contains(" left"),
+        "{ran}"
+    );
+    s.say("undo that");
+    let ran = s.pretended().join("\n");
+    assert!(ran.contains("own-desktop own"), "{ran}");
+    let reply = s.say("make yourself bigger");
+    assert!(reply.text.contains("as big as it gets"), "{reply:?}");
+    // Down for a while is neither of the two.
+    for said in [
+        "minimize talkos",
+        "get out of the way",
+        "hide yourself for a bit",
+    ] {
+        let before = s.pretended().len();
+        let reply = s.say(said);
+        assert!(
+            reply.ok && reply.text.contains("brings me back"),
+            "{said}: {reply:?}"
+        );
+        let ran = s.pretended()[before..].join("\n");
+        assert!(
+            ran.contains(" down") && !ran.contains("own-desktop"),
+            "{ran}"
+        );
+    }
+    let reply = s.say("move the dock to the left");
+    assert!(reply.ok && !reply.asks, "{reply:?}");
+    assert_eq!(s.now(&format!("{DOCK} dock-position")), "'LEFT'");
+    assert_eq!(
+        s.now("org.talkos.desktop own-desktop").trim_matches('\''),
+        "own"
+    );
+}
+
+/// Beside "Open it", for whatever file it is.
+#[test]
+fn a_file_that_can_be_opened_can_be_saved_somewhere_else() {
+    let mut s = setup(&[]);
+    for folder in ["Desktop", "Downloads", "Music"] {
+        std::fs::create_dir_all(s.home.join(folder)).unwrap();
+    }
+    s.write("Downloads/red barn.xyz", "a barn");
+    s.write("Desktop/red barn.xyz", "another one");
+    let labels =
+        |reply: &Reply| -> Vec<String> { reply.choices.iter().map(|c| c.label.clone()).collect() };
+    let path = s.home.join("Downloads/red barn.xyz");
+    let dropped = s.drop_on_it(&path);
+    let all = labels(&dropped);
+    let open = all.iter().position(|label| label == "Open it").unwrap();
+    assert_eq!(
+        all[open + 1..open + 3],
+        ["Save as…", "Save to Desktop"],
+        "{all:?}"
+    );
+
+    // One press, no question, and the one that is there stays as it is.
+    let say = dropped.choices[open + 2].say.clone();
+    let reply = s.say(&say);
+    assert!(reply.ok && !reply.asks, "{reply:?}");
+    assert!(reply.text.contains("red barn (2).xyz"), "{reply:?}");
+    let read = |s: &Setup, file: &str| std::fs::read_to_string(s.home.join(file)).ok();
+    assert_eq!(read(&s, "Desktop/red barn (2).xyz").unwrap(), "a barn");
+    assert_eq!(read(&s, "Desktop/red barn.xyz").unwrap(), "another one");
+    assert_eq!(read(&s, "Downloads/red barn.xyz").unwrap(), "a barn");
+    let undone = s.say("undo that");
+    assert!(undone.ok, "{undone:?}");
+    assert_eq!(read(&s, "Desktop/red barn (2).xyz"), None, "{undone:?}");
+
+    // What the window for saving gave back, with a name of its own.
+    let to = s.home.join("Music/barn at night.xyz");
+    let from = s.home.join("Downloads/red barn.xyz");
+    let said = talkos_core::core::assistant::save_it::put_there(
+        &from.display().to_string(),
+        &to.display().to_string(),
+    );
+    let reply = s.say(&said);
+    assert!(
+        reply.ok && reply.text.contains("barn at night.xyz in Music"),
+        "{reply:?}"
+    );
+    assert_eq!(read(&s, "Music/barn at night.xyz").unwrap(), "a barn");
+
+    // Any folder they like, and then the button has its name.
+    let reply = s.say("make the save button save to my music folder");
+    assert!(reply.ok && reply.text.contains("Music"), "{reply:?}");
+    let reply = s.drop_on_it(&from);
+    assert!(
+        labels(&reply).contains(&"Save to Music".to_string()),
+        "{reply:?}"
+    );
+    let reply = s.say("make the save button save to my xylophone folder");
+    assert!(!reply.ok && reply.text.contains("xylophone"), "{reply:?}");
 }
 
 #[test]

@@ -271,6 +271,15 @@ fn change(
             new.insert(if to > from { to - 1 } else { to }, one);
             which.parse().ok()?
         }
+        "for" => {
+            for one in &mut new {
+                if one["role"] == json!(value) {
+                    one["role"] = json!("");
+                }
+            }
+            new[at(which)?]["role"] = json!(if value == "none" { "" } else { value });
+            which.parse().ok()?
+        }
         "swap" => {
             new.swap(at(which)?, at(value)?);
             which.parse().ok()?
@@ -425,4 +434,75 @@ fn people_and_their_desktops() {
 fn strangers_and_their_desktops() {
     let [_, _, other] = people(include_str!("../people/desktops_unseen.tsv"), false);
     assert!(other <= 3, "{other}");
+}
+
+/// What each of the three is for, by asking, and back.
+#[test]
+fn the_three_change_places_by_asking() {
+    let mut s = setup(&[]);
+    three(&s.home);
+    let reply = s.say("open web pages on desktop 2 from now on");
+    let offers = reply
+        .choices
+        .iter()
+        .any(|c| c.say == "take your own desktop");
+    assert!(!reply.ok && offers, "{reply:?}");
+    let start = json!({
+        "here": 1,
+        "own": true,
+        "spaces": [
+            {"number": 3, "name": "Web", "kept": true, "role": "web"},
+            {"number": 1, "name": "TalkOS", "kept": true, "role": "paco"},
+            {"number": 2, "name": "Desktop", "kept": true, "role": "work"},
+        ],
+        "windows": [{"id": 7, "app": "Files", "desktop": 2}],
+    });
+    std::fs::write(s.home.join(FILE), start.to_string()).unwrap();
+    let role = |s: &Setup, role: &str| -> String {
+        let now: Value =
+            serde_json::from_str(&std::fs::read_to_string(s.home.join(FILE)).unwrap()).unwrap();
+        let all = now["spaces"].as_array().unwrap();
+        let one = all.iter().find(|space| space["role"] == json!(role));
+        one.map_or("", |space| space["name"].as_str().unwrap())
+            .to_string()
+    };
+    // The web beside the other work, for who needs both at once.
+    let apart = "org.talkos.desktop web-apart";
+    s.setting(apart, "true");
+    let reply = s.say("i want my browser on the same desktop as my files");
+    assert!(reply.ok && s.now(apart) == "false", "{reply:?}");
+    s.say("undo that");
+    assert_eq!(s.now(apart), "true");
+    s.say("web pages should always open on the usual desktop");
+    assert_eq!(role(&s, "web"), "Desktop");
+    s.say("undo that");
+    assert_eq!(role(&s, "web"), "Web", "{:?}", s.pretended());
+    let reply = s.say("i want my apps on desktop 3");
+    assert!(reply.ok && reply.text.contains("Web"), "{reply:?}");
+    assert_eq!(role(&s, "work"), "Web");
+    // His name on it, and another one by asking.
+    let reply = s.say("go to the talkos desktop");
+    assert!(reply.ok, "{reply:?}");
+    assert!(s.say("rename the talkos desktop to Home").ok);
+    assert_eq!(role(&s, "paco"), "Home");
+    // In whatever order they like them.
+    let order = |s: &Setup| -> Vec<String> {
+        let now: Value =
+            serde_json::from_str(&std::fs::read_to_string(s.home.join(FILE)).unwrap()).unwrap();
+        let all = now["spaces"].as_array().unwrap();
+        let name = |space: &Value| space["name"].as_str().unwrap().to_string();
+        all.iter()
+            .map(name)
+            .filter(|name| !name.is_empty())
+            .collect()
+    };
+    assert!(s.say("put your desktop on the far left").ok);
+    assert_eq!(order(&s), ["Home", "Web", "Desktop"]);
+    assert!(
+        s.say("move your desktop to the right of the web desktop")
+            .ok
+    );
+    assert_eq!(order(&s), ["Web", "Home", "Desktop"]);
+    assert!(s.say("swap your desktop with desktop 2").ok);
+    assert_eq!(order(&s), ["Web", "Desktop", "Home"]);
 }

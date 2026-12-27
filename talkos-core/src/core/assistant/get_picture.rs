@@ -484,7 +484,12 @@ impl Assistant {
             );
         }
         let place = wish.place.as_deref().unwrap_or("pictures");
-        let Some(folder) = self.the_folder(place) else {
+        // Where everything goes that he gets for them. A background stays with
+        // the pictures, or it would be gone once the desktop is tidied.
+        let usual = (wish.place.is_none() && !wish.background)
+            .then(|| self.save_button().map(|(_, folder)| folder))
+            .flatten();
+        let Some(folder) = usual.or_else(|| self.the_folder(place)) else {
             return Reply::missed(t!("make.i_cant_find_a_folder_called", place = place));
         };
         let mut kept: Vec<(PathBuf, Picture)> = Vec::new();

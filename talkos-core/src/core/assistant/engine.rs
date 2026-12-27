@@ -76,6 +76,7 @@ use super::old_chats;
 use super::open_key;
 use super::open_parts;
 use super::opposite;
+use super::own_desktop;
 use super::own_parts;
 use super::pieces;
 use super::place;
@@ -136,6 +137,7 @@ use super::work::{looks_up_a_word, Job};
 use super::workspaces;
 use super::yes_or_no::{self, Answer};
 pub(super) use super::yes_or_no::{confirmation, Confirmation};
+use super::{after_drop, close_button, save_it};
 use super::{beside_time, go_ahead, going};
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::canon::resolver::CanonResolver;
@@ -443,6 +445,8 @@ pub struct Status {
     /// Hidden by whoever sits here.
     #[serde(default)]
     pub no_mic_button: bool,
+    #[serde(default)]
+    pub no_x_in_the_menu: bool,
     /// What counts down, runs or rings.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub timers: Vec<Timer>,
@@ -463,6 +467,7 @@ impl Status {
             cloud_voice: settings.voice.speak && settings.voice.cloud,
             newest_at_bottom: settings.window.newest_at_bottom,
             no_mic_button: !settings.window.shows_mic,
+            no_x_in_the_menu: settings.window.no_x_in_the_menu,
             ..Self::default()
         }
     }
@@ -519,6 +524,8 @@ pub struct Assistant {
     pub(super) no_meaning: Option<(Instant, String)>,
     pub(super) away_since: Option<chrono::DateTime<chrono::Local>>,
     pub(super) by_menu: bool,
+    /// Typed in the line of the settings menu.
+    pub(super) in_the_menu: bool,
     /// A button was pressed, and what it does is known word for word. Then
     /// nothing that was said or done before changes what it means.
     pub(super) pressed: bool,
@@ -697,6 +704,7 @@ impl Assistant {
             counts_to_24: false,
             kept_request: true,
             by_menu: false,
+            in_the_menu: false,
             pressed: false,
             spoke_already: false,
             voice_test: None,
@@ -1138,6 +1146,14 @@ impl Assistant {
         if let Some(offer) = self.in_the_hello.get() {
             return offer.answers().map(str::to_string).to_vec();
         }
+        // What the news is about, one press away.
+        if self.said_its_new.get() && self.has_its_own_desktop() == Some(false) {
+            return vec![
+                own_desktop::TAKE.to_string(),
+                t!("news.whats_new").to_string(),
+                t!("engine.what_can_you_do").to_string(),
+            ];
+        }
         let failed = self
             .parts
             .journal
@@ -1282,6 +1298,10 @@ impl Assistant {
         let reply = self.go_by_the_hunch(session, text, reply, progress);
         let reply = self.offer_the_model(session, text, reply);
         let reply = self.with_a_way_out(reply);
+        let reply = match self.by_menu {
+            true => reply,
+            false => self.with_ways_to_save(reply),
+        };
         if self.has_read {
             self.reads_for = Some(text.to_string());
         }
@@ -2144,6 +2164,11 @@ impl Assistant {
                 return self.act(session, Intent::Voice(VoiceWish::Loud(to)), progress);
             }
         }
+        if let Some(wish) = save_it::understand(text) {
+            if let Some(reply) = self.save_a_copy(wish) {
+                return reply;
+            }
+        }
         // Undo goes back through everything, one step at a time.
         if !is_plain_undo(text) && !in_the_menu {
             if let Some(reply) = self.about_what_was_dropped(session, text, progress) {
@@ -2256,6 +2281,15 @@ impl Assistant {
         }
         if let Some(shown) = mic_button::understand(text) {
             return self.show_mic_button(shown);
+        }
+        if let Some(shown) = close_button::understand(text, self.in_the_menu) {
+            return self.show_the_x(shown);
+        }
+        if let Some(goes) = after_drop::understand(text) {
+            return self.change_setting(&after_drop::ask(goes));
+        }
+        if let Some(own) = own_desktop::understand(text) {
+            return self.own_desktop(own);
         }
         if let Some((action, asks)) = going::understand(text) {
             return self.go_without_asking(action, asks);
@@ -9197,6 +9231,10 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || stays::understand(text).is_some()
         || timer::understand(text, &[], false).is_some()
         || mic_button::understand(text).is_some()
+        || close_button::understand(text, false).is_some()
+        || after_drop::understand(text).is_some()
+        || save_it::understand(text).is_some()
+        || own_desktop::understand(text).is_some()
         || clock::understand(text).is_some()
         || beside_time::understand(text).is_some()
         || going::understand(text).is_some()

@@ -44,9 +44,9 @@ use talkos_core::core::assistant::chats::ChatLine;
 use talkos_core::core::assistant::dropped;
 use talkos_core::core::assistant::matches::{Match, Matches};
 use talkos_core::core::assistant::menu::{Icon, Menu};
-use talkos_core::core::assistant::read_in;
 use talkos_core::core::assistant::said_at::{self, Said};
 use talkos_core::core::assistant::schedule::notification;
+use talkos_core::core::assistant::{read_in, save_it};
 use talkos_core::core::assistant::{windows, InSight, Link, Progress, Reply, Status};
 use talkos_core::core::exec::answers::Question;
 use talkos_core::core::keys::{self, Secret};
@@ -225,7 +225,9 @@ enum Message {
     Resized(Size),
     /// Whether it fills the screen, and the end of the top row that the
     /// desktop's arrow is at then.
-    Fills(bool, Option<bool>),
+    Fills(bool, Option<bool>, [String; 2]),
+    /// To the desktop right of his own, or left of it.
+    ToASide(bool),
     /// F11, and a double click on the top line.
     Fill(&'static str),
     /// The side of the screen that the window belongs to, if any.
@@ -297,6 +299,7 @@ enum Message {
     /// The line swells once when it begins to wait for someone.
     Swell,
     /// A folder that was chosen in the desktop's own box, if one was.
+    /// With the words for it.
     Chosen(Option<String>, bool),
     /// One of the names in the menu was pressed.
     Tab(usize),
@@ -390,6 +393,8 @@ struct App {
     fills: bool,
     /// Room for the arrow to the next desktop: at the right end, or the left.
     arrow_at_the_right: Option<bool>,
+    /// What the desktops left and right of his own are called, when he has one.
+    beside_him: [String; 2],
     menu_window: Option<window::Id>,
     /// How big the menu was asked to be, and with which size of the letters.
     menu_size: Option<(iced::Size, f32)>,
@@ -1025,7 +1030,8 @@ impl App {
                 self.focused = is;
                 self.voice.has_the_keys(is);
                 match is {
-                    true => ask_for_the_side(),
+                    // The desktops may have moved, or have other names now.
+                    true => Task::batch([ask_for_the_side(), self.ask_whether_it_fills()]),
                     // The menu took the keys, and gives them back.
                     false if self.menu_window.is_some() => Task::none(),
                     false => self.slim_again(),
@@ -1100,8 +1106,12 @@ impl App {
                 }
                 in_background(move |_| place(how))
             }
-            Message::Fills(fills, arrow) => {
+            Message::ToASide(right) => in_background(move |_| {
+                place(if right { "to-the-right" } else { "to-the-left" });
+            }),
+            Message::Fills(fills, arrow, beside) => {
                 (self.fills, self.arrow_at_the_right) = (fills, arrow);
+                self.beside_him = beside;
                 Task::none()
             }
             Message::Pull(direction) => match self.window {
@@ -1242,6 +1252,10 @@ impl App {
                 let open = match aside {
                     true => Task::none(),
                     false => self.open_for_an_answer(),
+                };
+                let open = match self.beside_him.iter().all(String::is_empty) {
+                    true => open,
+                    false => Task::batch([open, self.ask_whether_it_fills()]),
                 };
                 let copy = reply.copy.take().map_or_else(Task::none, to_the_clipboard);
                 let menu = reply.menu.take();
@@ -1576,12 +1590,11 @@ impl App {
                 self.does(does.unwrap_or(menu::Does::Nothing))
             }
             Message::CloseSettings => self.close_the_settings(),
-            Message::Chosen(folder, in_the_menu) => {
+            Message::Chosen(say, in_the_menu) => {
                 self.menu_stays = Some(Instant::now());
-                let Some(folder) = folder else {
+                let Some(say) = say else {
                     return Task::none();
                 };
-                let say = format!("read my folder {folder}");
                 match in_the_menu {
                     true => self.pick(say, false),
                     false => self.say(say),
@@ -1808,6 +1821,12 @@ impl App {
             Message::Key(keyboard::Key::Named(key::Named::Escape)) if self.opened => {
                 self.slim_again()
             }
+            // On his own desktop Esc brings them back to theirs.
+            Message::Key(keyboard::Key::Named(key::Named::Escape))
+                if self.beside_him.iter().any(|name| !name.is_empty()) =>
+            {
+                in_background(|_| place("away"))
+            }
             Message::Key(keyboard::Key::Named(key::Named::Escape)) | Message::Close => iced::exit(),
             Message::Key(keyboard::Key::Named(
                 named @ (key::Named::ArrowUp | key::Named::ArrowDown),
@@ -1886,8 +1905,9 @@ impl App {
         };
         let (left, right) = (shown(left), shown(right));
         let at = |side: &[Corner]| side.iter().position(|c| *c == corner);
-        let from_left = |n: usize| EDGE + (n as f32 + 0.5) * BESIDE;
-        let from_right = |n: usize| wide - EDGE - ((right.len() - n) as f32 - 0.5) * BESIDE;
+        let [before, after] = self.beside_him.each_ref().map(|name| to_a_side(name));
+        let from_left = |n: usize| EDGE + before + (n as f32 + 0.5) * BESIDE;
+        let from_right = |n: usize| wide - EDGE - after - ((right.len() - n) as f32 - 0.5) * BESIDE;
         at(&left).map(from_left).or(at(&right).map(from_right))
     }
 
@@ -1907,7 +1927,9 @@ impl App {
         let fills = window::is_maximized(id).then(move |maximized| {
             window::mode(id).map(move |mode| maximized || mode == window::Mode::Fullscreen)
         });
-        fills.then(|fills| in_background(move |send| send(Message::Fills(fills, arrow(fills)))))
+        fills.then(|fills| {
+            in_background(move |send| send(Message::Fills(fills, arrow(fills), beside_him())))
+        })
     }
 
     /// Whether this one was open until the press that is told about now.
@@ -1945,14 +1967,46 @@ impl App {
             space().width(if there { ARROW } else { 0.0 })
         };
         let ends = [
-            row![room(false), left, hold()],
-            row![hold(), right, room(true)],
+            row![room(false), self.arrow_to(false), left, hold()],
+            row![hold(), right, self.arrow_to(true), room(true)],
         ];
         let [left, right] = ends.map(|end| end.width(Fill).align_y(iced::Center));
         row![left, self.time(), right]
             .height(28)
             .align_y(iced::Center)
             .into()
+    }
+
+    /// To the desktop beside his own, with what it is called.
+    fn arrow_to(&self, right: bool) -> Option<Element<'_, Message>> {
+        let name = &self.beside_him[usize::from(right)];
+        if name.is_empty() {
+            return None;
+        }
+        let shown = talkos_core::core::text::shorten(name, 16);
+        let says = match right {
+            true => format!("{shown}  ›"),
+            false => format!("‹  {shown}"),
+        };
+        let press = button(text(says).size(13).width(Fill).align_x(iced::Center))
+            .named(t!("window.to_desktop", name = name))
+            .padding(Padding::from([4, 8]))
+            .width(to_a_side(name) - 6.0)
+            .on_press(Message::ToASide(right))
+            .style(|_, status| button::Style {
+                background: Some(Background::Color(match status {
+                    button::Status::Hovered | button::Status::Pressed => look::line(),
+                    _ => look::field(),
+                })),
+                text_color: look::ink(),
+                border: border::rounded(13),
+                ..button::Style::default()
+            });
+        let gap = space().width(6.0);
+        Some(match right {
+            true => row![gap, press].into(),
+            false => row![press, gap].into(),
+        })
     }
 
     /// How it is now: from the menu while that is open, because it is looked
@@ -2066,17 +2120,47 @@ impl App {
     }
 
     /// Let someone point at a folder, in the box that the desktop has for it.
-    fn choose_a_folder(&mut self, in_the_menu: bool) -> Task<Message> {
+    fn choose_a_folder(&mut self, what_for: &str, in_the_menu: bool) -> Task<Message> {
+        let (title, start) = match what_for == read_in::CHOOSE {
+            true => (t!("window.which_folder"), "read my folder "),
+            false => (t!("window.save_where"), save_it::ALWAYS),
+        };
+        let how = ["--file-selection", "--directory", "--title", title];
+        let how = how.map(str::to_string).to_vec();
+        self.choose(how, in_the_menu, move |folder| format!("{start}{folder}"))
+    }
+
+    /// The usual window for saving, with the name it has now.
+    fn choose_a_name(&mut self, what: &str) -> Task<Message> {
+        let name = std::path::Path::new(what).file_name().unwrap_or_default();
+        let how = vec![
+            "--file-selection".to_string(),
+            "--save".to_string(),
+            "--title".to_string(),
+            t!("window.save_where").to_string(),
+            format!("--filename={}", name.to_string_lossy()),
+        ];
+        let what = what.to_string();
+        self.choose(how, false, move |to| save_it::put_there(&what, to))
+    }
+
+    fn choose(
+        &mut self,
+        how: Vec<String>,
+        in_the_menu: bool,
+        says: impl Fn(&str) -> String + Send + 'static,
+    ) -> Task<Message> {
         self.menu_stays = Some(Instant::now() + Duration::from_secs(600));
         in_background(move |send| {
             let chosen = std::process::Command::new("zenity")
-                .args(["--file-selection", "--directory", "--title"])
-                .arg(t!("window.which_folder"))
+                .args(how)
+                .current_dir(paths::home_dir())
                 .output();
             let chosen = chosen.ok().filter(|out| out.status.success());
-            let folder = chosen.map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string());
+            let place = chosen.map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string());
+            let place = place.filter(|place| !place.is_empty());
             send(Message::Chosen(
-                folder.filter(|f| !f.is_empty()),
+                place.map(|place| says(&place)),
                 in_the_menu,
             ));
         })
@@ -2084,8 +2168,8 @@ impl App {
 
     /// Change one thing, and read again how everything is set.
     fn pick(&mut self, say: String, shows: bool) -> Task<Message> {
-        if say == read_in::CHOOSE {
-            return self.choose_a_folder(self.settings.is_some());
+        if [read_in::CHOOSE, save_it::CHOOSE].contains(&say.as_str()) {
+            return self.choose_a_folder(&say, self.settings.is_some());
         }
         // Pressed while the last one still works: that one counts then.
         if self.busy && self.settings.is_some() {
@@ -2746,8 +2830,12 @@ impl App {
             self.early = Some(words);
             return Task::none();
         }
-        if words == read_in::CHOOSE {
-            return self.choose_a_folder(false);
+        if [read_in::CHOOSE, save_it::CHOOSE].contains(&words.as_str()) {
+            return self.choose_a_folder(&words, false);
+        }
+        if let Some(what) = save_it::asks_where(&words) {
+            self.input.clear();
+            return self.choose_a_name(what);
         }
         self.said.push(words.clone());
         // An update ends a private chat, and its words don't go into another.
@@ -2898,7 +2986,10 @@ impl App {
             return match &self.settings {
                 Some(open) => {
                     let asks = self.types_in_the_menu().then(|| self.asks_in_the_menu());
-                    let all = stack![open.view(date, asks), self.size_shown()];
+                    let all = stack![
+                        open.view(date, asks, self.status.no_x_in_the_menu),
+                        self.size_shown()
+                    ];
                     aloud::window(t!("window_aloud.menu"), true, all)
                 }
                 None => space().into(),
@@ -4265,6 +4356,50 @@ fn arrow(fills: bool) -> Option<bool> {
         .then(|| says("desktop-arrow-side").as_deref() != Some("left"))
 }
 
+/// The desktops beside his own, from left to right. Two empty names without
+/// one.
+fn beside_him() -> [String; 2] {
+    let out = windows::extension_runs().then(|| {
+        std::process::Command::new("gsettings")
+            .args(["get", "org.talkos.desktop", "beside-him"])
+            .output()
+    });
+    let out = out.and_then(Result::ok).filter(|out| out.status.success());
+    let text = out.map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
+    two_names(&text.unwrap_or_default())
+}
+
+/// `['Web', "Bob's"]` as gsettings writes it.
+fn two_names(list: &str) -> [String; 2] {
+    let mut names = Vec::new();
+    let mut letters = list.chars();
+    while let Some(quote) = letters.find(|c| ['\'', '"'].contains(c)) {
+        let mut name = String::new();
+        while let Some(c) = letters.next().filter(|c| *c != quote) {
+            name.push(if c == '\\' {
+                letters.next().unwrap_or(c)
+            } else {
+                c
+            });
+        }
+        names.push(name);
+    }
+    let mut names = names.into_iter();
+    [
+        names.next().unwrap_or_default(),
+        names.next().unwrap_or_default(),
+    ]
+}
+
+/// How much room an arrow with this name takes. The small menus of the
+/// pictures beside it hang where they stand, so that has to be known.
+fn to_a_side(name: &str) -> f32 {
+    match name.chars().count().min(16) {
+        0 => 0.0,
+        letters => 46.0 + letters as f32 * 8.0,
+    }
+}
+
 fn to_the_clipboard(text: String) -> Task<Message> {
     // Also as what was selected last. A virtual machine that shares its
     // clipboard, like VMware's, passes that on when it can't tell which of the
@@ -4301,7 +4436,7 @@ fn ask_for_the_side() -> Task<Message> {
                     .trim()
                     .replace('\'', "")
             })
-            .filter(|side| ["top", "bottom", "left", "right"].contains(&side.as_str()));
+            .filter(|side| ["top", "bottom", "left", "right", "whole"].contains(&side.as_str()));
         send(Message::Placed(side));
         // What was changed elsewhere, or by what was just asked for.
         send(Message::Desktop(look::of_the_desktop()));

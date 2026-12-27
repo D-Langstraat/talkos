@@ -366,6 +366,12 @@ const SETTINGS: &[Setting] = &[
         kind: Kind::Choice(&[("right", "'right'"), ("left", "'left'")]),
     },
     Setting {
+        name: "coming to me after a drop on the taco",
+        said: &["coming to me after a drop on the taco"],
+        places: &[(OURS, "drop-goes")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
         name: "super key",
         said: &["super key", "windows key", "win key", "start key"],
         places: &[(OURS, "super-key")],

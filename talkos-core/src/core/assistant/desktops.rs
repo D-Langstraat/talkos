@@ -133,6 +133,8 @@ impl Desktop {
     }
 }
 
+const WEB_APART: &str = "org.talkos.desktop web-apart";
+
 impl Assistant {
     /// Something about the desktops, or `None` when it's about something else.
     pub(super) fn desktops(
@@ -163,7 +165,21 @@ impl Assistant {
             // the next sentence asks again.
             self.desktops_now();
         }
-        let names = self.desktop_names.clone().unwrap_or_default();
+        // A name like "Desktop" says nothing by itself: every one is one.
+        let mut names = self.desktop_names.clone().unwrap_or_default();
+        names.retain(|name| !desktop_words::is_space(&name.to_lowercase()));
+        let meant = match desktop_words::what_it_is_for(text) {
+            Some((role, from, to)) => self.desktops_now().and_then(|now| {
+                let one = now
+                    .spaces
+                    .iter()
+                    .find(|space| now.own && space.role == role)?;
+                let (before, after) = (text.get(..from)?, text.get(to..)?);
+                Some(format!("{before}desktop {}{after}", one.number))
+            }),
+            None => None,
+        };
+        let text = meant.as_deref().unwrap_or(text);
         let deed = desktop_words::understand(text, &names).filter(|deed| {
             let that = last.is_some() && !self.desktop_in_passing;
             that || !desktop_words::leans_on_the_last(deed)
@@ -284,7 +300,58 @@ impl Assistant {
                 reply.choice(label, say)
             }
             Deed::Follow(yes) => self.go_along(yes),
+            Deed::For(which, role) => self.is_for(now, which.as_ref(), role)?,
         })
+    }
+
+    /// Which desktop web pages open on, which one has everything else, and
+    /// which one is his.
+    fn is_for(&mut self, now: &Desktop, which: Option<&Which>, role: &str) -> Said<Reply> {
+        if !now.own {
+            return Err(Box::new(
+                Reply::sorry(t!("own_desktop.only_with_one"))
+                    .choice(t!("own_desktop.take_one"), super::own_desktop::TAKE),
+            ));
+        }
+        let before = now.spaces.iter().find(|space| space.role == role);
+        let which = match which {
+            None => return Ok(self.web_apart(false)),
+            Some(Which::New) if role == "web" => return Ok(self.web_apart(true)),
+            Some(which) => which,
+        };
+        let number = self.which_desktop(now, which, "go to")?;
+        if self.change_desktops("for", number, role, false) == 0 {
+            return Err(Box::new(self.none_like_that(now)));
+        }
+        let back = match before {
+            Some(space) => change("for", space.number, role, false),
+            None => change("for", number, "none", false),
+        };
+        let name = now.called(number);
+        let says = match role {
+            "web" => t!("own_desktop.web_is_on", name = name),
+            "paco" => t!("own_desktop.mine_is", name = name),
+            _ => t!("own_desktop.the_rest_is_on", name = name),
+        };
+        Ok(self.desktops_changed(says, vec![back]))
+    }
+
+    /// The web on a desktop of its own, or on the usual one beside their work.
+    fn web_apart(&mut self, apart: bool) -> Reply {
+        let set = |apart: bool| format!("gsettings set {WEB_APART} {apart}");
+        let says = match apart {
+            true => t!("own_desktop.web_has_one"),
+            false => t!("own_desktop.web_with_the_rest"),
+        };
+        let was = self.look_up(&format!("gsettings get {WEB_APART}"));
+        if was.stdout.trim() == apart.to_string() {
+            return Reply::say(says);
+        }
+        if !self.run_quietly(&set(apart)).success() {
+            return Reply::sorry(t!("desktops.needs_the_new_part"));
+        }
+        self.desktop_names = None;
+        self.desktops_changed(says.to_string(), vec![set(!apart)])
     }
 
     fn change_desktops(&self, what: &str, which: u32, value: &str, go: bool) -> u32 {
@@ -743,6 +810,9 @@ impl Assistant {
             return Reply::sorry(t!("speaking_up.i_couldnt_save_that", e = e));
         }
         self.settings = settings;
+        self.run_quietly(&format!(
+            "gsettings set org.talkos.desktop own-goes-along {yes}"
+        ));
         Reply::say(match yes {
             true => t!("desktops.ill_take_you_there"),
             false => t!("desktops.youll_stay_here"),

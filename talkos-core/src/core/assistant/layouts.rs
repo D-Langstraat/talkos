@@ -17,6 +17,8 @@ use crate::core::undo::{Change, NEWEST};
 pub(super) enum Layout {
     /// How TalkOS comes: across the top, with a short dock below it.
     Top,
+    /// A desktop of its own, the web beside it and the rest on a usual one.
+    Own,
     /// Along the left and as high as the screen, the line to type in at the
     /// bottom, and the dock and icons at the right.
     Side,
@@ -102,6 +104,11 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         "bring",
         "same",
         "available",
+        "3",
+        "three",
+        "desktops",
+        "system",
+        "own",
     ];
     const SIDE: &[&str] = &[
         "left", "side", "sideways", "tall", "starry", "night", "column",
@@ -128,6 +135,9 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     let known = |w: &&str| [AROUND, SIDE, TOP, OTHER].iter().any(|all| all.contains(w));
     if !has(&["layout", "layouts"]) || words.len() > 14 || !words.iter().all(known) {
         return None;
+    }
+    if has(&["three", "3", "own"]) {
+        return Some(Wish::Use(Layout::Own));
     }
     Some(match (has(SIDE), has(TOP), has(OTHER)) {
         (true, false, _) => Wish::Use(Layout::Side),
@@ -158,6 +168,9 @@ fn starry(folder: &str) -> Option<PathBuf> {
 impl Assistant {
     /// Which one is on, going by where the window is.
     pub(super) fn layout_now(&self) -> Option<Layout> {
+        if self.has_its_own_desktop() == Some(true) {
+            return Some(Layout::Own);
+        }
         let place = self.look_up("gsettings get org.talkos.desktop window-place");
         match place.stdout.trim().trim_matches('\'') {
             "top" => Some(Layout::Top),
@@ -174,13 +187,23 @@ impl Assistant {
                 _ => Layout::Side,
             },
             Wish::Which => {
-                return Reply::say(t!("layouts.there_are_two"))
+                return Reply::say(t!("layouts.there_are_three"))
+                    .choice(t!("own_desktop.name"), super::own_desktop::TAKE)
                     .choice(t!("layouts.top"), "use the top layout")
                     .choice(t!("layouts.side"), "use the side layout")
             }
         };
+        if layout == Layout::Own {
+            return self.own_desktop(true);
+        }
         let since = chrono::Local::now();
+        // The other two are about a window among the others.
+        let was_own = self.has_its_own_desktop() == Some(true);
+        if was_own {
+            self.own_desktop(false);
+        }
         let steps = match layout {
+            Layout::Own => Vec::new(),
             Layout::Top => vec![
                 self.pieces(super::pieces::Wish::Change(Piece::Ours)),
                 self.place(Place::To("top")),
@@ -211,6 +234,7 @@ impl Assistant {
             }
         };
         let name = match layout {
+            Layout::Own => t!("own_desktop.name"),
             Layout::Top => t!("layouts.top"),
             Layout::Side => t!("layouts.side"),
         };
@@ -227,6 +251,7 @@ impl Assistant {
         }
         let reply = Reply::say(says).choice(t!("engine.undo"), "undo that");
         match layout {
+            Layout::Own => reply,
             Layout::Top => reply.choice(t!("layouts.side"), "use the side layout"),
             Layout::Side => reply.choice(t!("layouts.top"), "use the top layout"),
         }

@@ -47,7 +47,9 @@ talkos --setup
 
 `--setup` binds Super+Space, starts the background service, and adds one line to `~/.bashrc` so TalkOS notices when a command fails in a terminal. Log out and in once, so the desktop picks TalkOS up.
 
-Your desktop stays the way it is. Only two keys change: a tap of Super, the Windows key, opens TalkOS from anywhere, and Super+Tab shows all your windows. Every piece of the desktop is yours to set by asking: `put the dock at the bottom`, `hide the top bar`, `a clock in the corner`, `make the clock green`, `give me a little more desktop`, or `hide everything` for a bare screen, which `--minimal` does right at setup. `what can I change on the desktop?` lists the pieces. `talkos --remove` undoes everything.
+TalkOS takes no room from your work. It has a desktop of its own, web pages open on the one on its left, and your usual desktop with the dock and the top bar is on its right. The Windows key goes there and back. `be a window among my others` puts it on your usual desktop instead, and `take your own desktop` brings the three back.
+
+Your own settings stay the way they are. Only two keys change: a tap of Super, the Windows key, opens TalkOS from anywhere, and Super+Tab shows all your windows. Every piece of the desktop is yours to set by asking: `put the dock at the bottom`, `hide the top bar`, `a clock in the corner`, `make the clock green`, `give me a little more desktop`, or `hide everything` for a bare screen, which `--minimal` does right at setup. `what can I change on the desktop?` lists the pieces. `talkos --remove` undoes everything.
 
 **2. Add a local model (optional)**
 

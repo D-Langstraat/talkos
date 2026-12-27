@@ -341,7 +341,7 @@ impl Assistant {
         }
     }
 
-    fn with_my_window(&mut self, action: Move) -> Reply {
+    pub(super) fn with_my_window(&mut self, action: Move) -> Reply {
         let how = match action {
             Move::Maximize => "whole",
             Move::Left => "left",
@@ -349,8 +349,13 @@ impl Assistant {
             Move::Back => "as-it-was",
             // It goes on working, and the key brings it back.
             Move::Minimize | Move::Close | Move::Force => {
-                let gone = self.run_quietly(&call("Place", " away"));
-                if !gone.success() || gone.stdout.contains("false") {
+                // On a desktop of its own "away" goes to another one. Here
+                // they want it down. An older part only knows the first.
+                let goes = [" down", " away"].iter().any(|how| {
+                    let gone = self.run_quietly(&call("Place", how));
+                    gone.success() && !gone.stdout.contains("false")
+                });
+                if !goes {
                     return Reply::sorry(t!("place.the_desktop_still_runs_an_older"));
                 }
                 let key = match self.key_is_ours("super-key") {

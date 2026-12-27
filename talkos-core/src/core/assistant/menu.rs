@@ -472,6 +472,12 @@ struct Window {
     share: Option<f64>,
     above: bool,
     everywhere: bool,
+    /// A desktop of its own, or a window among the others. `None` where the
+    /// desktop has no such choice yet.
+    own: Option<bool>,
+    goes_along: bool,
+    /// The web has a desktop of its own, too.
+    web_apart: bool,
 }
 
 const SIDES: &[(&str, &str, &str)] = &[
@@ -526,6 +532,9 @@ impl Window {
             share: value(share).and_then(|share| share.parse().ok()),
             above: value("window-above").as_deref() == Some("true"),
             everywhere: value("window-everywhere").as_deref() == Some("true"),
+            own: value("own-desktop").map(|way| way == "own"),
+            goes_along: value("own-goes-along").as_deref() != Some("false"),
+            web_apart: value("web-apart").as_deref() != Some("false"),
         }
     }
 
@@ -546,12 +555,53 @@ impl Window {
     }
 
     fn section(&self, dock: Option<(bool, Side)>, opposite: bool) -> Section {
+        let own = self.own.map(|own| {
+            let ways = [
+                (t!("own_desktop.a_window"), super::own_desktop::WINDOW),
+                (t!("own_desktop.one_of_his_own"), super::own_desktop::TAKE),
+            ];
+            pick(t!("own_desktop.paco_has"), &ways, Some(usize::from(own)))
+                .more(t!("menu_more.own_desktop"))
+        });
+        if self.own == Some(true) {
+            let along = switch(
+                t!("own_desktop.take_me_along"),
+                "stay here when you open something on another desktop",
+                "always take me there when you open something on another desktop",
+                self.goes_along,
+            );
+            // The dock is on the usual one, and wherever they like it there.
+            // Only "opposite" says nothing without a window of his.
+            let bar = dock.map(|(_, side)| {
+                let bars: Vec<(&str, &str)> = BARS
+                    .iter()
+                    .filter(|(at, _, _)| at.is_some())
+                    .map(|(_, name, say)| (lang::text(name), *say))
+                    .collect();
+                let now = BARS
+                    .iter()
+                    .filter_map(|(at, _, _)| *at)
+                    .position(|at| at == side);
+                pick(t!("menu.task_bar"), &bars, now).more(t!("menu_more.task_bar_there"))
+            });
+            let along = along.more(t!("menu_more.take_me_along"));
+            let web = switch(
+                t!("own_desktop.the_web_has"),
+                "don't give the web its own desktop",
+                "give the web its own desktop",
+                self.web_apart,
+            );
+            let web = web.more(t!("menu_more.web_apart"));
+            let rows = own.into_iter().chain([web, along]).chain(bar);
+            return section(t!("menu.where_things_sit"), rows.collect());
+        }
         let sides: Vec<(&str, &str)> = SIDES
             .iter()
             .map(|(_, name, say)| (lang::text(name), *say))
             .collect();
         let mut rows =
             vec![pick(t!("menu.smart_terminal"), &sides, self.side).more(t!("menu_more.window"))];
+        rows.splice(0..0, own);
         // A loose one is as big as it was pulled.
         if self.side.is_some_and(|side| SIDES[side].0 != "free") {
             let mut sizes = SIZES.map(|(name, say)| (lang::text(name), say));
@@ -835,7 +885,47 @@ impl Assistant {
                 }),
             )
             .more(t!("menu_more.brings_up")),
+            self.where_the_save_button_goes(),
         ]
+    }
+
+    /// The two that most people want, the one they chose, and any other.
+    fn where_the_save_button_goes(&self) -> Row {
+        let now = self.save_button();
+        let mut places = vec![
+            (
+                t!("menu.desktop_folder").to_string(),
+                "the save button saves to Desktop",
+            ),
+            (
+                t!("menu.downloads_folder").to_string(),
+                "the save button saves to Downloads",
+            ),
+        ];
+        let is = |name: &str| {
+            let usual = self.known_folder(name);
+            now.as_ref()
+                .zip(usual)
+                .is_some_and(|(now, usual)| now.1 == usual)
+        };
+        let at = match (is("desktop"), is("downloads"), &now) {
+            (true, ..) => Some(0),
+            (_, true, _) => Some(1),
+            (_, _, Some((name, _))) => {
+                places.push((name.clone(), super::save_it::CHOOSE));
+                Some(2)
+            }
+            _ => None,
+        };
+        places.push((
+            t!("menu.another_folder").to_string(),
+            super::save_it::CHOOSE,
+        ));
+        let places: Vec<(&str, &str)> = places
+            .iter()
+            .map(|(name, say)| (name.as_str(), *say))
+            .collect();
+        pick(t!("menu.save_button"), &places, at).more(t!("menu_more.save_button"))
     }
 
     /// What he can see and what he keeps of it.
@@ -1311,6 +1401,38 @@ impl Assistant {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only what does something the way he is now. The dock is theirs either
+    /// way.
+    #[test]
+    fn the_page_goes_with_the_way_he_is() {
+        let labels = |own: &str| -> Vec<String> {
+            let kept = format!(
+                "org.talkos.desktop own-desktop '{own}'\n\
+                 org.talkos.desktop window-place 'top'\n\
+                 org.talkos.desktop height-share 0.6"
+            );
+            let page = Window::read(&kept).section(Some((true, Side::Bottom)), false);
+            let bar = page
+                .rows
+                .iter()
+                .find(|row| row.label == "Task bar")
+                .unwrap();
+            assert_eq!(bar.choices[bar.now.unwrap()].label, "Bottom");
+            assert_eq!(bar.choices.len(), if own == "own" { 4 } else { 5 });
+            page.rows.iter().map(|row| row.label.clone()).collect()
+        };
+        assert_eq!(
+            labels("own"),
+            [
+                "Paco has",
+                "The web has its own desktop",
+                "Take me to what opens",
+                "Task bar"
+            ]
+        );
+        assert!(labels("window").contains(&"Its size".to_string()));
+    }
 
     #[test]
     fn reads_where_the_window_is() {

@@ -9,7 +9,7 @@ talkos --fresh --yes
 mkdir -p ~/Documents && echo "Book the room. Bring the laptop." > ~/Documents/notes.txt
 ```
 
-`--fresh` clears chats, facts and logs. Settings and models stay. Then open one terminal and leave it on the screen.
+`--fresh` clears chats, facts and logs. Settings and models stay. Then type `take your own desktop`, if TalkOS is still a window among the others. From then on it has the desktop in the middle, web pages have the one on its left, and everything else opens on a usual one on its right. Open one terminal there and leave it on the screen.
 
 To show an update without a network, fetch it the evening before and install nothing until the show:
 
@@ -21,9 +21,9 @@ If that lists nothing, leave the update out.
 
 ## The script
 
-1. **One key.** Tap the Super key. The first time, Paco says who he is and asks what to call you, so give a name. Then type `open files`. The window steps aside and the file manager is there.
+1. **One key.** Tap the Super key. The first time, Paco says who he is and asks what to call you, so give a name. Then type `open files`. The file manager opens on the usual desktop, and Super goes back to Paco. Super once more, or the arrow at the right, and the files are there again: what you ask takes no room from your work.
 
-2. **It understands you, you don't learn its syntax.** Super again: `whats taking up space`, then `terminal on top, bar at the bottom`, then `make everything dark`, then `undo`. Then a chain about one thing: `remove the clock`, `bring it back`, `move it to the right`.
+2. **It understands you, you don't learn its syntax.** Super again: `whats taking up space`, then `make everything dark`, then `undo`. Then a chain about one thing: `remove the clock`, `bring it back`, `move it to the right`.
 
 3. **The one people remember.** In the plain terminal, type a command with a typo:
 
@@ -31,7 +31,7 @@ If that lists nothing, leave the update out.
    cat Documents/notse.txt
    ```
 
-   Press Super and ask `what went wrong?`. Paco names the real mistake on this machine and offers the fix. Press **Yes**.
+   Press Super and ask `what went wrong?`. Nothing is copied or pasted: Paco has seen it from his own desktop, names the real mistake on this machine and offers the fix. Press **Yes**.
 
 4. **It knows the computer it is on.** Ask `am i admin?`, then `install cowsay`. It shows the exact command and waits. Press **No**.
 
@@ -51,4 +51,5 @@ If that lists nothing, leave the update out.
 
 - The window doesn't open: `talkos --check` says which part isn't ready. `talkos` in the terminal does everything the window does.
 - A model answer is slow: go on talking. Only step 8 uses one.
+- Someone wants to see it as a window: `be a window among my others`, and `take your own desktop` brings the three back.
 - Start over at any time with `talkos --fresh --yes`.

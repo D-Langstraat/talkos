@@ -282,6 +282,9 @@ pub struct FileSettings {
     /// When each of them got there, and how. One from before this was written
     /// down has nothing here.
     pub allowed: BTreeMap<String, Allowed>,
+    /// Where Paco puts what he gets for them, and what one press saves. Empty is
+    /// the desktop.
+    pub save_to: String,
 }
 
 /// A yes to reading inside a folder.
@@ -353,6 +356,8 @@ pub struct WindowSettings {
     /// another switch, and until listening works well it is only in the way.
     /// The name is a new one, because older files say yes to it for everyone.
     pub shows_mic: bool,
+    /// The settings menu without its small x. Esc closes it too.
+    pub no_x_in_the_menu: bool,
     /// Something opens on another desktop, and they stay where they are.
     pub stays_when_opening: bool,
     /// A new desktop is made, and they are taken there.
@@ -731,6 +736,8 @@ mod tests {
             "web.open_pictures",
             // Since when, and nothing is read because of it.
             "files.allowed",
+            // A copy on this computer, when they press for it.
+            "files.save_to",
             // Where a model is and which one. These alone send nothing.
             "cloud.base_url",
             "cloud.model",
@@ -772,6 +779,7 @@ mod tests {
             "weather.unit",
             "window.newest_at_bottom",
             "window.shows_mic",
+            "window.no_x_in_the_menu",
             "window.stays_when_opening",
             "window.goes_to_new",
             "chats.delete_without_asking",
