@@ -14,6 +14,7 @@ use talkos_core::t;
 use talkos_core::core::assistant::asked_there::Here;
 use talkos_core::core::assistant::menu::{Icon, Kind, Menu, Picture, Row as Setting, Tab};
 use talkos_core::core::assistant::reply::Reply;
+use talkos_core::core::assistant::your_boxes::{EVERYTHING, HOW_MANY, LOCKED, TICKED};
 
 use super::aloud::{self, button, Is};
 use super::look::{self, text};
@@ -111,6 +112,8 @@ pub struct Open {
     let_go: bool,
     /// The setting that is explained.
     explains: Option<usize>,
+    /// Boxes to tick that aren't as they came, by their words.
+    flipped: std::collections::HashSet<String>,
     /// What a touchpad moved over the volume, until it is a whole step.
     moved: f32,
 }
@@ -198,6 +201,8 @@ impl Open {
     }
 
     pub fn show(&mut self, tab: usize) {
+        // Ticks are for this time only. Coming back starts over.
+        self.flipped.clear();
         self.tab = tab.min(self.menu.tabs.len().saturating_sub(1));
         self.explains = None;
         self.at = At::Tabs;
@@ -273,6 +278,61 @@ impl Open {
     fn dropped(&self) -> Option<&Icon> {
         let icon = self.down.and_then(|icon| self.menu.icons.get(icon))?;
         Some(self.places.as_ref().unwrap_or(icon))
+    }
+
+    /// The boxes of this page, without what only says how: "--locked".
+    fn ticks(&self) -> impl Iterator<Item = &str> {
+        let ticks = self.rows().filter(|row| row.kind == Kind::Tick);
+        let words = ticks.filter_map(|row| Some(row.choices.first()?.say.as_str()));
+        words.filter(|word| !word.starts_with("--") && *word != EVERYTHING)
+    }
+
+    fn is_ticked(&self, word: &str) -> bool {
+        if word == EVERYTHING {
+            return self.ticks().all(|word| self.is_ticked(word));
+        }
+        let is = |row: &&Setting| row.choices.first().is_some_and(|one| one.say == word);
+        let came = self.rows().filter(|row| row.kind == Kind::Tick).find(is);
+        came.is_some_and(|row| row.now == Some(1)) != self.flipped.contains(word)
+    }
+
+    /// Put a tick there, or take it away. The one for all of them does that to
+    /// each.
+    pub fn tick(&mut self, word: &str) {
+        let (words, to) = match word == EVERYTHING {
+            true => (
+                self.ticks().map(str::to_string).collect(),
+                !self.is_ticked(EVERYTHING),
+            ),
+            false => (vec![word.to_string()], !self.is_ticked(word)),
+        };
+        for word in words {
+            if self.is_ticked(&word) != to && !self.flipped.remove(&word) {
+                self.flipped.insert(word);
+            }
+        }
+    }
+
+    /// The button under them: what it says, and the line that it runs. There is
+    /// none while nothing is ticked.
+    fn do_ticked(&self, button: &Setting) -> (String, Option<String>) {
+        let ticked: Vec<&str> = self.ticks().filter(|word| self.is_ticked(word)).collect();
+        let which = match ticked.len() {
+            1 => 0,
+            0 => 2,
+            _ => 1,
+        };
+        let Some(choice) = button.choices.get(which) else {
+            return (String::new(), None);
+        };
+        let mut words = match self.is_ticked(EVERYTHING) {
+            true => vec![EVERYTHING],
+            false => ticked.clone(),
+        };
+        words.extend(self.is_ticked(LOCKED).then_some(LOCKED));
+        let label = choice.label.replace(HOW_MANY, &ticked.len().to_string());
+        let line = choice.say.replace(TICKED, &words.join(" "));
+        (label, (!ticked.is_empty()).then_some(line))
     }
 
     /// Which of the pictures shows this, however it is now.
@@ -418,11 +478,11 @@ impl Open {
                 self.at = At::More(row);
             }
             At::Row(row, choice) => {
-                let count = self.row().map_or(0, |(row, _)| row.choices.len());
+                let count = self.row().map_or(0, |(row, _)| buttons_of(row));
                 self.at = At::Row(row, beside(choice, count));
             }
             At::Down(row, choice) => {
-                let count = self.row().map_or(0, |(row, _)| row.choices.len());
+                let count = self.row().map_or(0, |(row, _)| buttons_of(row));
                 self.at = At::Down(row, beside(choice, count));
             }
         }
@@ -465,6 +525,14 @@ impl Open {
             Kind::Opens => {
                 self.to(&say);
                 Does::Nothing
+            }
+            Kind::Tick => {
+                self.tick(&say);
+                Does::Nothing
+            }
+            Kind::DoTicked => {
+                let line = self.do_ticked(row).1;
+                line.map_or(Does::Nothing, Does::Leave)
             }
             Kind::Chat if choice == 1 => Does::Show(say),
             Kind::Deeds | Kind::Chat => Does::Say(say),
@@ -649,6 +717,8 @@ impl Open {
         let note = note.map(|note| text(look::word(note)).size(13).color(look::faint()));
         let mut sections = Column::new().push(note).spacing(BETWEEN_SECTIONS);
         let mut number = 0;
+        // What the ticks are for stays in sight, however long the list is.
+        let mut under_them = None;
         for section in self.part().into_iter().flat_map(|tab| &tab.sections) {
             let title = (!section.title.is_empty()).then(|| {
                 text(look::word(&section.title))
@@ -661,10 +731,16 @@ impl Open {
                     At::Row(row, choice) if row == number => Some(choice),
                     _ => None,
                 };
-                rows = rows.push(self.setting(setting, Slid::Row(number), at));
+                let drawn = self.setting(setting, Slid::Row(number), at);
                 number += 1;
+                match setting.kind {
+                    Kind::DoTicked => under_them = Some(drawn),
+                    _ => rows = rows.push(drawn),
+                }
             }
-            sections = sections.push(rows);
+            if section.rows.iter().any(|row| row.kind != Kind::DoTicked) {
+                sections = sections.push(rows);
+            }
         }
         if self.leads(self.tab).is_some() {
             sections = sections.push(
@@ -674,7 +750,17 @@ impl Open {
             );
         }
         if self.named() != self.tab {
-            sections = column![self.way_back(false), sections].spacing(BETWEEN_SECTIONS);
+            // A page that begins with no words of its own says which one it is.
+            let part = self.part();
+            let bare = |tab: &&Tab| tab.sections.first().is_some_and(|s| s.title.is_empty());
+            let title = part.filter(bare).map(|tab| {
+                text(look::word(&tab.title))
+                    .size(16)
+                    .color(look::accent())
+            });
+            let top = row![self.way_back(false)].push(title);
+            let top = top.spacing(14).align_y(iced::Center);
+            sections = column![top, sections].spacing(BETWEEN_SECTIONS);
         }
         if let Some(page) = &self.page {
             sections = self.answer(page);
@@ -683,6 +769,9 @@ impl Open {
         if let Some(asks) = asks {
             sections = column![asks];
         }
+        let under_them = under_them.filter(|_| self.page.is_none() && !types_elsewhere);
+        let under_them =
+            under_them.map(|drawn| container(drawn).padding(Padding::from([10, 22]).bottom(12)));
         let line_here = (!types_elsewhere).then(|| self.line_here());
         // What was said belongs where it was asked for.
         let says = self.says.as_deref().filter(|_| self.down.is_none());
@@ -700,9 +789,12 @@ impl Open {
                 .width(Fill)
                 .height(Fill),
             line(),
+        ]
+        .push(under_them.map(|drawn| column![drawn, line()]))
+        .push(
             container(column![].push(says).push(line_here).spacing(8))
                 .padding(Padding::from([10, 14])),
-        ];
+        );
         let card = container(inside)
             .width(Fill)
             .height(Fill)
@@ -988,6 +1080,8 @@ impl Open {
             Kind::Try => return to_try(setting, at.is_some()),
             Kind::Fact => return fact(setting, at.is_some()),
             Kind::Deeds => return deeds(setting, at),
+            Kind::Tick => return self.box_to_tick(setting, slid, at.is_some()),
+            Kind::DoTicked => return self.button_under_them(setting, at.is_some()),
             Kind::Chat => return chat(setting, at),
         };
         let beside = setting.beside.as_ref().map(|choice| {
@@ -1026,6 +1120,72 @@ impl Open {
         let about = setting.about.as_deref();
         let about = about.map(|about| text(look::word(about)).size(12).color(look::faint()));
         Column::new().push(line).push(about).into()
+    }
+
+    /// The box and its name are one button. What is in it stands at the end.
+    fn box_to_tick<'a>(
+        &'a self,
+        setting: &'a Setting,
+        slid: Slid,
+        here: bool,
+    ) -> Element<'a, Message> {
+        let Some(choice) = setting.choices.first() else {
+            return space().into();
+        };
+        let ticked = self.is_ticked(&choice.say);
+        let mark = container(text(if ticked { "✓" } else { "" }).size(13))
+            .width(18)
+            .height(18)
+            .center_x(18)
+            .center_y(18)
+            .style(move |_| container::Style {
+                text_color: Some(look::paper()),
+                background: ticked.then(|| Background::Color(look::accent())),
+                border: border::rounded(5).width(1).color(match ticked {
+                    true => look::accent(),
+                    false => look::faint(),
+                }),
+                ..container::Style::default()
+            });
+        let name = text(look::word(&setting.label)).size(14);
+        let press = button(row![mark, name].spacing(12).align_y(iced::Center))
+            .named(named(setting, &choice.label))
+            .on(ticked)
+            .here(here)
+            .padding(Padding::from([4, 8]))
+            .on_press(Message::TickBox(choice.say.clone()))
+            .style(move |_, status| lit_line(here, status));
+        let more = match (slid, &setting.more) {
+            (Slid::Row(row), Some(says)) => {
+                let open = (self.explains == Some(row)).then_some(says.as_str());
+                Some(more(&setting.label, row, self.at == At::More(row), open))
+            }
+            _ => None,
+        };
+        let inside = text(look::word(&choice.label)).size(12).color(look::faint());
+        let line = Row::new()
+            .push(press)
+            .push(more)
+            .push(space().width(Fill))
+            .push(inside)
+            .spacing(8)
+            .align_y(iced::Center);
+        let about = setting.about.as_deref();
+        let about = about.map(|about| {
+            let about = text(look::word(about)).size(12).color(look::faint());
+            container(about).padding(Padding::ZERO.left(38))
+        });
+        Column::new().push(line).push(about).into()
+    }
+
+    fn button_under_them<'a>(&'a self, setting: &'a Setting, here: bool) -> Element<'a, Message> {
+        let (label, line) = self.do_ticked(setting);
+        button(text(label).size(14))
+            .here(here)
+            .padding(Padding::from([8, 18]))
+            .on_press_maybe(line.map(Message::FromMenu))
+            .style(move |_, status| ringed(super::choice_style(false, status), here))
+            .into()
     }
 
     fn slide<'a>(
@@ -1192,6 +1352,15 @@ fn deeds(setting: &Setting, at: Option<usize>) -> Element<'_, Message> {
             .into()
     });
     Row::with_children(choices).spacing(8).into()
+}
+
+/// How many of its choices are beside each other.
+fn buttons_of(setting: &Setting) -> usize {
+    match setting.kind {
+        // One button, with other words for one, more and none.
+        Kind::DoTicked => 1,
+        _ => setting.choices.len(),
+    }
 }
 
 /// The keys are on it.
@@ -1618,6 +1787,60 @@ mod tests {
         open.to("folders");
         assert_eq!(open.up(), Some(Does::Nothing));
         assert_eq!((open.tab, open.up()), (1, None));
+    }
+
+    /// All, some and none, with the pointer and with the keys.
+    #[test]
+    fn boxes_are_ticked_here_and_run_there() {
+        let tick = |word: &str, now: usize| Setting {
+            choices: vec![Choice {
+                label: String::new(),
+                say: word.to_string(),
+            }],
+            ..setting(Kind::Tick, 1, Some(now))
+        };
+        let words = ["Delete this one", "Delete these {many}", "Tick something"];
+        let run = |label: &str| Choice {
+            label: label.to_string(),
+            say: "$ talkos delete {ticked}".to_string(),
+        };
+        let button = Setting {
+            choices: words.map(run).to_vec(),
+            ..setting(Kind::DoTicked, 3, None)
+        };
+        let mut open = open();
+        open.menu.tabs[0].sections[0].rows = vec![
+            tick(EVERYTHING, 0),
+            tick("chats", 0),
+            tick("lists", 0),
+            tick(LOCKED, 0),
+            button.clone(),
+        ];
+        open.show(0);
+        let says = |open: &Open| open.do_ticked(&button);
+        assert_eq!(says(&open), ("Tick something".to_string(), None));
+        open.at = At::Row(4, 0);
+        assert_eq!(open.enter(), Does::Nothing);
+        open.at = At::Row(2, 0);
+        assert_eq!(open.enter(), Does::Nothing);
+        open.at = At::Row(4, 0);
+        let line = "$ talkos delete lists".to_string();
+        assert_eq!(open.enter(), Does::Leave(line));
+        assert_eq!(says(&open).0, "Delete this one");
+        // The one above takes the rest along, and a second time all of it off.
+        open.tick(EVERYTHING);
+        open.tick(LOCKED);
+        let all = Some("$ talkos delete everything --locked".to_string());
+        assert_eq!(says(&open), ("Delete these 2".to_string(), all));
+        open.tick("chats");
+        assert!(!open.is_ticked(EVERYTHING) && open.is_ticked("lists"));
+        open.tick(EVERYTHING);
+        open.tick(EVERYTHING);
+        assert_eq!(says(&open).1, None);
+        // Coming back starts over.
+        open.tick("chats");
+        open.show(0);
+        assert!(!open.is_ticked("chats"));
     }
 
     #[test]

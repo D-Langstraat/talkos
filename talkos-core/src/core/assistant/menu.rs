@@ -10,6 +10,7 @@ use crate::t;
 use serde::{Deserialize, Serialize};
 
 use super::clock;
+use super::your_boxes::Page;
 use super::commands::{keep_in_words, See};
 use super::drawn_here;
 use super::engine::{Assistant, OnProgress, Session};
@@ -198,6 +199,12 @@ pub enum Kind {
     Try,
     /// Only to read: what it is, and how it is.
     Fact,
+    /// A box to tick. It stays in the window: `now` is how it starts, and its
+    /// one choice says what is inside and has the word for it.
+    Tick,
+    /// Does something with all that is ticked. Its words are for one, for more
+    /// and for none, and in each the window puts how many and which.
+    DoTicked,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -502,6 +509,8 @@ struct Window {
     spare: bool,
     /// The buttons to the desktops beside each.
     ways: bool,
+    /// Which of [`WAY_LOOKS`] they have. `None` where there is no choice yet.
+    way_look: Option<usize>,
 }
 
 const SIDES: &[(&str, &str, &str)] = &[
@@ -529,6 +538,25 @@ const BARS: [(Option<Side>, &str, &str); 5] = [
         Some(Side::Bottom),
         "menu.bottom",
         "put the task bar at the bottom",
+    ),
+];
+
+/// How the buttons to the other desktops look.
+const WAY_LOOKS: [(&str, &str, &str); 3] = [
+    (
+        "names",
+        "own_desktop.names",
+        "set the desktop button look to names",
+    ),
+    (
+        "arrows",
+        "own_desktop.arrows",
+        "set the desktop button look to arrows",
+    ),
+    (
+        "dots",
+        "own_desktop.dots",
+        "set the desktop button look to dots",
     ),
 ];
 
@@ -561,6 +589,8 @@ impl Window {
             web_apart: value("web-apart").as_deref() != Some("false"),
             spare: value("spare-desktop").as_deref() == Some("true"),
             ways: value("way-buttons").as_deref() != Some("false"),
+            way_look: value("way-look")
+                .map(|look| WAY_LOOKS.iter().position(|w| w.0 == look).unwrap_or(0)),
         }
     }
 
@@ -632,7 +662,11 @@ impl Window {
                 self.spare,
             );
             let spare = spare.more(t!("menu_more.spare"));
-            let rows = own.into_iter().chain([web, along, ways]);
+            let look = self.way_look.filter(|_| self.ways).map(|now| {
+                let looks = WAY_LOOKS.map(|(_, name, say)| (lang::text(name), say));
+                pick(t!("own_desktop.way_look"), &looks, Some(now)).more(t!("menu_more.way_look"))
+            });
+            let rows = own.into_iter().chain([web, along, ways]).chain(look);
             let rows = rows.chain(bar).chain([spare]);
             return section(t!("menu.where_things_sit"), rows.collect());
         }
@@ -681,7 +715,7 @@ fn deed(label: &str, say: &str) -> Row {
     row(label, Kind::Deed, &[(label, say)], None)
 }
 
-fn tab(name: &str, title: &str, sections: Vec<Section>) -> Tab {
+pub(super) fn tab(name: &str, title: &str, sections: Vec<Section>) -> Tab {
     Tab {
         name: name.to_string(),
         title: title.to_string(),
@@ -1064,6 +1098,8 @@ impl Assistant {
                 &[(t!("menu.show_it"), "what do you know about me")],
                 None,
             ),
+            Page::Export.leads_there(),
+            Page::Delete.leads_there(),
         ]
     }
 
@@ -1534,6 +1570,7 @@ impl Assistant {
                 )
             },
         ];
+        tabs.extend(Page::ALL.map(Page::tab));
         tabs.push(Tab {
             inside: Some("permission".to_string()),
             note: Some(self.what_always_means().to_string()),

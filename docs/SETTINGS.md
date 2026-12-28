@@ -16,6 +16,7 @@ Made from the code by a test. TalkOS changes these by itself, and "undo" puts th
 | bounce keys | turn bounce keys on |
 | centered dock icons | turn centered dock icons on |
 | clock | set clock format to 24 |
+| color of the desktop buttons | set color of the desktop buttons to usual |
 | coming to me after a drop on the taco | turn coming to me after a drop on the taco on |
 | corner clock | turn corner clock on |
 | cursor blinking | turn cursor blinking on |
@@ -39,6 +40,7 @@ Made from the code by a test. TalkOS changes these by itself, and "undo" puts th
 | list of recent files | turn list of recent files on |
 | location services | turn location services on |
 | long dock | turn long dock on |
+| look of the desktop buttons | set look of the desktop buttons to names |
 | magnifier | turn screen magnifier on |
 | middle-click paste | turn middle-click paste on |
 | mouse acceleration | turn mouse acceleration on |

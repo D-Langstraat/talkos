@@ -1216,11 +1216,11 @@ asks = [
     "clear memory",
     "erase memory",
 ]
-says = "You decide what stays. \"New chat\" starts clean but keeps the old one, \"forget\" with a thing removes that thing, and \"nuke everything\" deletes every chat, fact, log and index that I keep. Your own files stay as they are. A nuke can't be undone."
+says = "You decide what stays. \"New chat\" starts clean but keeps the old one, and \"forget\" with a thing removes that thing. \"Delete my data\" opens a page with ten boxes, from chats to settings: tick all of them or only some. It asks for your password, and what is gone can't come back. Your own files stay as they are."
 words = "forget delete erase remove wipe nuke clear gone history data chats"
 checks = [
-    ["talkos-core/src/core/stores.rs", "pub fn clear_all"],
-    ["talkos-core/src/core/assistant/engine.rs", "It can't be undone. Shall I?"],
+    ["talkos-core/src/core/assistant/your_boxes.rs", "delete my data"],
+    ["talkos-service/src/deleting.rs", "pub fn it_is_them"],
 ]
 
 [what_may_you_do_in_my_folders]
@@ -1508,7 +1508,7 @@ checks = [
 
 [how_do_i_uninstall_talkos]
 asks = ["how do i uninstall talkos"]
-says = "In a terminal, talkos --remove puts the desktop, the keys and ~/.bashrc back the way they were. After that, sudo apt remove talkos takes out the program. Your chats stay until you nuke them first."
+says = "In a terminal, talkos --remove puts the desktop, the keys and ~/.bashrc back the way they were. After that, sudo apt remove talkos takes out the program. Your chats stay until you delete them first."
 words = "uninstall remove rid delete disable off talkos without"
 checks = [
     ["talkos-service/src/bin/talkos.rs", "[\"--remove\"] => desktop().remove()"],

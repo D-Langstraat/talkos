@@ -192,6 +192,7 @@ pub mod windows;
 mod work;
 mod workspaces;
 mod yes_or_no;
+pub mod your_boxes;
 
 pub use engine::{Ahead, Assistant, Parts, Seen, Session, Status};
 pub use reply::{Choice, InSight, Link, Progress, Reply};

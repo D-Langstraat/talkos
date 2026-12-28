@@ -202,6 +202,16 @@ impl Assistant {
         })
     }
 
+    /// The same for one line of theirs. What they press on the pages about
+    /// their own data goes on: that is theirs with Bash off as well.
+    pub(super) fn without_bash_for(&self, line: &str) -> Option<Reply> {
+        let is_plain = |c: char| c.is_ascii_alphanumeric() || " -".contains(c);
+        let own = ["talkos delete ", "talkos export "];
+        let line = line.trim();
+        let is_own = own.iter().any(|start| line.starts_with(start)) && line.chars().all(is_plain);
+        self.without_bash().filter(|_| !is_own)
+    }
+
     pub(super) fn set_bash(&mut self, wish: BashWish) -> Reply {
         if wish.0 && !self.settings.commands.no_bash {
             return Reply::say(t!("permissions.bash_was_on"));

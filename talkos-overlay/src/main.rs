@@ -325,6 +325,8 @@ enum Message {
     Show(String),
     /// Said in the chat, so the menu gets out of its way.
     FromMenu(String),
+    /// A box in the menu, by its word.
+    TickBox(String),
     /// A page behind one of its tabs.
     Page(String),
     /// Put it into the line, for them to change or send.
@@ -1544,7 +1546,7 @@ impl App {
                     None => Task::none(),
                 };
                 let look = self.look_at_pictures(&reply.pictures);
-                self.reply = Some(reply);
+                self.reply = Some(put_behind(reply));
                 self.news = self.away > NEAR;
                 let landed = self.take_what_landed();
                 // The menu was asked for, or a part of it.
@@ -1989,6 +1991,12 @@ impl App {
                 ])
             }
             Message::FromMenu(say) => self.does(menu::Does::Leave(say)),
+            Message::TickBox(word) => {
+                if let Some(open) = &mut self.settings {
+                    open.tick(&word);
+                }
+                Task::none()
+            }
             Message::Tab(tab) => {
                 let Some(open) = &mut self.settings else {
                     return Task::none();
@@ -2985,6 +2993,10 @@ impl App {
 
     /// The conversation from the service, in place of the one here.
     fn show_talk(&mut self, talk: &[Said]) {
+        if talk.is_empty() {
+            // All of it was deleted, so the arrow up doesn't bring it back.
+            self.said.clear();
+        }
         self.selection.borrow_mut().clear();
         self.past = talk
             .iter()
@@ -4923,13 +4935,22 @@ fn inset(_: &Theme) -> container::Style {
     }
 }
 
-/// "[20 lines above]", and what stands below it.
+/// How he got to an answer stands behind its button from the start.
+fn put_behind(mut reply: Reply) -> Reply {
+    if reply.folded {
+        let shown = reply.details.take();
+        reply.all_details = reply.all_details.or(shown);
+    }
+    reply
+}
+
 /// Whether what there is to know about a picture stands behind the line that
 /// says whose it is.
 fn folds(pictures: &[InSight], details: &Option<String>, all: &Option<String>) -> bool {
     !pictures.is_empty() && details.is_none() && all.is_some()
 }
 
+/// "[20 lines above]", and what stands below it.
 fn above(details: &str) -> Option<(usize, &str)> {
     let (count, rest) = details.strip_prefix('[')?.split_once(" lines above]\n")?;
     Some((count.parse().ok()?, rest))
