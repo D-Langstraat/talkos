@@ -7,6 +7,7 @@
 
 mod aloud;
 mod ask_where;
+mod by_tab;
 mod drawn;
 mod fences;
 mod in_sight;
@@ -180,6 +181,12 @@ const SAME_PRESS: Duration = Duration::from_millis(400);
 
 #[derive(Debug, Clone)]
 enum Message {
+    /// Shift and Tab.
+    BackTab,
+    /// What can be pressed in the window, to go on to the next, or back.
+    Reached(Vec<aloud::Piece>, bool),
+    /// The same, to press the one that the keys are on.
+    PressIt(Vec<aloud::Piece>),
     /// The usual size. A look that nobody can read goes back as well.
     UsualLook,
     /// Bigger letters, or smaller ones.
@@ -288,6 +295,8 @@ enum Message {
     Unfold,
     /// What is on the clipboard, and what the line would hold.
     Clip(Option<String>, Option<String>),
+    /// Whether a copied picture is on its way.
+    PictureComes(bool),
     DropBlock,
     /// "Copied" has been there long enough.
     CopiedIsOld,
@@ -470,8 +479,8 @@ struct App {
     menu_stays: Option<Instant>,
     /// Counts how often the keys left the menu.
     left: u32,
-    /// The time has the keys, so Enter opens the settings.
-    on_the_time: bool,
+    /// The button that has the keys, so Enter presses it.
+    on_a_button: Option<by_tab::Stop>,
     /// Several pasted lines, which wait beside the line until Enter.
     block: Option<String>,
     /// How far the view is from the newest message.
@@ -834,6 +843,9 @@ fn typed_or_moved(event: Event, status: event::Status) -> Option<Message> {
                     Some(Message::Stray(" ".to_string()))
                 }
                 (keyboard::Key::Named(key::Named::Backspace), _) if own => Some(Message::Rub),
+                (keyboard::Key::Named(key::Named::Tab), _) if modifiers.shift() => {
+                    Some(Message::BackTab)
+                }
                 (key, _) => Some(Message::Key(key)),
             }
         }
@@ -1713,9 +1725,17 @@ impl App {
             Message::PastedInto(line) => {
                 clipboard::read().map(move |clip| Message::Clip(clip, Some(line.clone())))
             }
-            // A picture, or nothing at all. Without a word it looks broken.
+            // A picture, or nothing at all. The desktop has the picture and
+            // gives it back as a file that was dropped here.
             Message::Clip(clip, _) if clip.as_ref().is_none_or(String::is_empty) => {
-                self.not_yet = Some(t!("window.no_text_to_paste"));
+                if self.question.is_some() || self.after_a_secret || self.is_secure() {
+                    self.not_yet = Some(t!("window.no_text_to_paste"));
+                    return operation::focus(INPUT);
+                }
+                in_background(|say| say(Message::PictureComes(is_placed("picture"))))
+            }
+            Message::PictureComes(comes) => {
+                self.not_yet = (!comes).then_some(t!("window.no_text_to_paste"));
                 operation::focus(INPUT)
             }
             Message::Clip(clip, line) => {
@@ -2146,15 +2166,40 @@ impl App {
                     None => Task::none(),
                 }
             }
-            // Tab goes to the time and back, and Enter there opens the menu.
+            // Tab goes to each button and round again, and Enter presses it.
             Message::Key(keyboard::Key::Named(key::Named::Tab)) => {
-                self.on_the_time = !self.on_the_time;
-                operation::focus(if self.on_the_time { NOWHERE } else { INPUT })
+                aloud::look().map(|pieces| Message::Reached(pieces, false))
+            }
+            Message::BackTab if self.types_in_the_menu() => Task::none(),
+            Message::BackTab => match &mut self.settings {
+                Some(open) => {
+                    open.step(false);
+                    self.last_tab = open.name().to_string();
+                    Task::none()
+                }
+                None => aloud::look().map(|pieces| Message::Reached(pieces, true)),
+            },
+            Message::Reached(pieces, back) => {
+                let next = by_tab::next(&pieces, self.on_a_button.as_ref(), back);
+                self.keys_go_to(next)
             }
             Message::Key(keyboard::Key::Named(key::Named::Enter | key::Named::Space))
-                if self.on_the_time =>
+                if self.on_a_button.is_some() =>
             {
-                self.read_the_settings()
+                aloud::look().map(Message::PressIt)
+            }
+            // Only one that is still there: "Yes" from before isn't meant.
+            Message::PressIt(pieces) => {
+                let now = self.on_a_button.as_ref();
+                match now.and_then(|stop| by_tab::still_there(&pieces, stop)) {
+                    Some(stop) => self.update(stop.does),
+                    None => self.keys_go_to(None),
+                }
+            }
+            Message::Key(keyboard::Key::Named(key::Named::Escape))
+                if self.on_a_button.is_some() =>
+            {
+                self.keys_go_to(None)
             }
             Message::Key(keyboard::Key::Named(key::Named::F10)) => self.read_the_settings(),
             Message::Key(keyboard::Key::Named(key::Named::F1)) => self.open_the_help(HELP),
@@ -2225,7 +2270,7 @@ impl App {
                     && self
                         .settings
                         .as_ref()
-                        .map_or(self.on_the_time, |open| !open.is_asking()) =>
+                        .map_or(self.on_a_button.is_some(), |open| !open.is_asking()) =>
             {
                 self.update(Message::Key(keyboard::Key::Named(key::Named::Space)))
             }
@@ -2266,7 +2311,7 @@ impl App {
                 Task::batch([hide, self.update(Message::Stray(text))])
             }
             Message::Stray(text) => {
-                self.on_the_time = false;
+                self.leave_the_buttons();
                 if let Some(answer) = self.button_of(&text) {
                     return self.say(answer);
                 }
@@ -2440,8 +2485,28 @@ impl App {
         Some(press.into())
     }
 
+    fn leave_the_buttons(&mut self) {
+        self.on_a_button = None;
+        by_tab::keys_are_on(None);
+    }
+
+    /// To that button, or to the line to type in.
+    fn keys_go_to(&mut self, stop: Option<by_tab::Stop>) -> Task<Message> {
+        by_tab::keys_are_on(stop.as_ref());
+        let away = stop.as_ref().map_or(0.0, |stop| stop.out_of_sight);
+        self.on_a_button = stop;
+        let to = match self.on_a_button {
+            Some(_) => NOWHERE,
+            None => INPUT,
+        };
+        operation::focus(to).chain(operation::scroll_by(
+            TALK,
+            scrollable::AbsoluteOffset { x: 0.0, y: away },
+        ))
+    }
+
     fn read_the_settings(&mut self) -> Task<Message> {
-        self.on_the_time = false;
+        self.leave_the_buttons();
         self.menu = None;
         if self.busy && self.settings.is_none() {
             self.not_yet = Some(t!("window.opens_after_this"));
@@ -2669,7 +2734,6 @@ impl App {
         let (color, gone) = (look::clock(), look::is_clock_gone());
         let alone = self.shows_alone().is_some();
         let open = self.settings.is_some() && !alone || self.menu_comes;
-        let here = self.on_the_time;
         let shows: Element<'_, Message> = match gone {
             true => {
                 let line = || {
@@ -2697,7 +2761,6 @@ impl App {
         let time = said_at::now().format(clock).to_string();
         button(shows)
             .named(t!("window_aloud.time", time = time))
-            .here(here)
             .padding(Padding::from([2, 14]))
             .on_press(Message::Settings)
             .style(move |_, status| {
@@ -2707,7 +2770,7 @@ impl App {
                     background: lit.then_some(Background::Color(look::line())),
                     // Any color they picked stays readable on it.
                     text_color: if lit { look::clock_when_lit() } else { color },
-                    border: border::rounded(12).width(1).color(match open || here {
+                    border: border::rounded(12).width(1).color(match open {
                         true => look::accent(),
                         false => Color::TRANSPARENT,
                     }),
@@ -3685,7 +3748,7 @@ impl App {
             true => column![top],
             false => column![self.pasted(), top],
         };
-        let here = self.focused && !self.on_the_time && self.settings.is_none();
+        let here = self.focused && self.on_a_button.is_none() && self.settings.is_none();
         let edge = if waits { 2.0 + 3.0 * self.swell() } else { 1.0 };
         let line = container(
             container(inside)
@@ -3915,7 +3978,7 @@ impl App {
                 },
             });
         let letters = self.input.chars().count();
-        aloud::secret(asks.to_string(), letters, !self.on_the_time, field)
+        aloud::secret(asks.to_string(), letters, self.on_a_button.is_none(), field)
     }
 
     /// Where messages are written. It grows with them up to a third of the
@@ -3961,7 +4024,7 @@ impl App {
         let typed = self.editor.text();
         let line = typed.split('\n').nth(at.line).unwrap_or_default();
         let before = line.get(..at.column).unwrap_or(line).chars().count();
-        let here = !self.on_the_time;
+        let here = self.on_a_button.is_none();
         aloud::field(asks.to_string(), typed, (at.line, before), here, field)
     }
 
@@ -5123,9 +5186,15 @@ fn to_front() {
 }
 
 fn place(how: &str) {
-    let _ = std::process::Command::new("sh")
+    is_placed(how);
+}
+
+/// Whether it was done.
+fn is_placed(how: &str) -> bool {
+    let done = std::process::Command::new("sh")
         .args(["-c", &windows::place_command(how)])
         .output();
+    done.is_ok_and(|done| done.stdout.starts_with(b"(true"))
 }
 
 /// What the desktop has around this window right now.

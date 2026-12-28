@@ -27,6 +27,7 @@ use talkos_core::core::assistant::Reply;
 use talkos_core::t;
 
 use super::Message;
+use crate::by_tab;
 
 /// What a piece of the window is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -54,6 +55,8 @@ pub struct Thing {
     on: Option<bool>,
     /// The keys are here.
     here: bool,
+    /// They came here with Tab, and a line around it shows that.
+    ring: bool,
     /// What is typed, and where in it the next letter goes: line and letter.
     typed: Option<(String, (usize, usize))>,
 }
@@ -66,6 +69,7 @@ impl Thing {
             does: None,
             on: None,
             here: false,
+            ring: false,
             typed: None,
         }
     }
@@ -235,7 +239,10 @@ impl<'a> Press<'a> {
 }
 
 impl<'a> From<Press<'a>> for Element<'a, Message> {
-    fn from(press: Press<'a>) -> Self {
+    fn from(mut press: Press<'a>) -> Self {
+        let does = press.thing.does.as_ref();
+        press.thing.ring = does.is_some_and(by_tab::is_here);
+        press.thing.here |= press.thing.ring;
         around(press.thing, press.press)
     }
 }
@@ -302,6 +309,9 @@ impl Widget<Message, Theme, Renderer> for Named<'_> {
     ) {
         let inside = self.inside.as_widget();
         inside.draw(tree, renderer, theme, style, layout, cursor, viewport);
+        if self.thing.ring {
+            by_tab::draw_the_line(renderer, layout.bounds());
+        }
     }
 
     fn update(
@@ -355,9 +365,30 @@ pub struct Piece {
     bounds: Rectangle,
     /// What is written on it.
     words: Vec<String>,
+    /// The part of the window that it moves in, when that is the talk.
+    moves_in: Option<Rectangle>,
 }
 
 impl Piece {
+    /// Something to press, for whoever goes there with Tab.
+    pub(crate) fn stop(&self) -> Option<(&Message, Rectangle)> {
+        let there = self.bounds.width > 0.0 && self.bounds.height > 0.0;
+        let does = self.thing.does.as_ref().filter(|_| there)?;
+        Some((does, self.bounds))
+    }
+
+    pub(crate) fn is_typed_in(&self) -> bool {
+        matches!(self.thing.is, Is::Field | Is::Secret)
+    }
+
+    pub(crate) fn window(&self) -> usize {
+        self.window
+    }
+
+    pub(crate) fn moves_in(&self) -> Option<Rectangle> {
+        self.moves_in
+    }
+
     fn name(&self) -> String {
         match &self.thing.name {
             Some(name) => name.clone(),
@@ -379,6 +410,9 @@ struct Look {
     /// How far everything here is scrolled away, and what is about to be.
     away: Vector,
     next: Vector,
+    /// Where the talk is seen, while we are in it, and what is about to be.
+    talk: Option<Rectangle>,
+    next_talk: Option<Rectangle>,
 }
 
 impl Look {
@@ -388,6 +422,7 @@ impl Look {
             window: self.window,
             bounds: bounds - self.away,
             words: Vec::new(),
+            moves_in: self.talk,
         });
         self.pieces.len() - 1
     }
@@ -397,19 +432,23 @@ impl Operation<Vec<Piece>> for Look {
     fn traverse(&mut self, go_on: &mut dyn FnMut(&mut dyn Operation<Vec<Piece>>)) {
         let before = self.away;
         self.away = before + std::mem::replace(&mut self.next, Vector::ZERO);
+        let talk = self.talk;
+        self.talk = self.next_talk.take().or(talk);
         go_on(self);
+        self.talk = talk;
         self.away = before;
     }
 
     fn scrollable(
         &mut self,
-        _id: Option<&Id>,
-        _bounds: Rectangle,
+        id: Option<&Id>,
+        bounds: Rectangle,
         _all: Rectangle,
         away: Vector,
         _state: &mut dyn Scrollable,
     ) {
         self.next = away;
+        self.next_talk = (id == Some(&Id::new(crate::TALK))).then_some(bounds);
     }
 
     fn text(&mut self, _id: Option<&Id>, bounds: Rectangle, text: &str) {
@@ -955,6 +994,48 @@ mod tests {
         }
     }
 
+    /// Tab gets to every button once, and then back to the line. Shift and Tab
+    /// goes the other way, and what is gone can't be pressed any more.
+    #[test]
+    fn tab_gets_to_every_button_and_back() {
+        let (mut app, main, _) = app();
+        let yes = Reply::ask_back("Delete the kite plans?")
+            .choice("Yes", "yes")
+            .choice("No", "no");
+        app.reply = Some(yes);
+        let all = seen(&app, main);
+        let buttons = all.iter().filter(|piece| piece.stop().is_some()).count();
+        assert!(buttons > 3, "{buttons}");
+        for back in [false, true] {
+            let mut on = Vec::new();
+            for _ in 0..=buttons {
+                let _ = app.update(Message::Reached(seen(&app, main), back));
+                on.push(
+                    app.on_a_button
+                        .as_ref()
+                        .map(|stop| format!("{:?}", stop.does)),
+                );
+            }
+            assert_eq!(on.last(), Some(&None), "{on:?}");
+            let reached = on.iter().flatten().count();
+            assert_eq!(reached, buttons, "{on:?}");
+            assert!(
+                on.iter().flatten().any(|does| does.contains("yes")),
+                "{on:?}"
+            );
+        }
+        let is_yes = |app: &App| {
+            let on = app.on_a_button.as_ref();
+            on.is_some_and(|stop| format!("{:?}", stop.does).contains("yes"))
+        };
+        while !is_yes(&app) {
+            let _ = app.update(Message::Reached(seen(&app, main), false));
+        }
+        app.reply = Some(Reply::say("Nothing was deleted."));
+        let _ = app.update(Message::PressIt(seen(&app, main)));
+        assert!(app.on_a_button.is_none() && !app.busy);
+    }
+
     /// Wherever the keys are, that is what gets read.
     #[test]
     fn the_keys_are_in_one_place_that_is_there() {
@@ -965,10 +1046,13 @@ mod tests {
             node.map(|(_, node)| (node.role(), node.label().unwrap_or_default().to_string()))
         };
         assert_eq!(focus(&update).unwrap().0, Role::MultilineTextInput);
-        app.on_the_time = true;
+        let _ = app.update(Message::Reached(seen(&app, main), false));
         let (update, _) = tree_of(&seen(&app, main), None);
-        assert!(focus(&update).unwrap().1.ends_with("settings"));
-        app.on_the_time = false;
+        let on = focus(&update).unwrap();
+        assert_ne!(on.0, Role::MultilineTextInput, "{on:?}");
+        let _ = app.update(Message::Reached(seen(&app, main), true));
+        let (update, _) = tree_of(&seen(&app, main), None);
+        assert_eq!(focus(&update).unwrap().0, Role::MultilineTextInput);
         app.menu_window = Some(menu);
         let mut there = vec![At::Tabs, At::Icon(0)];
         there.extend((0..9).map(|row| At::Row(row, 0)));
