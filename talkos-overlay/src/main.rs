@@ -46,7 +46,7 @@ use talkos_core::core::assistant::brain::Source;
 use talkos_core::core::assistant::chats::ChatLine;
 use talkos_core::core::assistant::dropped;
 use talkos_core::core::assistant::help_menu::{ABOUT, HELP};
-use talkos_core::core::assistant::matches::{Match, Matches};
+use talkos_core::core::assistant::matches::{Match, Matches, SUM};
 use talkos_core::core::assistant::menu::{Icon, Menu};
 use talkos_core::core::assistant::one_password::left;
 use talkos_core::core::assistant::said_at::{self, Said, Things};
@@ -4059,6 +4059,9 @@ impl App {
         let hint = match self.picked {
             Some(_) if self.searches => t!("window.enter_runs_it"),
             None if self.searches => t!("window.no_such_command"),
+            Some(at) if self.shown_matches().get(at).is_some_and(|m| m.kind == SUM) => {
+                t!("window.enter_says_the_sum")
+            }
             Some(_) => t!("window.enter_opens_it_down_and_up"),
             None => t!("window.enter_says_it_as_it_is"),
         };

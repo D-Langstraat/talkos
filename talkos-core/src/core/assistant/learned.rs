@@ -1345,6 +1345,23 @@ impl Learned {
         })
     }
 
+    /// Whether something they told me is said in this.
+    pub fn is_said_in(&self, text: &str) -> bool {
+        let said = key_words(text);
+        let has = |words: &[String]| {
+            let there = words.iter().filter(|word| said.contains(word)).count();
+            there > 0 && there * 2 >= words.len()
+        };
+        self.kept
+            .iter()
+            .any(|kept| match (&kept.lesson, &kept.fact) {
+                (Lesson::Note(_), Some(fact)) => has(&key_words(&fact.value)),
+                (Lesson::Note(note), None) => has(&key_words(note)),
+                (Lesson::CallMe(name), _) => has(&key_words(name)),
+                _ => false,
+            })
+    }
+
     /// The few lines worth telling a model for this question.
     pub fn for_prompt(&self, question: &str) -> String {
         const ENOUGH: usize = 5;

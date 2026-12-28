@@ -9,9 +9,10 @@
 //! then advises to do is on a button, and goes through the same checks as if
 //! somebody had said it.
 
-use super::brain::{Carries, Question, Source, Task};
+use super::brain::{Carries, NoAnswer, Question, Source, Task};
 use super::engine::{Assistant, OnProgress, Pending, Session};
 use super::front::is_small;
+use super::gate::Personal;
 use super::reply::{Progress, Reply};
 use super::said_at::by_the_clock;
 use super::sense;
@@ -97,6 +98,20 @@ fn worked_out(sum: &str) -> Option<String> {
         .ok()
         .filter(|v| v.is_finite())?;
     Some(short(value))
+}
+
+/// The average was asked for, and only the first half of it was written:
+/// "10 + 12 + 100".
+fn as_an_average(sum: &str, ask: &str) -> Option<String> {
+    let low = ask.to_lowercase();
+    let mut words = low.split(|c: char| !c.is_alphanumeric());
+    if !words.any(|word| ["average", "avg", "mean"].contains(&word)) {
+        return None;
+    }
+    let bare = sum.trim().trim_start_matches('(').trim_end_matches(')');
+    let figures: Vec<String> = bare.split('+').map(|f| f.trim().to_string()).collect();
+    let all = figures.iter().all(|f| f.parse::<f64>().is_ok());
+    (all && figures.len() > 1).then(|| super::understand::average_of(&figures))
 }
 
 /// "80 + 15%" is 15 percent of the 80 more, and "120 - 15% - 5%" takes the 5
@@ -236,12 +251,21 @@ fn says_its_here(said: &str) -> bool {
 }
 
 /// "Let's check your list: calc 0 / 1" is how it asks for a sum, and no words
-/// for anybody.
-fn shows_a_sum(line: &str) -> bool {
-    line.match_indices("calc ").any(|(at, asks)| {
-        let next = line[at + asks.len()..].chars().next();
-        next.is_some_and(|c| c.is_ascii_digit())
-    })
+/// for anybody. Nor is it theirs to go over a sum that was worked out here.
+fn shows_a_sum(said: &str) -> bool {
+    let low = said.to_lowercase();
+    let asks = low.match_indices("calc").any(|(at, asks)| {
+        let sum = low[at + asks.len()..].trim_start_matches([':', ' ', '(', '-', '`', '"']);
+        sum.starts_with(|c: char| c.is_ascii_digit())
+    });
+    let homework = ["check", "verify", "confirm"]
+        .iter()
+        .any(|w| low.contains(w))
+        && ["you can", "you could", "you may", "feel free"]
+            .iter()
+            .any(|w| low.contains(w))
+        && low.contains("calculat");
+    asks || homework
 }
 
 /// The answer without the sentences that are like this.
@@ -290,6 +314,8 @@ fn is_a_program(name: &str) -> bool {
 struct Known {
     facts: Vec<String>,
     here: Vec<String>,
+    /// Here as well, and with no window to open.
+    in_the_terminal: Vec<String>,
     to_be_had: Vec<String>,
 }
 
@@ -380,6 +406,22 @@ impl Assistant {
         names.iter().filter_map(says).map(str::to_string).collect()
     }
 
+    /// Which of these packages are here already.
+    fn already_installed(&self, packages: &[String]) -> Vec<String> {
+        if packages.is_empty() {
+            return Vec::new();
+        }
+        let out = self.look_up(&format!(
+            "dpkg-query -W -f '${{Package}} ${{db:Status-Status}}\\n' {} 2>/dev/null",
+            packages.join(" ")
+        ));
+        let lines = out.stdout.lines();
+        lines
+            .filter_map(|line| line.strip_suffix(" installed"))
+            .map(str::to_string)
+            .collect()
+    }
+
     /// Programs for something: those here that are made for it, and what
     /// Ubuntu has.
     fn programs_for(&mut self, words: &str, ask: &str, known: &mut Known) -> String {
@@ -468,7 +510,14 @@ impl Assistant {
             all.any(|here| here.to_lowercase().replace(' ', "-") == *name)
         };
         let packages = packages.filter(|name| !is_here(name));
-        let packages = packages.map(str::to_string).collect::<Vec<_>>();
+        let mut packages = packages.map(str::to_string).collect::<Vec<_>>();
+        // What came with the system, or runs in a terminal, has no window to
+        // open and is not to be had again.
+        let installed = self.already_installed(&packages);
+        packages.retain(|name| !installed.contains(name));
+        here.retain(|one| installed.is_empty() || one != t!("lookups.none_here"));
+        here.extend(installed.iter().cloned());
+        known.in_the_terminal.extend(installed);
         found.retain(|line| {
             packages
                 .iter()
@@ -494,7 +543,10 @@ impl Assistant {
         known: &mut Known,
     ) -> Option<()> {
         let fact = match lookup {
-            Lookup::Sum(sum) => format!("{sum} = {}", worked_out(sum)?),
+            Lookup::Sum(sum) => {
+                let sum = as_an_average(sum, ask).unwrap_or_else(|| sum.clone());
+                format!("{sum} = {}", worked_out(&sum)?)
+            }
             Lookup::Here(what) => {
                 let found = self.known_here(&format!("{what} {ask}"), None);
                 let found: Vec<String> = found.into_iter().map(|(_, says)| says).collect();
@@ -544,7 +596,13 @@ impl Assistant {
         if looked_up.facts.is_empty() {
             return None;
         }
-        let before = self.what_came_before(text);
+        // Whoever chose the cloud gets its answer to this as well, with only
+        // what was looked up for it.
+        let there = self.brain.thinks_there();
+        let before = match there {
+            true => self.what_came_before_out_there(text),
+            false => self.what_came_before(text),
+        };
         let now = chrono::Local::now();
         let now = now
             .format(&by_the_clock("%A, %B %-d, %Y, %-I:%M %p"))
@@ -573,11 +631,19 @@ impl Assistant {
                     LlmChatMessage::new("system", system),
                     LlmChatMessage::new("user", ask),
                 ],
-                max_tokens: Some(200),
-                here: true,
-                ..Question::with(Carries::StaysHere("what is on this computer"))
+                max_tokens: (!there).then_some(200),
+                ..Question::with(match there {
+                    true => Carries::Theirs(vec![Personal(t!("goes_along.looked_up").into())]),
+                    false => Carries::StaysHere("what is on this computer"),
+                })
             };
-            let answer = self.brain.ask_once(&question, false, &mut |_| {}).ok()?;
+            let answer = match self.brain.ask_once(&question, false, &mut |_| {}) {
+                Ok(answer) => answer,
+                Err(NoAnswer::NeedsConsent(items)) => {
+                    return Some(self.ask_to_send(session, question, items));
+                }
+                Err(NoAnswer::Unavailable(_)) => return None,
+            };
             let said = answer.text.trim();
             // It wants one more number.
             let wants = said
@@ -623,7 +689,8 @@ impl Assistant {
             // "You already have it", and it isn't here, or nobody found one of
             // that name. The model says the same again when it is told, so what
             // is known here is said in place of that.
-            let named = looked_up.here.iter().any(|name| names(said, name));
+            let mut is_here = looked_up.here.iter().chain(&looked_up.in_the_terminal);
+            let named = is_here.any(|name| names(said, name));
             let not_here = looked_up.to_be_had.iter().find(|name| names(said, name));
             let not_here = not_here.or(looked_up.to_be_had.first());
             let righted = not_here
@@ -668,7 +735,8 @@ impl Assistant {
     /// Whether an answer names something to do it with: a program that was
     /// found for it, or a command.
     fn says_with_what(&self, said: &str, looked_up: &Known) -> bool {
-        let mut found = looked_up.here.iter().chain(&looked_up.to_be_had);
+        let here = looked_up.here.iter().chain(&looked_up.in_the_terminal);
+        let mut found = here.chain(&looked_up.to_be_had);
         said.contains('`') || said.contains(" command ") || found.any(|name| names(said, name))
     }
 
@@ -717,8 +785,9 @@ impl Assistant {
                         orders.push(order);
                     }
                 }
-                None if low.to_lowercase().starts_with(SUM) || shows_a_sum(low) => {}
-                None => words.push(line),
+                None if low.to_lowercase().starts_with(SUM) => {}
+                None if shows_a_sum(low) => words.push(without(line, &shows_a_sum)),
+                None => words.push(line.to_string()),
             }
         }
         // "Try:", and what stood under it is a button now.
@@ -754,7 +823,9 @@ impl Assistant {
             let not_here = low.starts_with("open ")
                 && name.is_some_and(|name| looked_up.to_be_had.iter().any(|had| had == name));
             let only_the_button = says_which.is_none() && !gives_up(&said);
-            !not_here && (only_the_button || name.filter(program).is_none_or(named))
+            let has_it = installs
+                && name.is_some_and(|name| looked_up.in_the_terminal.iter().any(|has| has == name));
+            !not_here && !has_it && (only_the_button || name.filter(program).is_none_or(named))
         });
         for (deed, name) in here.chain(had) {
             let order = [deed, name.as_str()].join(" ");
@@ -788,7 +859,20 @@ mod tests {
     fn what_is_not_here_is_not_said_to_be_here() {
         let said = "To burn a CD, use k3b since it is already here. Put a blank one in first.";
         assert_eq!(without(said, &says_its_here), "Put a blank one in first.");
+        let whole = |sum: &str, ask: &str| as_an_average(sum, ask);
+        assert_eq!(
+            whole("3 + 8 + 22", "my scores were 3 8 and 22, whats the mean").as_deref(),
+            Some("(3+8+22)/3")
+        );
+        assert_eq!(whole("(3 + 8) / 2", "average of 3 and 8"), None);
+        assert_eq!(whole("3 + 8", "what is 3 and 8 together"), None);
         assert!(shows_a_sum("Let's check that: calc 0 / 1"));
+        let said = "That's 11 on average. You can check this with calc (3 + 8 + 22) / 3.";
+        assert_eq!(without(said, &shows_a_sum), "That's 11 on average.");
+        let said = "That's 11. You can verify it with a calculator.";
+        assert_eq!(without(said, &shows_a_sum), "That's 11.");
+        assert!(!shows_a_sum("You can open the calculator with a click"));
+        assert!(!shows_a_sum("Calculate 3 times 4 in your head"));
         assert!(!shows_a_sum("LibreOffice calc is good for that"));
     }
 

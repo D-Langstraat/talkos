@@ -265,6 +265,19 @@ impl Runner for CarefulRunner {
                 ..Outcome::default()
             };
         }
+        // Only what a test says is installed.
+        if let Some(names) =
+            command.strip_prefix("dpkg-query -W -f '${Package} ${db:Status-Status}\\n' ")
+        {
+            let settings = self.settings.lock().unwrap();
+            let here = |name: &&str| settings.contains_key(&format!("installed {name}"));
+            let here = names.split(' ').filter(here);
+            return Outcome {
+                exit_code: Some(0),
+                stdout: here.map(|name| format!("{name} installed\n")).collect(),
+                ..Outcome::default()
+            };
+        }
         // How much is free here right now is another number every minute.
         if command == "grep MemAvailable /proc/meminfo" {
             return Outcome {
@@ -577,6 +590,8 @@ impl LlmClient for Model {
 
 struct Cloud {
     got: Mutex<Vec<String>>,
+    /// What it says, in that order, and then always the same.
+    answers: Mutex<Vec<String>>,
     /// What it says instead of an answer.
     trouble: Mutex<Option<Trouble>>,
 }
@@ -599,7 +614,14 @@ impl CloudModel for Cloud {
         self.got.lock().unwrap().push(prompt.join("\n"));
         match self.trouble.lock().unwrap().clone() {
             Some(trouble) => Err(LlmError::Service(trouble)),
-            None => Ok(response("cloudy".into(), "big")),
+            None => {
+                let mut answers = self.answers.lock().unwrap();
+                let says = match answers.is_empty() {
+                    true => "cloudy".to_string(),
+                    false => answers.remove(0),
+                };
+                Ok(response(says, "big"))
+            }
         }
     }
 }
@@ -735,6 +757,7 @@ fn setup(answers: &[&str]) -> Setup {
         asked: Mutex::default(),
     });
     let cloud = Arc::new(Cloud {
+        answers: Mutex::default(),
         got: Mutex::default(),
         trouble: Mutex::default(),
     });
@@ -1386,6 +1409,7 @@ fn the_model_asks_for_what_it_needs_and_a_figure_never_comes_from_its_head() {
     // Of what it knows by name, only what Ubuntu really has is left.
     s.reads(&[
         "plan: programs sqlite viewer",
+        "database viewer",
         "sqlitebrowser, made-up-browser",
     ]);
     let answers = [
@@ -1536,6 +1560,54 @@ fn a_wish_that_a_program_fulfills_gets_a_program() {
 }
 
 #[test]
+fn whoever_wants_something_explained_is_pushed_no_program() {
+    let mut s = people::person_with(&["LibreOffice Math=Formula;Math"]);
+    s.assistant.goes_by(Way::Model);
+    s.reads(&["talk: programs math", "none"]);
+    let told = "A fraction is a part of a whole, like 3 of 4 slices.".to_string();
+    s.model.answers.lock().unwrap().push(told.clone());
+    let reply = s.say("explain fractions to me like im ten");
+    assert_eq!(reply.text, told);
+    assert!(reply.choices.is_empty(), "{reply:?}");
+}
+
+#[test]
+fn what_came_with_the_system_is_not_to_be_had_again() {
+    let mut s = people::person_with(&["Firefox=WebBrowser"]);
+    s.assistant.goes_by(Way::Model);
+    s.runner
+        .settings
+        .lock()
+        .unwrap()
+        .insert("installed gimp".into(), String::new());
+    s.reads(&["talk: programs photo editor", "photo editor", "gimp"]);
+    let told = "I'd take gimp for that.\ndo: install gimp";
+    s.model.answers.lock().unwrap().push(told.to_string());
+    let reply = s.say("with what could i make a photo brighter");
+    let says: Vec<_> = reply.choices.iter().map(|c| c.say.as_str()).collect();
+    assert!(!says.iter().any(|say| say.contains("install")), "{reply:?}");
+}
+
+#[test]
+fn nobody_is_told_to_check_a_sum_or_sees_how_it_was_asked_for() {
+    let mut s = setup(&[]);
+    s.assistant.goes_by(Way::Model);
+    s.reads(&["talk: calc 1.5 * 6"]);
+    let told = "That's 9 liters in all. You can check this with calc (1.5 * 6).";
+    s.model.answers.lock().unwrap().push(told.to_string());
+    let reply = s.say("one bucket takes 1.5 liters and i fill 6 of them, how much is it");
+    assert_eq!(reply.text, "That's 9 liters in all.");
+
+    // Only the first half of an average was written down.
+    s.reads(&["talk: calc 3 + 8 + 22"]);
+    let told = "They had 11 on average.".to_string();
+    s.model.answers.lock().unwrap().push(told);
+    let reply = s.say("the kids had 3, 8 and 22 points, whats the average for them");
+    assert_eq!(reply.text, "They had 11 on average.");
+    assert!(s.last_question().contains("(3+8+22)/3 = 11"));
+}
+
+#[test]
 fn a_program_that_is_not_here_is_never_said_to_be_here() {
     let mut s = people::person_with(&["Firefox=WebBrowser"]);
     s.reads(&["cannot:", "photo editor", "gimp"]);
@@ -1554,7 +1626,7 @@ fn a_program_that_is_not_here_is_never_said_to_be_here() {
 #[test]
 fn a_no_from_the_model_alone_is_no_answer() {
     let mut s = setup(&[]);
-    s.reads(&["plan: programs swap memory"]);
+    s.reads(&["plan: programs swap memory", "swap tool"]);
     let answers = [
         "I can't add swap memory to this computer.",
         r#"{"about":"This makes room.","command":"sudo fallocate -l 1G /swapfile","finished":false}"#,
@@ -2009,6 +2081,9 @@ fn the_cloud_gets_nothing_personal_without_a_yes() {
     let mut s = setup(&[]);
     s.write("Documents/diary.txt", "a very private line");
     s.say("use the cloud");
+    // Whoever wants to be asked each time is.
+    let reply = s.say("ask me before the cloud sees anything from my PC");
+    assert!(reply.ok && !reply.asks, "{reply:?}");
     assert_eq!(
         s.say("why is the sky blue").source,
         Source::Cloud("big".into())
@@ -2418,14 +2493,20 @@ fn the_cloud_never_hears_who_they_are_or_what_was_said_before() {
     let sent = s.cloud.got.lock().unwrap().last().unwrap().clone();
     assert!(sent.contains("why is the sky blue"), "{sent}");
 
-    // About their own life, the model here knows more.
+    // The cloud thinks, also about their own life, and what is known about
+    // that doesn't go along.
     let reply = s.say("tell me a rhyme with Biscuit in it");
-    assert_eq!(reply.source, Source::Local("small".into()), "{reply:?}");
-    assert_eq!(s.cloud.got.lock().unwrap().len(), 2);
+    assert_eq!(reply.source, Source::Cloud("big".into()), "{reply:?}");
+    let sent = s.cloud.got.lock().unwrap().join("\n");
+    for theirs in ["Robin", "at six", "hospital"] {
+        assert!(!sent.contains(theirs), "{theirs} went out: {sent}");
+    }
 }
 
-/// Whole talks with the cloud on, through every place that asks a model. Not
-/// one word that only this computer knows may be in what goes out.
+/// Whole talks with the cloud on, through every place that asks a model. What
+/// this chat is about goes along: a file they ask about, what they have to
+/// choose from. What is known about them and what stands in older chats never
+/// does by itself.
 #[test]
 fn nothing_personal_goes_along_from_any_place_that_asks() {
     const THEIRS: &[&str] = &["marguerite", "ferryman", "sextant", "lighthouse"];
@@ -2486,15 +2567,22 @@ fn nothing_personal_goes_along_from_any_place_that_asks() {
     s.say("my sister's name is Marguerite");
     s.say("remember that marguerite sold the lighthouse");
     s.say("use the cloud");
+    let asked_here = s.model.asked.lock().unwrap().len();
     for talk in talks {
         s.say("new chat");
+        let all = talk.join(" ").to_lowercase();
+        // These talks are about a file, or about what there is to see here.
+        let about_it = ["plan.txt", "put on", "movie", "find", "folders"];
+        let about_it = about_it.iter().any(|word| all.contains(word));
         for text in *talk {
             let before = s.cloud.got.lock().unwrap().len();
             s.say(text);
             let typed = text.to_lowercase();
             for sent in &s.cloud.got.lock().unwrap()[before..] {
                 let sent = sent.to_lowercase();
-                for word in THEIRS.iter().filter(|word| !typed.contains(*word)) {
+                let kept_back = |word: &&&str| **word == "marguerite" || !about_it;
+                let words = THEIRS.iter().filter(|word| !typed.contains(*word));
+                for word in words.filter(kept_back) {
                     // What they typed themselves a moment ago in a question
                     // that went there is known there.
                     let typed_here = talk.iter().any(|t| t.to_lowercase().contains(word));
@@ -2507,6 +2595,169 @@ fn nothing_personal_goes_along_from_any_place_that_asks() {
         }
     }
     assert!(!s.cloud.got.lock().unwrap().is_empty());
+    let asked = s.model.asked.lock().unwrap().len();
+    assert_eq!(asked, asked_here, "the model here was asked something");
+}
+
+/// "In the cloud" means that the cloud does all of the thinking.
+#[test]
+fn the_model_here_has_nothing_to_do_while_the_cloud_thinks() {
+    let mut s = setup(&[]);
+    std::fs::create_dir_all(s.home.join("Music")).unwrap();
+    s.write("Music/Ferryman - Sextant Song.mp3", "x");
+    s.write("Documents/plan.txt", "Bring a rope.");
+    s.say("use the cloud");
+    s.assistant.goes_by(Way::Model);
+    // Whatever it is asked, it could answer.
+    s.model
+        .talks
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let many = vec!["I am the small one.".to_string(); 200];
+    *s.model.answers.lock().unwrap() = many;
+    s.model.asked.lock().unwrap().clear();
+    let reads = |s: &Setup, all: &[&str]| {
+        let all = all.iter().map(|one| one.to_string());
+        *s.cloud.answers.lock().unwrap() = all.collect();
+    };
+    // A sum inside of a sentence, with what the calculator said.
+    reads(&s, &["talk: calc 1.5 * 6", "That's 9 liters."]);
+    let reply = s.say("one bucket takes 1.5 liters and i fill 6, how much is it");
+    assert_eq!(reply.text, "That's 9 liters.");
+    assert_eq!(reply.source, Source::Cloud("big".into()));
+    let sent = s.cloud.got.lock().unwrap().last().unwrap().clone();
+    assert!(sent.contains("1.5 * 6 = 9"), "{sent}");
+    // It goes on from there, and the cloud knows what "that" is.
+    reads(&s, &["talk:", "Ten make 15."]);
+    s.say("and ten of them");
+    let sent = s.cloud.got.lock().unwrap().join("\n");
+    assert!(sent.contains("That's 9 liters."), "{sent}");
+    // A job: no question about the cloud, only about the change.
+    let step = r#"{"about":"This starts the kettle service again.","command":"sudo systemctl restart kettle","finished":false}"#;
+    reads(&s, &["do: restart the kettle service", step]);
+    let reply = s.say("restart the kettle service");
+    assert!(!format!("{reply:?}").contains("example.com"), "{reply:?}");
+    s.say("no");
+    let asks = [
+        "why is the sky blue",
+        "explain fractions to me like im ten",
+        "what does Documents/plan.txt say",
+        "is that a good idea",
+        "put on something for a slow evening",
+        "no, i meant something else",
+        "find the rope",
+        "that's wrong, i meant the other one",
+        "what does the thing in the corner do",
+        "recommend me a book",
+        "who painted the ceiling",
+        "is this computer ok",
+        "help me sort my photos",
+        "my knee hurts",
+    ];
+    for text in asks {
+        s.say(text);
+        s.say("no");
+    }
+    while s.assistant.quiet_work() {}
+    let asked = s.model.asked.lock().unwrap().clone();
+    assert!(asked.is_empty(), "the model here was asked: {asked:#?}");
+
+    // Only a private chat is with the one here, and nothing of it goes out.
+    let before = s.cloud.got.lock().unwrap().len();
+    s.say("start a private chat");
+    let reply = s.say("why do people dream");
+    assert_eq!(reply.source, Source::Local("small".into()), "{reply:?}");
+    assert_eq!(s.cloud.got.lock().unwrap().len(), before);
+}
+
+#[test]
+fn he_asks_about_the_cloud_with_the_reason_that_is_true() {
+    let step = r#"{"about":"This starts it again.","command":"sudo systemctl restart kettle","finished":false}"#;
+    // They chose it, and want to be asked.
+    let mut s = setup(&[]);
+    s.say("use the cloud");
+    s.say("ask me before the cloud sees anything from my PC");
+    let reply = s.say("restart the kettle service");
+    assert!(
+        reply.asks && reply.text.contains("example.com"),
+        "{reply:?}"
+    );
+    assert!(!reply.text.contains("doesn't answer"), "{reply:?}");
+    s.say("no");
+    // Not any more.
+    s.say("don't ask me before the cloud sees something");
+    there(&s, &[order, step]);
+    let reply = s.say("restart the kettle service");
+    assert!(!reply.text.contains("example.com"), "{reply:?}");
+    s.say("no");
+    // Here first, and nobody is here.
+    s.say("local first");
+    there(&s, &[order]);
+    let reply = s.say("restart the kettle service");
+    assert!(
+        reply.asks && reply.text.contains("doesn't answer"),
+        "{reply:?}"
+    );
+}
+
+/// What words of theirs stand for grows and shrinks as they say, and his own
+/// look and habits can be part of it.
+#[test]
+fn what_was_taught_is_added_to_and_changed_in_passing() {
+    let mut s = setup(&[]);
+    s.assistant.goes_by(Way::Model);
+    s.say("when i say painting i mean mute");
+    // One more, and it is about his own window.
+    s.reads(&["painting => mute && make your background blue"]);
+    let reply = s.say("when i say painting also make talkos blue");
+    assert!(
+        reply.text.contains("mute, then make your background blue"),
+        "{reply:?}"
+    );
+    let reply = s.say("painting");
+    assert!(reply.ok && reply.text.lines().count() == 2, "{reply:?}");
+    // Right after it nobody has to say its name again.
+    s.reads(&["painting => mute && make your background blue && what time is it"]);
+    let reply = s.say("and it should also tell me the time");
+    assert!(reply.text.contains("then what time is it"), "{reply:?}");
+    s.reads(&["painting => make your background blue && what time is it"]);
+    let reply = s.say("painting shouldn't mute anything anymore");
+    assert!(reply.text.contains("I'll do this: make your"), "{reply:?}");
+    let reply = s.say("what does painting do");
+    assert!(reply.text.contains("then what time is it"), "{reply:?}");
+    // The words alone, in a sentence that teaches nothing.
+    s.reads(&["none", "talk:"]);
+    s.model.answers.lock().unwrap().push("What a week!".into());
+    let reply = s.say("i put my painting on the wall before noon");
+    assert_eq!(reply.text, "What a week!");
+    // Several at once from the start.
+    s.reads(&["nap => mute && lock the screen"]);
+    let reply = s.say("when i say nap mute it and lock the screen");
+    assert!(
+        reply.text.contains("mute, then lock the screen"),
+        "{reply:?}"
+    );
+    // Nobody is there to read it: one more is plain enough.
+    let reply = s.say("when i say nap also mute");
+    assert!(reply.ok, "{reply:?}");
+}
+
+#[test]
+fn a_closed_folder_needs_no_model_to_stay_closed() {
+    let mut s = setup(&[]);
+    std::fs::create_dir_all(s.home.join("Private")).unwrap();
+    s.write("Private/letter.txt", "a very private line");
+    s.say("use the cloud");
+    s.assistant.goes_by(Way::Model);
+    for text in [
+        "what's in my Private folder?",
+        "list my private folder",
+        "read what's in Private",
+    ] {
+        let reply = s.say(text);
+        assert!(reply.text.contains("never look into"), "{text}: {reply:?}");
+        assert!(!format!("{reply:?}").contains("letter"), "{reply:?}");
+    }
+    assert!(s.cloud.got.lock().unwrap().is_empty());
 }
 
 #[test]

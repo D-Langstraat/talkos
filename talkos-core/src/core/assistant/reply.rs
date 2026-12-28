@@ -193,6 +193,15 @@ impl Reply {
         }
     }
 
+    /// Two things done, one after the other, told in one answer.
+    pub(super) fn and_then(mut self, next: Self) -> Self {
+        self.text = [self.text.as_str(), next.text.as_str()].join("\n");
+        self.asks |= next.asks;
+        self.ok &= next.ok;
+        self.choices = next.choices;
+        self
+    }
+
     pub fn details(mut self, details: impl Into<String>) -> Self {
         let details = details.into();
         self.details = (!details.trim().is_empty()).then_some(details);

@@ -53,6 +53,7 @@ use super::folder_levels;
 use super::gate::{CloudModel, Gate, Personal, ALOUD};
 use super::get_model::{Download, Places};
 use super::get_picture;
+use super::goes_along;
 use super::hot_keys;
 use super::housekeeping;
 use super::icon_sizes;
@@ -618,6 +619,10 @@ impl Status {
 
 pub struct Assistant {
     /// The newest answer and what it showed, for "copy that".
+    /// Words of theirs that were taught or used last, and how many lines ago.
+    pub(super) last_taught: Option<(String, u8)>,
+    /// The answer has something of an older chat in it.
+    pub(super) from_another_chat: bool,
     pub(super) last_answer: Option<(String, Option<String>)>,
     /// The request that was last answered from what a command printed.
     pub(super) on_the_output: Option<usize>,
@@ -894,6 +899,8 @@ impl Assistant {
             learned,
             speaker: Speaker::default(),
             last_answer: None,
+            from_another_chat: false,
+            last_taught: None,
             on_the_output: None,
             brought_up: RefCell::default(),
             verdict: None,
@@ -1721,7 +1728,12 @@ impl Assistant {
         }
         self.in_few_words(&mut reply);
         self.speak(&mut reply);
-        let private = reply.details.is_some() || !reply.evidence.is_empty();
+        let another_chat = std::mem::take(&mut self.from_another_chat);
+        let private = match self.this_chat_goes_along() {
+            // What he knows about them isn't part of that, nor an older chat.
+            true => another_chat || self.learned.is_said_in(&reply.text),
+            false => reply.details.is_some() || !reply.evidence.is_empty(),
+        };
         if self.kept_request {
             let message = self.remember("assistant", &reply.with_its_credit(), private);
             if let Source::Cloud(model) = &reply.source {
@@ -1956,6 +1968,20 @@ impl Assistant {
         }
         if let Some(reply) = self.by_shortcut(session, text, progress) {
             return reply;
+        }
+        if let Some(reply) = self.teaches(session, text, progress) {
+            return reply;
+        }
+        if let Some((_, ago)) = &mut self.last_taught {
+            *ago += 1;
+        }
+        if session.pending.is_none() {
+            if let Some(yes) = goes_along::understand(text) {
+                return self.asks_before_the_cloud(yes);
+            }
+            if let Some(reply) = self.asks_into_a_closed_one(text) {
+                return reply;
+            }
         }
         // The buttons of the frustration log, in their own words.
         if let Some(reply) = self.about_frustrations(text) {
@@ -2616,6 +2642,9 @@ impl Assistant {
                 self.following = false;
                 return reply;
             }
+        }
+        if let Some(yes) = goes_along::understand(text) {
+            return self.asks_before_the_cloud(yes);
         }
         if let Some(yes) = reads_at_once::may_offer_the_cloud(text) {
             return self.offers_the_cloud(yes);
@@ -7266,6 +7295,7 @@ impl Assistant {
 
     /// What was said before that has the words of this question in it.
     fn recall_talk(&mut self, question: &str) -> Vec<Evidence> {
+        self.from_another_chat = true;
         let words = telling_words(question);
         if words.is_empty() {
             return Vec::new();
@@ -7730,6 +7760,16 @@ impl Assistant {
         if let Err(e) = self.settings.save() {
             return Reply::sorry(t!("engine.i_couldnt_save_that", e = e));
         }
+        match self
+            .brain
+            .local
+            .clone()
+            .filter(|_| self.brain.thinks_there())
+        {
+            // It would only take up memory.
+            Some(local) => drop(std::thread::spawn(move || local.forget())),
+            None => self.get_ready(),
+        }
         let host = self
             .brain
             .cloud
@@ -7754,7 +7794,10 @@ impl Assistant {
             AiMode::Cloud => Reply::say(t!(
                 "engine.i_think_in_the_cloud_now",
                 host = host,
-                stays = stays
+                goes = match self.settings.cloud.ask_first {
+                    true => stays,
+                    false => t!("goes_along.what_goes"),
+                }
             ))
             .choice(t!("engine.only_when_you_get_stuck"), "local first")
             .choice(t!("engine.back_to_local"), "local only"),
@@ -8616,7 +8659,6 @@ impl Assistant {
         let question = Question {
             messages,
             out,
-            here: !recalled.is_empty() || self.learned.knows_about(text),
             ..Question::with(match goes {
                 true => Carries::Theirs(vec![Personal(t!("engine.what_just_ran").into())]),
                 false => Carries::OnlyTheirWords,
@@ -8624,7 +8666,8 @@ impl Assistant {
         };
         let checks = about.is_none()
             && question.out.is_none()
-            && !question.here
+            && !(!recalled.is_empty() || self.learned.knows_about(text))
+            && !self.brain.thinks_there()
             && !is_about_the_computer(text)
             && sure::wants_a_fact(text);
         // Nobody should see the word that only says to go and look, and no
@@ -9994,6 +10037,7 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || few_words::understand(text).is_some()
         || get_picture::open_or_only_show(text).is_some()
         || reads_at_once::may_offer_the_cloud(text).is_some()
+        || goes_along::understand(text).is_some()
         || go_ahead::understand(text)
         || bookmarks::connects_the_share(text).is_some()
         || whereis::asked(text).is_some_and(|(_, certain)| certain)

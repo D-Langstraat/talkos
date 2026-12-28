@@ -164,6 +164,18 @@ impl Assistant {
         let reach = Reach::of(&plan.commands, &self.cwd(session), &self.parts.home);
         // Words to him in a terminal count as theirs.
         let talks = |name: &String| ["talkos", "talkosd", "talkos-overlay"].contains(&&**name);
+        // "command -v talkos" only looks where it is.
+        let looks = |command: &String| {
+            let bare = !command.contains(['|', ';', '&', '$', '`', '(', '\n']);
+            let mut words = command.split_whitespace();
+            let first = (words.next(), words.next());
+            let asks = matches!(first.0, Some("which" | "whereis" | "type"))
+                || matches!(first, (Some("command"), Some("-v" | "-V")));
+            bare && asks
+        };
+        if plan.commands.iter().all(looks) {
+            return false;
+        }
         if reach.programs.iter().any(talks) {
             return true;
         }

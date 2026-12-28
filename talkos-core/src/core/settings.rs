@@ -252,6 +252,9 @@ pub struct CloudSettings {
     /// Whether an answer may say that a model in the cloud could do it, where
     /// the one here can't.
     pub offer_it: bool,
+    /// Whether to ask each time before something from this computer goes to a
+    /// cloud that they chose.
+    pub ask_first: bool,
     pub timeout_secs: u64,
 }
 
@@ -267,6 +270,7 @@ impl Default for CloudSettings {
             model: String::new(),
             share_personal_context: false,
             offer_it: true,
+            ask_first: false,
             timeout_secs: 60,
         }
     }
@@ -829,6 +833,8 @@ mod tests {
             "cloud.model",
             // A line of words. Nothing goes out before someone presses it.
             "cloud.offer_it",
+            // Counts from when the cloud was chosen, and that is the choice.
+            "cloud.ask_first",
             "cloud.timeout_secs",
             "local.endpoint",
             "local.model",

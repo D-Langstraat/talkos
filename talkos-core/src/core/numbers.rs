@@ -64,6 +64,53 @@ impl Marks {
         }
     }
 
+    /// "1000+12000" to be read: "1,000 + 12,000".
+    pub fn write_sum(&self, sum: &str) -> String {
+        let mut out = String::new();
+        let sum = sum.replace("*0.01*", "% of ");
+        let mut rest = sum.as_str();
+        // Behind a figure or a bracket a sign has two sides.
+        let mut after_a_value = false;
+        while let Some(first) = rest.chars().next() {
+            let digits = rest
+                .find(|c: char| !c.is_ascii_digit() && c != '.')
+                .unwrap_or(rest.len());
+            if digits > 0 {
+                let (figure, after) = rest.split_at(digits);
+                match figure.parse() {
+                    Ok(value) => out.push_str(&self.write(value)),
+                    Err(_) => out.push_str(figure),
+                }
+                (rest, after_a_value) = (after, true);
+                continue;
+            }
+            rest = &rest[first.len_utf8()..];
+            let sign = match first {
+                '*' => '×',
+                '/' => '÷',
+                other => other,
+            };
+            match first {
+                ' ' if rest.starts_with(' ') => continue,
+                '%' => {
+                    out.push_str("% of ");
+                    rest = rest.trim_start_matches(" of").trim_start();
+                    after_a_value = false;
+                }
+                ' ' => continue,
+                '+' | '-' | '*' | '/' if after_a_value => {
+                    out.extend([' ', sign, ' ']);
+                    after_a_value = false;
+                }
+                _ => {
+                    out.push(sign);
+                    after_a_value = first == ')';
+                }
+            }
+        }
+        out
+    }
+
     /// "13,000" for a calculator: 13000. Anything that isn't only a number
     /// stays as it is.
     pub fn plain(&self, text: &str) -> Option<String> {
@@ -125,6 +172,15 @@ mod tests {
         }
         assert_eq!(there.as_typed("1.500,5 plus 2"), "1500.5 plus 2");
         assert_eq!(here.as_typed("1,500 plus 2.5"), "1500 plus 2.5");
+        for (sum, one) in [
+            ("1000+12000", "1,000 + 12,000"),
+            ("(18/100)*240", "(18 ÷ 100) × 240"),
+            ("-5 - -2.5", "-5 - -2.5"),
+            ("2^10", "2^10"),
+            ("15*0.01* 80", "15% of 80"),
+        ] {
+            assert_eq!(here.write_sum(sum), one);
+        }
         // No number: a date, a version, a list, words.
         for text in ["12,5", "2026-12-24", "1,2,3", "", "about 3", "1.2.3"] {
             assert_eq!(here.plain(text), None, "{text}");

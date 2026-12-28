@@ -10,6 +10,7 @@
 //! asks_ -- --ignored --nocapture
 
 mod advice;
+mod teaching;
 
 use super::people::{at_a_desk, look_around, Came};
 use super::*;

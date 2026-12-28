@@ -331,6 +331,7 @@ fn understand_on(text: &str, today: NaiveDate) -> Option<Wish> {
 
 impl Assistant {
     pub(super) fn chats(&mut self, session: &mut Session, wish: Wish) -> Reply {
+        self.from_another_chat = true;
         match wish {
             Wish::List => self.list_chats(),
             Wish::Show(which) => self.show_chat(&which),

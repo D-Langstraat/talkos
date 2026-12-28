@@ -111,8 +111,6 @@ pub struct Question {
     pub max_tokens: Option<u32>,
     /// The same question without what is theirs, for the cloud.
     pub out: Option<Vec<LlmChatMessage>>,
-    /// Better answered here, because it is about their own life.
-    pub here: bool,
     /// One line for the program to read, the same one each time.
     pub one_line: bool,
 }
@@ -126,7 +124,6 @@ impl Question {
             schema: None,
             max_tokens: None,
             out: None,
-            here: false,
             one_line: false,
         }
     }
@@ -270,6 +267,10 @@ pub struct Brain {
     /// What went wrong in the words of whoever said it, for the log.
     pub(super) said_wrong: Mutex<Option<String>>,
     pub(super) share_personal: bool,
+    /// They chose the cloud, and want a question each time all the same.
+    pub(super) asks_first: bool,
+    /// Why the model here didn't answer the last question, when it was asked.
+    pub(super) why_not_here: Option<String>,
     /// The last answer from the cloud was to a question with nothing of theirs
     /// in it but their words.
     pub(super) nothing_went_along: bool,
@@ -296,6 +297,8 @@ impl Brain {
             beyond: Mutex::default(),
             said_wrong: Mutex::default(),
             share_personal: settings.cloud.share_personal_context,
+            asks_first: settings.cloud.ask_first,
+            why_not_here: None,
             nothing_went_along: false,
             context_tokens: settings.local.context_tokens,
             max_answer_tokens: settings.ai.max_answer_tokens,
@@ -344,6 +347,18 @@ impl Brain {
     /// Room for the conversation, leaving space for the answer.
     pub fn prompt_budget(&self) -> usize {
         (self.context_tokens.saturating_sub(self.max_answer_tokens)) as usize
+    }
+
+    /// Whether they chose that the cloud thinks. Then it does all of it, and
+    /// the model here none, or nobody could tell who it was that answered. A
+    /// private chat is never part of that.
+    pub(super) fn thinks_there(&self) -> bool {
+        self.mode == AiMode::Cloud && !self.private
+    }
+
+    /// Whether what a question needs from this computer goes along with it.
+    pub(super) fn shares(&self) -> bool {
+        self.share_personal || self.thinks_there() && !self.asks_first
     }
 
     /// Whether the next question goes to the model in the cloud.
@@ -413,15 +428,18 @@ impl Brain {
             ..LlmRequest::default()
         };
 
-        let stays = matches!(question.carries, Carries::StaysHere(_)) && !self.share_personal;
+        let stays = matches!(question.carries, Carries::StaysHere(_)) && !self.shares();
         let personal = question.carries.personal();
         let mut why_not_local = None;
         // In a private chat a yes was for the cloud, after this one couldn't.
+        if stays && self.thinks_there() {
+            return Err(NoAnswer::NeedsConsent(personal));
+        }
         let here_first = match self.private {
             _ if stays => true,
             _ if self.cloud_this_time => false,
             true => !agreed || self.cloud.is_none(),
-            false => self.mode != AiMode::Cloud || (question.here && self.local.is_some()),
+            false => self.mode != AiMode::Cloud,
         };
         if here_first {
             let here = LlmRequest {
@@ -444,6 +462,7 @@ impl Brain {
             }
         }
 
+        self.why_not_here.clone_from(&why_not_local);
         let Some(cloud) = self.cloud.clone() else {
             return Err(NoAnswer::Unavailable(why_not_local.unwrap_or_else(|| {
                 t!("brain.the_cloud_isnt_set_up_yet").to_string()
@@ -454,7 +473,7 @@ impl Brain {
             items.extend(personal);
             return Err(NoAnswer::NeedsConsent(items));
         }
-        let agreed = agreed || self.share_personal;
+        let agreed = agreed || self.shares();
         let request = LlmRequest {
             messages: match &question.out {
                 Some(out) if !self.keeps_it_here() => Some(out.clone()),
@@ -516,7 +535,8 @@ impl Brain {
         self.remembered.clear();
     }
 
-    /// Ask the model on this computer and nobody else, whatever the mode.
+    /// Ask the model on this computer and nobody else. When the cloud thinks
+    /// there is nobody here to ask.
     pub fn ask_here(&self, question: &Question) -> Option<String> {
         let request = LlmRequest {
             model: Some(self.model_for(question.task).to_string()),
@@ -556,6 +576,11 @@ impl Brain {
             context_tokens: Some(self.context_tokens),
             ..LlmRequest::default()
         };
+        if self.thinks_there() {
+            let cloud = self.cloud.as_ref()?;
+            let answer = self.gate.send(cloud, request, &[], true, &mut |_| {});
+            return Some(answer.ok()?.text.trim().to_string());
+        }
         self.ask_local(request, &mut |_| {})
             .ok()
             .map(|(text, _)| text)
@@ -591,10 +616,22 @@ impl Brain {
             context_tokens: Some(tokens),
             ..LlmRequest::default()
         };
-        self.ask_local(request, &mut |_| {}).map(|_| ())
+        self.ask_the_one_here(request, &mut |_| {}).map(|_| ())
     }
 
     fn ask_local(
+        &self,
+        request: LlmRequest,
+        on_text: &mut dyn FnMut(&str),
+    ) -> Result<(String, String), String> {
+        // Whoever asks it: the cloud thinks, and that means all of it.
+        if self.thinks_there() {
+            return Err(t!("brain.the_cloud_thinks").to_string());
+        }
+        self.ask_the_one_here(request, on_text)
+    }
+
+    fn ask_the_one_here(
         &self,
         mut request: LlmRequest,
         on_text: &mut dyn FnMut(&str),

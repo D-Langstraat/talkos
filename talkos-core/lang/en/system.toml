@@ -1342,7 +1342,7 @@ asks = [
     "disable cloud",
     "run locally only",
 ]
-says = "I'm set to {mode}. With the cloud on, questions can go to a model at a service you pick, with your own key. What I know about you stays here, I ask before anything from your files, logs or chats goes along, and I take out secrets and names. \"What was sent\" shows every word, \"ask the cloud\" sends just one question, and \"local only\" turns it off."
+says = "I'm set to {mode}. With the cloud on, questions can go to a model at a service you pick, with your own key. When I think in the cloud, it does all of it, and what an answer needs goes along. When I think here first, I ask before anything goes. I take out secrets and names, and your Private folder and private chats never go. \"What was sent\" shows every word, \"ask the cloud\" sends just one question, and \"local only\" turns it off."
 words = "cloud openai api key chatgpt gpt claude gemini bigger stronger service online local"
 checks = [
     ["talkos-core/src/core/settings.rs", "AiMode::Local"],

@@ -92,8 +92,9 @@ impl Assistant {
             role,
             text: text.to_string(),
             private,
-            // Until the cloud has read it itself.
-            stayed: true,
+            // Until the cloud has read it itself, or it is the one that this
+            // chat is with.
+            stayed: !self.this_chat_goes_along(),
             sent: None,
             at: chrono::Utc::now().timestamp(),
             cloud: None,
@@ -339,6 +340,11 @@ impl Assistant {
     /// Let the model here call one chat after what it was about. Newest first,
     /// because those are on top of the list.
     fn name_a_chat(&mut self) -> bool {
+        // Whole chats go nowhere by themselves. They get a name when he thinks
+        // here again, and until then they have their first words.
+        if self.brain.thinks_there() {
+            return false;
+        }
         const LISTED: usize = 40;
         let chats = self.parts.memory.list_conversations(LISTED);
         for chat in chats.unwrap_or_default() {
@@ -447,6 +453,9 @@ impl Assistant {
 
     /// Sum up one finished conversation that has no summary yet.
     fn sum_up_old_chat(&mut self) -> bool {
+        if self.brain.thinks_there() {
+            return false;
+        }
         let Ok(ids) = self.parts.memory.conversation_ids() else {
             return false;
         };

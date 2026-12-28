@@ -19,6 +19,7 @@ use super::understand::understand;
 use crate::core::desktop::apps::App;
 use crate::core::desktop::gnome;
 use crate::core::files::find::NOISE;
+use crate::core::numbers::Marks;
 use crate::core::paths;
 
 const SHOWN: usize = 6;
@@ -63,6 +64,9 @@ pub struct Match {
     /// What to say to the assistant to get it.
     pub say: String,
 }
+
+/// The kind of a sum: nothing opens there.
+pub const SUM: &str = "sum";
 
 /// The matches for some text, best first.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -111,11 +115,11 @@ impl Matcher {
         let words: Vec<&str> = text.split_whitespace().collect();
         let intent = understand(typed);
         if let Some(Intent::Calculate(sum)) = &intent {
-            if let Ok(value) = meval::eval_str(sum) {
-                let value = (value * 1e6).round() / 1e6;
+            if let Some(value) = meval::eval_str(sum).ok().filter(|v| v.is_finite()) {
+                let here = Marks::here();
                 result.found.push(Match {
-                    label: format!("{sum} = {value}"),
-                    kind: "sum".into(),
+                    label: format!("{} = {}", here.write_sum(sum), here.write(value)),
+                    kind: SUM.into(),
                     say: typed.trim().to_string(),
                 });
                 result.sure = true;
@@ -398,7 +402,7 @@ mod tests {
         assert!(found[0].ends_with("2026.ods") && found[1].ends_with("2025.ods"));
         assert!(!sure);
         assert!(labels("wifi").0.contains(&"wifi settings".to_string()));
-        assert_eq!(labels("12 * 7"), (vec!["12 * 7 = 84".to_string()], true));
+        assert_eq!(labels("12 * 7"), (vec!["12 × 7 = 84".to_string()], true));
         assert!(labels("dar").0.contains(&"dark mode".to_string()));
         assert!(labels("time for w")
             .0

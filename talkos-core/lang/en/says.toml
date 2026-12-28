@@ -783,7 +783,7 @@ you_answer_it = "You answer it"
 what_i_know_about_you_stays = "What I know about you stays here, and I ask before anything from your files, logs or chats goes along."
 my_voice_is_still_from_there = " My voice still comes from the cloud, so OpenAI gets the sentences I say out loud."
 local_only_nothing_you_say_leaves = "Local only. What you ask me is answered on this computer, and none of it goes to a model in the cloud."
-i_think_in_the_cloud_now = "I think in the cloud now. Your questions go to {host}. {stays}"
+i_think_in_the_cloud_now = "I think in the cloud now. Your questions go to {host}. {goes}"
 only_when_you_get_stuck = "Only when you get stuck"
 back_to_local = "Back to local"
 i_think_on_this_computer_and = "I think on this computer, and ask {host} when the model here can't. {stays}"
@@ -892,7 +892,7 @@ no_the_microphone_is_off_and = "No. The microphone is off, and it stays off unti
 nowhere_everything_i_know_is_on = "Nowhere. Everything I know is on this computer, and so is the model. No company gets any of it, the ones that make me included."
 what_you_keep = "What you keep"
 what_was_sent = "What was sent"
-you_turned_the_cloud_on_so = "You turned the cloud on, so questions can go to the service you picked. I ask before anything from your files, logs or chats goes along."
+you_turned_the_cloud_on_so = "You turned the cloud on, so questions can go to the service you picked. Passwords and keys, your Private folder and private chats never go along."
 local_only = "Local only"
 i_couldnt_work_that_out = "I couldn't work that out."
 youre = "You're {name}."
@@ -1410,6 +1410,7 @@ new_one = "Add a folder"
 the_window_in_front_when_you = "Look at the window in front"
 paco_knows = "What Paco knows about me"
 he_thinks = "Paco thinks"
+asks_before_the_cloud = "Ask me before what's on my PC goes to the cloud"
 reads_at_once = "How much he reads at once"
 usual_amount = "Usual"
 more_of_it = "More"
@@ -1515,7 +1516,8 @@ size = "Slim is only the line you type in. You can also pull at its edge."
 task_bar = "The bar with your apps. Opposite: it always stays across from the Smart Terminal, wherever that goes."
 in_front = "It stays over other windows. Not while it fills the whole screen: then a window you open comes in front of it."
 everywhere = "It comes along to every desktop. Without it, it stays on the one where you left it."
-thinks = "On this computer: what you ask stays here. Here first: what the AI here can't answer goes to the cloud. In the cloud: your questions go there. Your files only go when you say yes, and a private chat always stays here."
+thinks = "On this computer: the AI here does it all, and nothing leaves. Here first: the AI here does it, and what it can't goes to the cloud after your yes. In the cloud: the cloud does all the thinking, and the AI here none. What an answer needs goes along. Passwords, your Private folder and private chats never do."
+asks_before_the_cloud = "Off: with \"In the cloud\", what an answer needs from this PC goes along without a question. On: he asks you each time."
 voice = "On this computer: nothing is sent. In the cloud: a nicer voice, and its maker gets the sentences he says out loud."
 reads_at_once = "How long a page or a file can be before he reads it in parts. More takes about a quarter of a GB of memory, and the most up to one GB. It's tried out first. Answers to short questions come as quickly as before."
 brings_up = "When he notices something, like a full disk. Never: only when you ask. If it matters: only what could give you trouble. Always: everything he notices."
@@ -2576,7 +2578,8 @@ open_it = "Just open it"
 
 [work]
 working_out_the_next_step = "Working out the next step"
-the_model_on_this_computer_isnt = "The model on this computer isn't available. For this job I'd send your goal, the kind of system this is and what the commands print to {host}. Okay?"
+the_model_on_this_computer_isnt = "The AI on this computer doesn't answer. {host} could do it, and would see what you asked for and what the commands show. Okay?"
+sends_what_they_show = "For this, {host} would see what you asked for and what the commands show. Okay?"
 heres_what_the_computer_says_about = "Here's what the computer says about that."
 plans_are_made_here = "That would set up a plan outside of TalkOS, where nobody sees it. Never use cron, at or a timer. Finish, and say that nothing was set."
 ran_and_it_went_through = "I ran {command}, and it went through."
@@ -2777,6 +2780,7 @@ search_earlier = "which command? A few letters, its folder or the month"
 no_such_command = "No command like that on my list."
 enter_runs_it = "Enter runs it. Tab puts it in the line. Down, or Ctrl+R again, goes further back. Esc closes this."
 enter_opens_it_down_and_up = "Enter opens it. Down and up choose."
+enter_says_the_sum = "Enter puts it in our chat, and you can go on from there, like \"minus 100\"."
 enter_says_it_as_it_is = "Enter says it as it is. Down chooses one of these."
 new_answer_below = "New answer below"
 new_answer_above = "New answer above"
@@ -2800,6 +2804,7 @@ ask_here = "Ask me about this"
 or_say_it_like = "Ask me about this, or say it: \"{example}\""
 
 [brain]
+the_cloud_thinks = "You have me think in the cloud, so the AI on this computer stays out of it."
 isnt_running = "My language model isn't running, so I can't talk that one through."
 is_stuck = "My language model is stuck. It runs, but it doesn't answer."
 no_model_yet = "I have no language model on this computer yet, so I can't talk that one through."
@@ -3244,6 +3249,41 @@ remove = "Remove {words}"
 try_it = "Try it"
 the_shortcuts = "that shortcut"
 when_you_type = "when you type \"{words}\""
+
+[taught]
+then = ", then "
+listening = "Getting that right"
+does_now = "\"{words}\" does this: {does}."
+dont_know = "I don't know how to do this one: {what}."
+nothing = "nothing"
+they_say = "Taught until now: {taught}\nThey write: {text}"
+how_to_teach = """
+A person teaches their computer what words of theirs stand for. Write one line: the words, then =>, then every step that those words do from now on, in order, with && between them. A step is a short order in the person's own words. What was taught until now stays, unless they say otherwise. If they teach nothing, write only: none
+
+Taught until now: snack board => open the recipes folder
+They write: when i say snack board also put on some jazz
+snack board => open the recipes folder && put on some jazz
+
+Taught until now: desk => open the mail && open the calendar && mute
+They write: desk shouldnt open the calendar anymore
+desk => open the mail && mute
+
+Taught until now: siesta => mute
+They write: and first dim the screen
+siesta => dim the screen && mute
+
+Taught until now: painting => open krita
+They write: painting should open gimp instead and make your window blue
+painting => open gimp && make your window blue
+
+Taught until now: nothing
+They write: from now on wrap it up means lock the screen and turn the music off
+wrap it up => lock the screen && turn the music off
+
+Taught until now: desk => mute
+They write: i left my desk at work before noon
+none
+"""
 
 [can]
 # Each skill, named by an example of asking for it. Follows "You can".
@@ -4453,6 +4493,7 @@ nothing_holds_me_to_it = "I keep to that. But the system on this computer can't 
 i_only_read_there = "I may only read in {name}, so I left everything there as it is."
 i_stay_out = "{name} is closed to me, so I left it alone. You can change that in the menu, under Permissions."
 it_gets_around = "It sets up something that starts by itself later, and what starts then isn't kept out of the folders you closed to me."
+open_it = "Open {name} for yourself"
 its_private = "Private is the folder that I can never look into. Only you can put something in it or take it out."
 you_may_change_it = "You may change it"
 private = "Private"
@@ -4836,6 +4877,13 @@ on_the_screen = "{count} more lines are on the screen."
 picked = "Enter opens {what}."
 choices = "Choices: {all}"
 
+[goes_along]
+what_goes = "What an answer needs goes along: this chat, what my commands show, a file you ask about, something you told me. Passwords and keys, your Private folder and private chats never do."
+asks = "I ask you each time before the cloud sees anything from this PC."
+just_goes = "I won't ask each time. With the cloud on, it sees what an answer needs, and never passwords, your Private folder or private chats."
+ask_me = "Ask me each time"
+looked_up = "what I looked up on this PC for it"
+
 [reads_at_once]
 trying = "Trying how much fits"
 now = "I read about {pages} pages at once now."
@@ -4913,6 +4961,7 @@ until_locked = "until you lock it"
 [permissions]
 in_control = "You're in control. Paco can't change any of this himself."
 say_it_yourself = "That would let me do more without asking, so I only do it when you say it yourself or press it under Permissions."
+not_with_commands = "The look, the habits and the rules of TalkOS itself aren't changed with commands. Do the rest without that, or finish and say that they can tell Paco in a sentence of its own what should be different about him."
 not_by_himself = "The next step would change what I may do, and that's only for you. It's in my menu, under Permissions."
 bash = "Bash"
 may_run_bash = "Paco may run Bash for me"

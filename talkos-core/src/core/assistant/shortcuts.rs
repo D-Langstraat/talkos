@@ -12,6 +12,7 @@ use super::engine::{Assistant, OnProgress, Pending, Session};
 use super::menu::{self, Row};
 use super::reply::Reply;
 use super::schedule::When;
+use super::taught::in_words;
 use super::understand::understand as intent_of;
 use crate::core::text::shorten;
 use crate::core::todos::{Back, Kind, State, Todo};
@@ -137,7 +138,7 @@ const LIST: &[&str] = &[
 ];
 
 /// How the words are compared: without case, and without a mark at the end.
-fn key(words: &str) -> String {
+pub(super) fn key(words: &str) -> String {
     let low = words.trim().to_lowercase().replace('\u{2019}', "'");
     let bare = low.trim_end_matches(['.', '!', '?', ',', ' ']);
     let bare = if bare.is_empty() { low.trim() } else { bare };
@@ -204,7 +205,7 @@ fn trigger_at(text: &str) -> Option<usize> {
 }
 
 /// Where a trigger begins in here, and where its words begin.
-fn find_trigger(text: &str) -> Option<(usize, usize)> {
+pub(super) fn find_trigger(text: &str) -> Option<(usize, usize)> {
     let starts = std::iter::once(0).chain(text.match_indices(' ').map(|(at, _)| at + 1));
     starts
         .filter(|at| text.is_char_boundary(*at))
@@ -443,7 +444,7 @@ pub(super) fn is_a_shortcut(todo: &Todo) -> bool {
     todo.state.is_open() && matches!(todo.repeat, Some(When::Said { .. }))
 }
 
-fn words_of(todo: &Todo) -> &str {
+pub(super) fn words_of(todo: &Todo) -> &str {
     match &todo.repeat {
         Some(When::Said { words }) => words,
         _ => "",
@@ -468,6 +469,13 @@ impl Assistant {
                 )
                 || super::everyday::understand(text).is_some()
                 || self.knows(text))
+    }
+
+    pub(super) fn does_that_in_so_many_words(&self, text: &str) -> bool {
+        let apps = (self.parts.apps)();
+        let bash = matches!(bash_or_talk::read_here(text, &apps), Read::Bash { .. });
+        let reading = super::reading::of(text);
+        bash || reading.is_some_and(|r| super::reading::left_anywhere(text, &r).is_empty())
     }
 
     pub(super) fn wants_a_shortcut(&self, text: &str) -> Option<Wish> {
@@ -511,10 +519,23 @@ impl Assistant {
         })?;
         session.choices.clear();
         self.in_a_shortcut = true;
-        self.stood_for = Some(row.text.clone());
-        let reply = self.answer(session, &row.text, progress);
+        let steps: Vec<&str> = row.text.split('\n').collect();
+        self.stood_for = Some(steps.join(" and "));
+        let mut whole: Option<Reply> = None;
+        for step in steps {
+            let one = self.answer(session, step, progress);
+            whole = Some(match whole {
+                None => one,
+                Some(before) => before.and_then(one),
+            });
+            // What it asks comes first.
+            if session.pending.is_some() {
+                break;
+            }
+        }
         self.in_a_shortcut = false;
-        Some(reply)
+        self.was_about_these(words_of(&row));
+        whole
     }
 
     pub(super) fn do_with_shortcuts(&mut self, session: &mut Session, wish: Wish) -> Reply {
@@ -557,7 +578,8 @@ impl Assistant {
             .shortcuts()
             .into_iter()
             .find(|todo| key(words_of(todo)) == key(words));
-        let covers = old.is_none() && self.could_be_said(words);
+        // Only what did something in those very words is covered up.
+        let covers = old.is_none() && self.does_that_in_so_many_words(words);
         let mut back = Back::default();
         let kept = match &old {
             Some(old) => {
@@ -576,9 +598,10 @@ impl Assistant {
         if let Err(e) = kept {
             return Reply::sorry(t!("schedule.i_couldnt_write_that_down", e = e));
         }
-        let mut says = t!("shortcuts.made", words = words, does = does);
+        self.was_about_these(words);
+        let mut says = t!("shortcuts.made", words = words, does = in_words(does));
         if let Some(old) = &old {
-            says += &t!("shortcuts.was", before = old.text);
+            says += &t!("shortcuts.was", before = in_words(&old.text));
         } else if covers {
             says += &t!("shortcuts.covers", words = words);
         }
@@ -587,7 +610,7 @@ impl Assistant {
             .choice(t!("shortcuts.try_it"), words.to_string())
     }
 
-    fn drop_shortcuts(&mut self, which: Vec<Todo>) -> Reply {
+    pub(super) fn drop_shortcuts(&mut self, which: Vec<Todo>) -> Reply {
         for todo in &which {
             if let Err(e) = self.parts.todos.change(todo.clone(), State::Dropped, "") {
                 return Reply::sorry(t!("schedule.i_couldnt_cancel_it", e = e));
@@ -636,7 +659,7 @@ impl Assistant {
             let forget = format!("remove the shortcut {words}");
             let button = [(t!("how_you_talk.forget"), forget.as_str())];
             let mut row = menu::row(&format!("\"{words}\""), menu::Kind::Acts, &button, None);
-            row.about = Some(t!("how_you_talk.means", meant = todo.text));
+            row.about = Some(t!("how_you_talk.means", meant = in_words(&todo.text)));
             row
         };
         self.shortcuts().iter().map(row).collect()
@@ -645,7 +668,13 @@ impl Assistant {
     pub(super) fn shortcuts_in_words(&self) -> Vec<String> {
         self.shortcuts()
             .iter()
-            .map(|todo| t!("shortcuts.line", words = words_of(todo), does = todo.text))
+            .map(|todo| {
+                t!(
+                    "shortcuts.line",
+                    words = words_of(todo),
+                    does = in_words(&todo.text)
+                )
+            })
             .collect()
     }
 }

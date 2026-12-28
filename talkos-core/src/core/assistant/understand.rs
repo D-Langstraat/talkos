@@ -1916,7 +1916,45 @@ pub(super) fn sum_goes_on(text: &str, last: f64) -> Option<String> {
 }
 
 /// Turn spoken arithmetic into an expression, or `None` if it is anything else.
+/// "The average of 3, 8 and 22", "average, 6,14,90,30", "88 92 and 79 on
+/// average": all of it is figures, and what is wanted of them.
+fn average(text: &str) -> Option<String> {
+    let here = crate::core::numbers::Marks::here();
+    let mut figures = Vec::new();
+    let mut wanted = false;
+    for word in text.split_whitespace() {
+        let word = word.trim_matches([',', ';', ':', '(', ')']);
+        match word {
+            "average" | "mean" | "avg" => wanted = true,
+            "" | "the" | "of" | "and" | "&" | "on" | "for" | "these" | "numbers" => {}
+            _ => match here.plain(word) {
+                Some(one) => figures.push(one),
+                None => {
+                    for part in word.split([',', ';']).filter(|part| !part.is_empty()) {
+                        figures.push(here.plain(part)?);
+                    }
+                }
+            },
+        }
+    }
+    // "1,200,300" alone is one number for `plain`, and three to whoever asks.
+    (wanted && figures.len() > 1).then(|| average_of(&figures))
+}
+
+/// The sum that gives the average of these.
+pub(super) fn average_of(figures: &[String]) -> String {
+    let each = figures.iter().map(|figure| match figure.starts_with('-') {
+        true => format!("({figure})"),
+        false => figure.clone(),
+    });
+    let all = each.collect::<Vec<_>>().join("+");
+    format!("({all})/{}", figures.len())
+}
+
 fn arithmetic(text: &str) -> Option<String> {
+    if let Some(sum) = average(text) {
+        return Some(sum);
+    }
     let mut text = format!(" {} ", crate::core::numbers::Marks::here().as_typed(text));
     for (words, sign) in [
         ("% of", "*0.01*"),
@@ -3684,6 +3722,17 @@ mod tests {
             Some(Intent::Calculate("15*0.01* 80".into()))
         );
         assert_eq!(u("12 times 7"), Some(Intent::Calculate("12*7".into())));
+        for (text, sum) in [
+            ("what is the average of 3, 8 and 22", "(3+8+22)/3"),
+            ("average 5,7,9", "(5+7+9)/3"),
+            ("what's the mean of 1,500 and 2,000.5", "(1500+2000.5)/2"),
+            ("what is -4 and 10 on average", "((-4)+10)/2"),
+        ] {
+            assert_eq!(u(text), Some(Intent::Calculate(sum.into())), "{text}");
+        }
+        for text in ["what is the average", "average price of 2 homes", "mean"] {
+            assert!(!matches!(u(text), Some(Intent::Calculate(_))), "{text}");
+        }
         assert!(matches!(u("(2+3)*4"), Some(Intent::Calculate(_))));
         assert!(matches!(
             u("square root of 144"),

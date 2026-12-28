@@ -268,6 +268,7 @@ impl Assistant {
         }
         let cloud = match (self.status().mode, self.settings.voice.cloud) {
             (AiMode::Local, _) => t!("read_in.stays_here"),
+            (AiMode::Cloud, _) if !self.settings.cloud.ask_first => t!("read_in.may_go_out"),
             _ if self.settings.cloud.share_personal_context => t!("read_in.may_go_out"),
             _ => t!("read_in.asks_before_the_cloud"),
         };

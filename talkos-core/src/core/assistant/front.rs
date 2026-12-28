@@ -59,7 +59,7 @@ const LIMITS: &[&str] = &[
 /// What kind of thing it is, whatever it's about. "Is it on", "should it be
 /// on" and "turn it on" are three of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Wants {
+pub(super) enum Wants {
     /// An answer in words: advice, what something means, a chat.
     Talk,
     /// Help with something bigger, talked through before anything is done.
@@ -75,10 +75,10 @@ enum Wants {
 
 /// What the model made of a sentence.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Understood {
-    wants: Wants,
+pub(super) struct Understood {
+    pub wants: Wants,
     /// For what can't be done, what comes nearest.
-    request: String,
+    pub request: String,
 }
 
 /// "do: open the calendar".
@@ -385,6 +385,8 @@ impl Assistant {
             && confirmation(text).is_none()
             && pick(text, &session.choices).is_none()
             && !is_a_plain_sum(text)
+            // Nobody else hears of it, not even that it begins.
+            && private_chat::understand(text).is_none()
             && !(self.way == Way::Sure && self.is_a_sure_thing(text))
     }
 
@@ -532,7 +534,15 @@ impl Assistant {
                 return Some(self.ask_whether(text, request))
             }
             Wants::Talk | Wants::Plan if !lookups::read(&request).is_empty() => {
-                let all = lookups::read(&request);
+                let mut all = lookups::read(&request);
+                // Whoever wants something explained is told, and pushed no
+                // programs.
+                let pushes = all
+                    .iter()
+                    .any(|l| matches!(l, lookups::Lookup::Programs(_)));
+                if pushes && !self.is_done_with_a_program(text) {
+                    all.retain(|l| !matches!(l, lookups::Lookup::Programs(_)));
+                }
                 let helping = wants == Wants::Plan;
                 let told = self.with_what_was_looked_up(session, text, &all, helping, progress);
                 return Some(told.unwrap_or_else(|| self.talk(session, text, helping, progress)));
@@ -664,13 +674,7 @@ impl Assistant {
             let one = so.unwrap_or_else(|| self.answer(session, order, progress));
             whole = Some(match whole {
                 None => one,
-                Some(mut before) => {
-                    before.text = [before.text.as_str(), one.text.as_str()].join("\n");
-                    before.asks |= one.asks;
-                    before.ok &= one.ok;
-                    before.choices = one.choices;
-                    before
-                }
+                Some(before) => before.and_then(one),
             });
             if session.pending.is_some() {
                 break;
@@ -699,9 +703,17 @@ impl Assistant {
     /// would help. A small model that reads the whole sentence misses that,
     /// and asked about it alone it hardly ever does.
     fn kind_of_program_for(&mut self, text: &str) -> Option<String> {
-        if !wants_something(text) {
-            return None;
+        match wants_something(text) {
+            true => self.done_with_what_program(text),
+            false => None,
         }
+    }
+
+    fn is_done_with_a_program(&mut self, text: &str) -> bool {
+        self.done_with_what_program(text).is_some()
+    }
+
+    fn done_with_what_program(&mut self, text: &str) -> Option<String> {
         let question = Question {
             task: Task::Understand,
             messages: vec![
@@ -843,7 +855,7 @@ impl Assistant {
     }
 
     /// The same, without what the cloud was never told.
-    fn what_came_before_out_there(&self, text: &str) -> String {
+    pub(super) fn what_came_before_out_there(&self, text: &str) -> String {
         self.last_turns(text, true)
     }
 
@@ -930,11 +942,10 @@ impl Assistant {
         reply
     }
 
-    fn ask_what_they_want(&mut self, text: &str, before: &str) -> Option<Understood> {
-        // What the cloud hasn't read doesn't go there with the next line. When
-        // a model on this computer can read it, that one does.
+    pub(super) fn ask_what_they_want(&mut self, text: &str, before: &str) -> Option<Understood> {
+        // What the cloud hasn't read doesn't go there with the next line.
         let theirs = self.what_their_words_meant(text);
-        let (before, carries) = match self.brain.asks_the_cloud() && self.brain.local.is_none() {
+        let (before, carries) = match self.brain.asks_the_cloud() {
             true => (
                 self.what_came_before_out_there(text),
                 Carries::OnlyTheirWords,
@@ -942,7 +953,7 @@ impl Assistant {
             false if theirs.is_empty() && before.is_empty() => {
                 (String::new(), Carries::OnlyTheirWords)
             }
-            false => (theirs + before, Carries::StaysHere("what was said before")),
+            false => (theirs + &before, Carries::StaysHere("what was said before")),
         };
         let question = Question {
             task: Task::Understand,

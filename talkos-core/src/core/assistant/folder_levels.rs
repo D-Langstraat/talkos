@@ -297,6 +297,41 @@ impl Assistant {
         })
     }
 
+    /// "What's in my Private folder?" No model and no command could look, and
+    /// the rules know that without trying.
+    pub(super) fn asks_into_a_closed_one(&self, text: &str) -> Option<Reply> {
+        let low = text.to_lowercase();
+        let words: Vec<&str> = low
+            .split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_')
+            .filter(|w| !w.is_empty())
+            .collect();
+        let looks = [
+            "what's", "whats", "what", "list", "show", "look", "read", "search", "see",
+        ];
+        if words.len() > 12 || !words.iter().any(|word| looks.contains(word)) {
+            return None;
+        }
+        let closed = levels(&self.settings, &where_it_is(&self.parts.home));
+        let folder = closed
+            .into_iter()
+            .filter(|(_, may)| *may == May::Never)
+            .find_map(|(folder, _)| {
+                let name = folder.file_name()?.to_string_lossy().to_lowercase();
+                let at = words.iter().position(|word| *word == name)?;
+                let before = words[..at].iter().rev().take(2);
+                let inside = before.clone().any(|w| ["in", "into", "inside"].contains(w));
+                let is_one = words.get(at + 1) == Some(&"folder");
+                (inside && !words[at..].contains(&"chat") || is_one).then_some(folder)
+            })?;
+        let mut reply = self.shut_out(&folder, true)?;
+        reply.ok = true;
+        let name = folder.file_name()?.to_string_lossy().into_owned();
+        Some(reply.choice(
+            t!("folder_levels.open_it", name = name),
+            format!("open {}", paths::friendly(&folder)),
+        ))
+    }
+
     /// That folder, or anything in it.
     pub(super) fn is_the_private_one(&self, path: &Path) -> bool {
         where_it_is(path).starts_with(where_it_is(&self.parts.home).join(lock::PRIVATE))

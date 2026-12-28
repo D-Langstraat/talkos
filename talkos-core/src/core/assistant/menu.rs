@@ -15,6 +15,7 @@ use super::drawn_here;
 use super::engine::{Assistant, OnProgress, Session};
 use super::folder_levels::said_for;
 use super::frustrated;
+use super::goes_along;
 use super::how_they_talk;
 use super::permissions;
 use super::reads_at_once;
@@ -905,6 +906,13 @@ impl Assistant {
                 }),
             )
             .more(t!("menu_more.thinks")),
+            switch(
+                t!("menu.asks_before_the_cloud"),
+                goes_along::DONT_ASK,
+                goes_along::ASK_FIRST,
+                set.cloud.ask_first,
+            )
+            .more(t!("menu_more.asks_before_the_cloud")),
             pick(
                 t!("menu.reads_at_once"),
                 &[

@@ -318,6 +318,7 @@ pub struct Job {
     told_to_search: bool,
     /// It wanted to install something nobody asked for.
     told_to_make_do: bool,
+    told_whose_rules: bool,
     /// Changes that failed.
     tried: Vec<String>,
     /// What came of the last of those.
@@ -611,7 +612,10 @@ impl Assistant {
                     Err(NoAnswer::NeedsConsent(_)) => {
                         let host = self.brain.cloud.as_ref().map_or("the cloud", |c| c.host());
                         let reply = Reply::ask(
-                            t!("work.the_model_on_this_computer_isnt", host = host),
+                            match self.brain.why_not_here.is_some() {
+                                true => t!("work.the_model_on_this_computer_isnt", host = host),
+                                false => t!("work.sends_what_they_show", host = host),
+                            },
                             "yes",
                         )
                         .details(redact(&job.done.join("\n")));
@@ -785,6 +789,14 @@ impl Assistant {
                     &command,
                     "That changes something. This is a question, so only look.",
                 );
+                job.turned_down = None;
+                continue;
+            }
+            // His own look and habits aren't changed with commands. What was
+            // wished for may still be done another way, or not at all.
+            if self.reaches_his_rules(session, &plan) && !job.told_whose_rules {
+                job.told_whose_rules = true;
+                job.turn_down(&command, t!("permissions.not_with_commands"));
                 job.turned_down = None;
                 continue;
             }
