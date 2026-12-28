@@ -488,12 +488,24 @@ fn run(command: &str, cwd: &Path, timeout: Duration, ends: Option<Ends>) -> Outc
         Some(Ends::Shared(session)) => Some(Arc::clone(session)),
         _ => None,
     };
+    let screen = Arc::new(Mutex::new(Screen::default()));
+    // Before it starts: on a busy computer the first question stands there
+    // sooner than anything here goes on, and nobody would have read it.
+    #[cfg(unix)]
+    if let Some(session) = &shared {
+        session.show(Some(Arc::clone(&screen)));
+    }
     #[cfg_attr(not(unix), allow(unused_variables))]
     let (mut bash, trace, own) = match start(&checked, cwd, ends) {
         Ok(started) => started,
-        Err(e) => return failed(e),
+        Err(e) => {
+            #[cfg(unix)]
+            if let Some(session) = &shared {
+                session.show(None);
+            }
+            return failed(e);
+        }
     };
-    let screen = Arc::new(Mutex::new(Screen::default()));
     let watched = someone_waits();
     if watched {
         set_live(Some(Running {
@@ -518,10 +530,7 @@ fn run(command: &str, cwd: &Path, timeout: Duration, ends: Option<Ends>) -> Outc
             }
             Some(terminal)
         }
-        (None, Some(session)) => {
-            session.show(Some(Arc::clone(&screen)));
-            Some(&session.terminal)
-        }
+        (None, Some(session)) => Some(&session.terminal),
         (None, None) => None,
     };
     #[cfg_attr(not(unix), allow(irrefutable_let_patterns))]
