@@ -885,6 +885,7 @@ ask_me_something_youve_always_wondered = "Ask me something you've always wondere
 heads = "Heads."
 tails = "Tails."
 tomorrow_is = "Tomorrow is {day}."
+that_day = "That's {day}."
 yesterday_was = "Yesterday was {day}."
 week = "Week {week}."
 its = "It's {year}."
@@ -4454,7 +4455,7 @@ still_busy = "It's still busy after an hour and a half, so I stopped waiting. Yo
 a_list = "They asked for several things. Answer with a real list: {many} of them, one on each line, each line starting with \"- \" and only a few words long, all of them different. At most one short sentence before the list, and none after it."
 commands = "Each command goes in `backticks`, with two to five words on what it does."
 eight_to_ten = "eight to ten"
-steps = "They ask how something is done. If it takes more than one step, answer with numbered steps, one on each line, each starting with what to do, at most eight and each one short sentence. If one sentence is enough, give that one sentence."
+steps = "They ask how something is done. They do it with their own hands, at home or anywhere, and you tell them how. If it takes more than one step, answer with numbered steps, one on each line, each starting with what to do, at most eight and each one short sentence. If one sentence is enough, give that one sentence."
 
 [read_in]
 quick = "What may Paco do in {name}?"

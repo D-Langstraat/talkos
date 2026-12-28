@@ -743,6 +743,9 @@ fn setup(answers: &[&str]) -> Setup {
     std::env::set_var("HOME", &home);
     std::env::set_var("TALKOS_DATA_DIR", dir.path().join("data"));
     std::env::set_var("TALKOS_CONFIG_DIR", dir.path().join("config"));
+    // What one test left there answered for another one.
+    std::fs::create_dir(dir.path().join("run")).unwrap();
+    std::env::set_var("XDG_RUNTIME_DIR", dir.path().join("run"));
     let runner = Arc::new(CarefulRunner {
         home: home.clone(),
         pretended: Mutex::default(),

@@ -752,6 +752,64 @@ fn chance(words: &[String]) -> Option<String> {
     (low < high && high < 1_000_000_000).then(|| format!("{}.", low + one_of(high - low + 1)))
 }
 
+/// "What date is it today", "which day is Christmas", "what's the date next
+/// Wednesday": a word for a day, a question, and which day they mean.
+fn the_day_they_ask(said: &str, today: NaiveDate) -> Option<NaiveDate> {
+    const ASKS: &[&str] = &["what", "what's", "whats", "which"];
+    const AROUND: &[&str] = &[
+        "is",
+        "it",
+        "the",
+        "date",
+        "day",
+        "of",
+        "on",
+        "will",
+        "be",
+        "it's",
+        "does",
+        "fall",
+        "tell",
+        "me",
+        "do",
+        "you",
+        "know",
+        "have",
+        "we",
+        "now",
+        "today",
+        "today's",
+        "right",
+        "currently",
+        "again",
+        "and",
+        "please",
+        "for",
+        "exactly",
+        "exact",
+        "current",
+    ];
+    let words: Vec<&str> = said.split_whitespace().collect();
+    let has = |any: &[&str]| words.iter().any(|word| any.contains(word));
+    let of_a_day = has(&["date"]) || has(&["day"]) && has(ASKS);
+    let asks = has(ASKS) || words.starts_with(&["tell", "me"]) || words.starts_with(&["today's"]);
+    if !of_a_day || !asks {
+        return None;
+    }
+    let left: Vec<&str> = words
+        .iter()
+        .filter(|word| !ASKS.contains(word) && !AROUND.contains(word))
+        .copied()
+        .collect();
+    match left[..] {
+        [] => Some(today),
+        ["tomorrow"] | ["tomorrow's"] => today.succ_opt(),
+        // "Valentine's day" has a word in it that stands around others too.
+        _ => day_named(&left.join(" "), today)
+            .or_else(|| day_named(&format!("{} day", left.join(" ")), today)),
+    }
+}
+
 fn calendar_fact(said: &str, today: NaiveDate) -> Option<String> {
     let day = |ahead: i64| {
         (today + chrono::Duration::days(ahead))
@@ -771,7 +829,14 @@ fn calendar_fact(said: &str, today: NaiveDate) -> Option<String> {
         }
         "what year is it" => t!("everyday.its", year = today.year()),
         "what month is it" => t!("everyday.its_2", format = today.format("%B")),
-        _ => return None,
+        _ => {
+            let day = the_day_they_ask(said, today)?;
+            let named = day.format(t!("engine.its_a_b_d_y")).to_string();
+            match day == today {
+                true => named,
+                false => t!("everyday.that_day", day = day.format("%A, %B %-d, %Y")),
+            }
+        }
     })
 }
 
@@ -2842,6 +2907,36 @@ mod tests {
 
     fn converted(text: &str) -> Option<String> {
         convert(&words(text))
+    }
+
+    /// Whatever words stand around it, and nothing that isn't about a day.
+    #[test]
+    fn a_day_is_known_however_it_is_asked() {
+        let today = NaiveDate::from_ymd_opt(2026, 5, 4).unwrap();
+        let asked = |said: &str| the_day_they_ask(said, today).map(|day| day.to_string());
+        for (said, day) in [
+            ("what date is it today", "2026-05-04"),
+            ("what day do we have today", "2026-05-04"),
+            ("tell me the date please", "2026-05-04"),
+            ("what is the date next wednesday", "2026-05-06"),
+            ("which day is christmas", "2026-12-25"),
+            ("what day is valentine's day", "2027-02-14"),
+            ("what day does july 4 fall on", "2026-07-04"),
+            ("what's the date tomorrow", "2026-05-05"),
+        ] {
+            assert_eq!(asked(said).as_deref(), Some(day), "{said}");
+        }
+        for said in [
+            "what day is garbage day",
+            "what is the release date of the new kernel",
+            "what is it",
+            "what did i do today",
+            "date night ideas for friday",
+            "what's the day of the dead",
+            "which day did i install vlc",
+        ] {
+            assert_eq!(asked(said), None, "{said}");
+        }
     }
 
     #[test]

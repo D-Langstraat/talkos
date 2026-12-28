@@ -281,6 +281,10 @@ fn score(name: &str, table: &'static str, tell: bool) {
         set.and_then(|n| n.parse().ok()).unwrap_or(usual)
     };
     let (of, nth) = (part("OF", 1), part("NTH", 0));
+    // A file with the few to try again.
+    let only = std::env::var("ONLY").ok();
+    let only = only.and_then(|file| std::fs::read_to_string(file).ok());
+    let only = only.unwrap_or_default();
     let mut kinds: BTreeMap<&str, BTreeMap<Verdict, usize>> = BTreeMap::new();
     let mut all: BTreeMap<Verdict, usize> = BTreeMap::new();
     let mut waits = Vec::new();
@@ -288,6 +292,7 @@ fn score(name: &str, table: &'static str, tell: bool) {
         .iter()
         .enumerate()
         .filter(|(at, _)| at % of == nth)
+        .filter(|(_, ask)| only.is_empty() || only.lines().any(|line| line == ask.said))
     {
         let tried = try_it(ask, way());
         *kinds

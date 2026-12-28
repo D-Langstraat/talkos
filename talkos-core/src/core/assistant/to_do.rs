@@ -50,6 +50,15 @@ pub(super) enum Ask {
     Clear(String),
 }
 
+impl Ask {
+    pub(super) fn only_shows(&self) -> bool {
+        matches!(
+            self,
+            Self::WhatNow | Self::WhileGone | Self::Mine | Self::Lists
+        )
+    }
+}
+
 pub(super) fn understand(text: &str) -> Option<Ask> {
     let text = text.trim().trim_end_matches(['.', '!', '?']);
     let low = text.to_lowercase().replace('\u{2019}', "'");
@@ -146,16 +155,40 @@ pub(super) fn understand(text: &str) -> Option<Ask> {
     {
         return Some(Ask::Mine);
     }
-    if [
-        "show my lists",
-        "my lists",
-        "which lists do i have",
-        "what lists do i have",
-        "show me my lists",
-        "list my lists",
-    ]
-    .contains(&low.as_str())
-    {
+    // "Give me all my lists", in whatever words around it.
+    let of_lists = [
+        "show",
+        "me",
+        "my",
+        "all",
+        "the",
+        "lists",
+        "list",
+        "which",
+        "what",
+        "do",
+        "i",
+        "have",
+        "are",
+        "is",
+        "there",
+        "see",
+        "give",
+        "of",
+        "to",
+        "let",
+        "want",
+        "can",
+        "got",
+        "any",
+        "please",
+        "read",
+        "tell",
+        "everything",
+        "that",
+        "you",
+    ];
+    if has(&["lists"]) && has(&["my", "i"]) && only(&of_lists) {
         return Some(Ask::Lists);
     }
     if let Some(list) = list_in(&low) {

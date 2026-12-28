@@ -682,6 +682,16 @@ const LOOKS: &[Looks] = &[
         }),
     },
     Looks {
+        names: &["dconf"],
+        alone: "",
+        valued: "",
+        long: &[],
+        rest: Rest::Only(|w| {
+            w.first()
+                .is_some_and(|w| ["read", "list", "dump", "watch"].contains(w))
+        }),
+    },
+    Looks {
         names: &["apt"],
         alone: "an",
         valued: "",

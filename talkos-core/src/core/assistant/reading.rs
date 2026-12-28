@@ -146,6 +146,7 @@ pub(super) fn of(text: &str) -> Option<Reading> {
     let this_year = chrono::Datelike::year(&chrono::Local::now());
     rules! {
         false schedule::about_plans(text);
+        true to_do::understand(text).filter(to_do::Ask::only_shows);
         false to_do::understand(text);
         false schedule::understand(text);
         false make::understand(text, this_year);

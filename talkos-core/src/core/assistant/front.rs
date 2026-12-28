@@ -535,12 +535,26 @@ impl Assistant {
         {
             understood.wants = Wants::Look;
         }
+        // To look for it on the web is what somebody does who can't tell. He
+        // tells, and offers that himself where he doesn't know.
+        let is_a_search = |request: &str| {
+            use super::browser::{self, To};
+            matches!(browser::understand(request), Some(To::Search(..)))
+                || matches!(
+                    super::everyday::understand(request),
+                    Some(super::everyday::Everyday::WebSearch { .. })
+                )
+        };
+        if understood.wants == Wants::Talk && is_a_search(&understood.request) {
+            understood.request.clear();
+        }
         // "What date is it today" is known here to the letter, and no answer
         // from memory is better.
         let known_here = |reading: &reading::Reading| {
             reading.looks && reading::left_anywhere(text, reading).is_empty()
         };
-        if understood.wants == Wants::Talk && reading::of(text).as_ref().is_some_and(known_here) {
+        let only_answers = matches!(understood.wants, Wants::Talk | Wants::Look);
+        if only_answers && reading::of(text).as_ref().is_some_and(known_here) {
             return None;
         }
         // One of his looks, by its name and with every word used. A small model
