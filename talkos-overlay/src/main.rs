@@ -1995,6 +1995,10 @@ impl App {
             Message::FromMenu(say) => self.does(menu::Does::Leave(say)),
             Message::Calendar => {
                 let hide = self.hide_the_menu();
+                // The desktop does it at once, he only when it can't.
+                if windows::extension_runs() {
+                    return Task::batch([hide, in_background(|_| place("calendar"))]);
+                }
                 let say = "show the calendar under the time".to_string();
                 Task::batch([hide, self.pick(say, false)])
             }

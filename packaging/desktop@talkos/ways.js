@@ -8,13 +8,15 @@
 // leaves nothing of it.
 
 import Clutter from 'gi://Clutter';
+import GLib from 'gi://GLib';
 import St from 'gi://St';
 
 import {InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-// Two clicks within this many milliseconds are one double click.
-const TWICE = 400;
+// Two clicks within this many milliseconds are one double click, as in every
+// other window.
+const twice = () => Clutter.Settings.get_default()?.double_click_time ?? 400;
 
 const COLOR = /^#[0-9a-f]{6}$/i;
 
@@ -107,18 +109,41 @@ export class Ways {
     // One click opens what they chose, and two of them the other one, where
     // they want that.
     _pressedTime(menu, usual) {
-        const now = Date.now();
-        const twice = this._settings.get_boolean('time-twice') && now - (this._last ?? 0) < TWICE;
-        this._last = twice ? 0 : now;
-        const calendar = this._opensCalendar !== twice;
-        if (twice && calendar)
-            this._openSettings();
-        if (twice && !calendar && menu.isOpen)
-            menu.close();
-        if (calendar)
+        const two = this._settings.get_boolean('time-twice');
+        if (this._opensCalendar) {
+            this._opened = two ? Date.now() : 0;
             usual.call(menu);
-        else
+            return;
+        }
+        if (!two) {
             this._openSettings();
+            return;
+        }
+        // The settings wait for as long as a second click may come.
+        if (this._soon) {
+            this._notSoon();
+            usual.call(menu);
+            return;
+        }
+        this._soon = GLib.timeout_add(GLib.PRIORITY_DEFAULT, twice(), () => {
+            this._soon = 0;
+            this._openSettings();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    // An open calendar closes at a second click, whoever hears that one.
+    _closedAgain() {
+        const second = this._opened && Date.now() - this._opened < twice();
+        this._opened = 0;
+        if (second)
+            this._openSettings();
+    }
+
+    _notSoon() {
+        if (this._soon)
+            GLib.source_remove(this._soon);
+        this._soon = 0;
     }
 
     // 'names', 'arrows' or 'dots'.
@@ -270,17 +295,23 @@ export class Ways {
             });
             if (clock?.menu) {
                 this._injected.overrideMethod(clock.menu, 'toggle', usual => function () {
-                    if (ours._calendar || this.isOpen && !ours._settings.get_boolean('time-twice'))
+                    if (ours._calendar || this.isOpen)
                         usual.call(this);
                     else
                         ours._pressedTime(this, usual);
                 });
+                clock.menu.connectObject('open-state-changed', (_, open) => {
+                    if (!open)
+                        this._closedAgain();
+                }, this);
             }
             clock?._clockDisplay?.connectObject('notify::text', () => this._dress(), this);
         } else {
             this._injected?.clear();
             this._injected = null;
             clock?._clockDisplay?.disconnectObject(this);
+            clock?.menu?.disconnectObject(this);
+            this._notSoon();
             Main.panel.remove_style_class_name('talkos-bar');
         }
         this._placeGear();

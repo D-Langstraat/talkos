@@ -1212,6 +1212,12 @@ export default class TalkosDesktop extends Extension {
             if (window && !window.minimized && !window.fullscreen && !isMaximized(window))
                 this._stayClear(window);
         }, this);
+        // A menu that took its time was still pressed for: it comes up, and
+        // no message says that it is ready.
+        global.display.connectObject('window-demands-attention', (_, window) => {
+            if (isMenu(window))
+                Main.activateWindow(window);
+        }, this);
     }
 
     // Our window and its menu, for as long as they are open.

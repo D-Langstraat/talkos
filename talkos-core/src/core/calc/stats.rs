@@ -163,7 +163,7 @@ pub fn describe(values: &[f64], how: Like) -> Is<Described> {
     sorted.sort_by(f64::total_cmp);
     let n = count(values);
     let squares = squares(values);
-    let variance = (values.len() > 1).then(|| squares / (n - 1.0));
+    let variance = (values.len() > 1).then_some(squares / (n - 1.0));
     let spread = variance.map(f64::sqrt);
     let at = |part: f64| percentile(&sorted, part, how).map(|(value, _)| value);
     let quarters = (at(0.25)?, at(0.75)?);
