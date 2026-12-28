@@ -203,6 +203,14 @@ fn gap_in(said: &str, request: &str) -> Option<Gap> {
 
 /// "Open my folder", said by him.
 fn as_he_asks(request: &str) -> String {
+    // "Don't let apps know where I am" is "not let apps know where you are".
+    let request = match request.strip_prefix("don't ") {
+        Some(rest) => format!("not {rest}"),
+        None => request.to_string(),
+    };
+    let request = request
+        .replace(" i am", " you are")
+        .replace(" i'm", " you're");
     let words = request.split(' ').map(|word| match word {
         "my" => "your",
         "me" => "you",

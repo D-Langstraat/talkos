@@ -27,6 +27,7 @@ use super::sure;
 use super::work::Job;
 use super::Progress;
 use crate::core::ai_router::LlmChatMessage;
+use crate::core::desktop::preferences;
 use crate::core::text::is_typo_of;
 
 /// One request for each thing I can do. What stands in braces is an example,
@@ -469,6 +470,9 @@ impl Assistant {
         let facts = self.ways_to_ask_the_canon(true);
         let mut texts: Vec<String> = my_data::ways_to_ask().map(|(ask, _, _)| ask).collect();
         texts.extend(facts.iter().map(|way| way.text.clone()));
+        // "Others can read my messages while it's locked" is a setting.
+        let settings = || preferences::tellings().map(|(_, said)| said);
+        texts.extend(settings().map(str::to_string));
         texts.push(text.to_string());
         self.read_meanings(&texts)?;
         let own = self.meanings.0.get(text)?.clone();
@@ -477,7 +481,9 @@ impl Assistant {
         }
         let fact = facts
             .iter()
-            .filter_map(|way| Some(likeness(&own, self.meanings.0.get(&way.text)?)))
+            .map(|way| way.text.as_str())
+            .chain(settings())
+            .filter_map(|text| Some(likeness(&own, self.meanings.0.get(text)?)))
             .fold(0.0, f32::max);
         self.about_data(&own, text, fact)
     }
@@ -588,6 +594,13 @@ impl Assistant {
             .is_none_or(|near| near >= NEAR_ENOUGH)
     }
 
+    /// "Install updates by itself" is not much like "update from the folder".
+    pub(super) fn is_much_like(&mut self, text: &str, request: &str) -> bool {
+        const MUCH: f32 = 0.65;
+        self.how_close(text, request)
+            .is_none_or(|near| near >= MUCH)
+    }
+
     /// How close the meanings of these two are. None without a way to tell.
     pub(super) fn how_close(&mut self, text: &str, request: &str) -> Option<f32> {
         let both = [text.to_string(), request.to_string()];
@@ -598,6 +611,74 @@ impl Assistant {
         // What they said isn't kept.
         self.meanings.0.remove(text);
         near
+    }
+
+    /// The settings that lie closest to it in meaning, closest first: "the
+    /// evening screen is too orange" has no word of "night light". Only those
+    /// that lie very close, or closer than what it was taken for.
+    pub(super) fn settings_near(&mut self, text: &str, taken_for: &str) -> Vec<&'static str> {
+        const CLOSE: f32 = 0.58;
+        // As close as this it is worth a look, whatever it was taken for.
+        const VERY_CLOSE: f32 = 0.75;
+        const MOST: usize = 5;
+        let theirs = [text.to_string(), taken_for.to_string()];
+        let there = preferences::tellings().map(|(_, said)| said.to_string());
+        let theirs = theirs.into_iter().filter(|text| !text.is_empty());
+        let texts: Vec<String> = theirs.chain(there).collect();
+        if self.read_meanings(&texts).is_none() {
+            return Vec::new();
+        }
+        let known = |text: &str| self.meanings.0.get(text);
+        let to = |said: &str| match (known(text), known(said)) {
+            (Some(a), Some(b)) => likeness(a, b),
+            _ => 0.0,
+        };
+        let least = match taken_for.is_empty() {
+            true => CLOSE,
+            false => CLOSE.max(to(taken_for).min(VERY_CLOSE)),
+        };
+        let mut best: Vec<(f32, &'static str)> = Vec::new();
+        for (name, said) in preferences::tellings() {
+            let near = to(said);
+            match best.last_mut().filter(|(_, last)| *last == name) {
+                Some(last) => last.0 = last.0.max(near),
+                None => best.push((near, name)),
+            }
+        }
+        best.retain(|(near, _)| *near > least);
+        best.sort_by(|a, b| b.0.total_cmp(&a.0));
+        // What they said isn't kept.
+        self.meanings.0.remove(text);
+        best.into_iter().take(MOST).map(|(_, name)| name).collect()
+    }
+
+    /// Whether that setting may be what this is about at all. "Turn on the
+    /// long-term updates" is nothing like "error reports", and to be asked
+    /// about those is worse than to hear that it can't be done.
+    pub(super) fn may_be_about(&mut self, text: &str, setting: &str) -> bool {
+        const AT_ALL: f32 = 0.55;
+        self.how_close_to(text, setting)
+            .is_none_or(|near| near >= AT_ALL)
+    }
+
+    /// The closest of everything that is said about a setting.
+    fn how_close_to(&mut self, text: &str, setting: &str) -> Option<f32> {
+        preferences::tellings()
+            .filter(|(name, _)| *name == setting)
+            .filter_map(|(_, said)| self.how_close(text, said))
+            .reduce(f32::max)
+    }
+
+    /// "Go to sleep after 20 minutes on battery" was taken for a timer, and
+    /// one of the settings says it far better than that.
+    pub(super) fn is_far_from(&mut self, text: &str, taken_for: &str, setting: &str) -> bool {
+        const CLEARLY: f32 = 0.08;
+        let of_setting = self.how_close_to(text, setting).unwrap_or_default();
+        let of_taken = match taken_for.is_empty() {
+            true => Some(0.0),
+            false => self.how_close(text, taken_for),
+        };
+        of_setting >= 0.75 && of_taken.is_some_and(|taken| of_setting >= taken + CLEARLY)
     }
 
     fn read_meanings(&mut self, texts: &[String]) -> Option<()> {
@@ -766,6 +847,7 @@ mod tests {
         let canon = about::ways(&CanonResolver::new(), &initialize_paco_canon());
         let mut all: Vec<String> = requests
             .chain(ways.map(|(ask, _)| ask.to_string()))
+            .chain(preferences::tellings().map(|(_, said)| said.to_string()))
             .chain(my_data::ways_to_ask().map(|(ask, _, _)| ask))
             .chain(canon.into_iter().map(|way| way.text))
             .collect();

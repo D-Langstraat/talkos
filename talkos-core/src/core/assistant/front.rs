@@ -30,10 +30,13 @@ use super::schedule;
 use super::slips;
 use super::so_now;
 use super::understand::exactly;
+use super::which_setting::Meant;
 use super::work::Job;
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::calc::explained;
 use crate::core::desktop::apps::Found;
+use crate::core::desktop::{panels, preferences};
+use crate::core::text::is_typo_of;
 use crate::core::ways::How;
 use crate::t;
 use std::time::{Duration, Instant};
@@ -107,6 +110,14 @@ fn only_asks(text: &str) -> bool {
     let low = text.trim().to_lowercase();
     let mut words = low.split(|c: char| !c.is_alphanumeric() && c != '\'');
     let first = words.next().unwrap_or_default();
+    // "When the battery is low, slow down" says when to do it.
+    const ASKED: &[&str] = &[
+        "is", "are", "was", "were", "does", "do", "did", "has", "have", "had", "will", "would",
+        "can", "could", "should", "to", "am", "s", "exactly", "else", "on", "in", "about",
+    ];
+    if ["when", "where"].contains(&first) && !low.contains('?') {
+        return words.next().is_none_or(|next| ASKED.contains(&next));
+    }
     [
         "is", "are", "was", "were", "does", "do", "did", "has", "have", "should", "why", "which",
         "how", "what", "what's", "who", "when", "where", "am",
@@ -154,6 +165,82 @@ fn is_only_an_example(request: &str, said: &[&str]) -> bool {
     made_up && how_to_read().contains(request)
 }
 
+/// "Always have 4 workspaces" is more than a switch for all workspaces does. It
+/// may still be the one they mean, and that is a question.
+fn leaves_a_number_out(way: &str, said: &str) -> bool {
+    let is_one = |word: &str| {
+        let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+        !word.is_empty() && word.chars().all(|c| c.is_ascii_digit())
+    };
+    said.split_whitespace().any(is_one) && !way.contains(|c: char| c.is_ascii_digit())
+}
+
+/// "At 5 pm" from one of the examples, for somebody who spoke of no time and
+/// of no number at all.
+fn has_a_number_nobody_said(request: &str, said: &[&str]) -> bool {
+    const AMOUNTS: &[&str] = &[
+        "one",
+        "two",
+        "three",
+        "four",
+        "five",
+        "six",
+        "seven",
+        "eight",
+        "nine",
+        "ten",
+        "eleven",
+        "twelve",
+        "fifteen",
+        "twenty",
+        "thirty",
+        "forty",
+        "fifty",
+        "sixty",
+        "hundred",
+        "thousand",
+        "half",
+        "quarter",
+        "third",
+        "couple",
+        "few",
+        "dozen",
+        "once",
+        "twice",
+        "double",
+        "full",
+        "max",
+        "maximum",
+        "noon",
+        "midnight",
+        "morning",
+        "afternoon",
+        "evening",
+        "night",
+        "tonight",
+        "lunch",
+        "hour",
+        "hourly",
+        "minute",
+        "daily",
+        "weekly",
+    ];
+    let said = said.join(" ").to_lowercase();
+    let speaks_of_one = said.contains(|c: char| c.is_ascii_digit())
+        || said
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| AMOUNTS.contains(&word));
+    if speaks_of_one {
+        return false;
+    }
+    let shown = how_to_read();
+    let words: Vec<&str> = request.split_whitespace().collect();
+    words.windows(2).any(|pair| {
+        pair[1].starts_with(|c: char| c.is_ascii_digit())
+            && shown.contains(&format!(" {} {}", pair[0], pair[1]))
+    })
+}
+
 /// Whether an order has every word in it that says something.
 fn says_all_of(request: &str, text: &str) -> bool {
     const SMALL: &[&str] = &[
@@ -171,6 +258,17 @@ fn says_all_of(request: &str, text: &str) -> bool {
     let there = words(request);
     let said = words(text);
     !said.is_empty() && said.iter().all(|word| there.contains(word))
+}
+
+/// Their sentence, with each slip of the finger as the request has the word.
+fn spelled_like(text: &str, request: &str) -> String {
+    let there: Vec<String> = request.split_whitespace().map(str::to_lowercase).collect();
+    let words = text.split_whitespace().map(|word| {
+        let word = word.to_lowercase();
+        let right = there.iter().find(|right| is_typo_of(&word, right));
+        right.cloned().unwrap_or(word)
+    });
+    words.collect::<Vec<_>>().join(" ")
 }
 
 pub(super) fn is_small(word: &str) -> bool {
@@ -514,6 +612,44 @@ impl Assistant {
         {
             understood.wants = Wants::Act;
         }
+        // What a rule reads with every word of theirs says more than a shorter
+        // copy: "open music with that player from now on" and not "open music",
+        // "make this one my default browser" and not "change my browser".
+        let whole = |text: &str| {
+            reading::of(text).filter(|r| !r.looks && reading::left_anywhere(text, r).is_empty())
+        };
+        // One that has it all, spelled right, is no shorter.
+        let spelled = spelled_like(text, &understood.request);
+        if understood.wants == Wants::Act && !says_all_of(&understood.request, &spelled) {
+            let theirs = whole(text);
+            let read = reading::of(&understood.request);
+            let same_rule = theirs
+                .as_ref()
+                .zip(read.as_ref())
+                .is_some_and(|(theirs, read)| theirs.rule == read.rule);
+            let says_it_all = same_rule || says_all_of(text, &understood.request);
+            // And it says more than something that isn't much like it.
+            if theirs.is_some()
+                && theirs != read
+                && self.knows(text)
+                && (says_it_all || !self.is_much_like(text, &understood.request))
+            {
+                understood.request = text.to_string();
+            }
+        }
+        // A time that nobody named is asked for and not made up.
+        if understood.wants == Wants::Act
+            && has_a_number_nobody_said(&understood.request, &[&before, text])
+        {
+            if self.knows(text) {
+                understood.request = text.to_string();
+            } else if self.is_much_like(text, &understood.request) {
+                return Some(self.ask_whether(text, understood.request));
+            } else {
+                // Only one of the examples, for want of anything better.
+                understood.wants = Wants::Cannot;
+            }
+        }
         // For tomorrow is not for now, and their own words say when.
         if understood.wants == Wants::Act && schedule::loses_the_time(text, &understood.request) {
             understood.request = text.to_string();
@@ -589,7 +725,62 @@ impl Assistant {
         {
             return None;
         }
+        // Ubuntu has more settings than the list that it was read with.
+        let may_be_one = match understood.wants {
+            Wants::Act | Wants::Part | Wants::Cannot => true,
+            Wants::Look => !only_asks(text),
+            // "Never go to sleep when plugged in" is said like a rule for life.
+            Wants::Talk | Wants::Plan => {
+                !only_asks_all_along(text)
+                    && !asks_for_advice(text)
+                    && !asks_for_help(text)
+                    && (preferences::names_one(text)
+                        || might_be_an_order(text)
+                            && panels::named(text).is_some_and(|name| name.contains(' '))
+                        // "The scroll bars keep disappearing on me."
+                        || !self.settings_near(text, "").is_empty())
+            }
+        };
+        // "The page goes up when I want it down" was once taken for a sum.
+        let counts = is_worked_out && text.contains(|c: char| c.is_ascii_digit());
+        if may_be_one && !counts {
+            let nothing_else =
+                understood.wants == Wants::Cannot || !self.knows(&understood.request);
+            let sure = understood.wants == Wants::Act;
+            match self.which_setting(text, &understood.request, nothing_else, sure, progress) {
+                Some(Meant::Change(way)) if leaves_a_number_out(&way, text) => {
+                    return Some(self.ask_whether(text, way));
+                }
+                Some(Meant::Change(way)) => {
+                    understood = Understood {
+                        wants: Wants::Act,
+                        request: way,
+                    };
+                }
+                Some(Meant::On(page)) => {
+                    // "There's paper stuck in the printer" wants no settings.
+                    let told = match might_be_an_order(text) {
+                        true => None,
+                        false => self.help_with(text, progress),
+                    };
+                    return Some(told.unwrap_or_else(|| self.open_page(&page, text)));
+                }
+                Some(Meant::IsSo(reply)) => return Some(*reply),
+                Some(Meant::Neither) => understood.wants = Wants::Cannot,
+                None => {}
+            }
+        }
         let Understood { wants, request } = understood;
+        // What Ubuntu's own help has a page about, unless there is something
+        // to find out about this computer first.
+        let only_programs = lookups::read(&request)
+            .iter()
+            .all(|look| matches!(look, lookups::Lookup::Programs(_)));
+        if matches!(wants, Wants::Talk | Wants::Plan | Wants::Cannot) && only_programs {
+            if let Some(told) = self.help_with(text, progress) {
+                return Some(told);
+            }
+        }
         // A word that nobody knows says what to do, or he took it for this
         // before and was wrong: asked once, and known from then on.
         let new = self.new_word_in(text, &request).is_some();
@@ -612,6 +803,7 @@ impl Assistant {
                 if !only_asks_all_along(text)
                     && !asks_for_advice(text)
                     && !request.is_empty()
+                    && lookups::read(&request).is_empty()
                     && self.knows(&request)
                     && !looks(&request) =>
             {
@@ -1186,6 +1378,30 @@ mod tests {
     }
 
     #[test]
+    fn a_time_that_nobody_named_is_made_up() {
+        let shown = "remind me at 5 pm to stretch";
+        assert!(leaves_a_number_out(
+            "turn sounds on",
+            "play a sound 3 times"
+        ));
+        assert!(!leaves_a_number_out("dim after 5 minutes", "dim after 5"));
+        assert!(!leaves_a_number_out("turn wifi on", "turn on my wifi6"));
+        assert!(has_a_number_nobody_said(
+            shown,
+            &["", "remind me to stretch"]
+        ));
+        assert!(!has_a_number_nobody_said(shown, &["", "stretch at five"]));
+        assert!(!has_a_number_nobody_said(
+            shown,
+            &["what's on at 5?", "remind me to go"]
+        ));
+        assert!(!has_a_number_nobody_said(
+            "set the volume to 99%",
+            &["", "louder than ever"]
+        ));
+    }
+
+    #[test]
     fn the_nearest_thing_may_be_what_they_said() {
         let near = "get me a picture of a windmill";
         assert!(says_all_of(near, "can you find me a picture of a windmill"));
@@ -1233,6 +1449,9 @@ mod tests {
 
     #[test]
     fn a_question_is_known_by_how_it_is_built() {
+        assert!(only_asks("when was the last update"));
+        assert!(only_asks("when the shop opens?"));
+        assert!(!only_asks("when the battery is low slow things down"));
         for asks in ["is it on", "What's running?", "should i turn it off"] {
             assert!(only_asks(asks), "{asks}");
         }
