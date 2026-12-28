@@ -524,6 +524,13 @@ impl Assistant {
         Some((all.pop()?, after))
     }
 
+    /// When something last got its newest version, in words.
+    pub(super) fn last_time_updated(&mut self) -> Option<String> {
+        let all = runs(&self.run_quietly(LOG).stdout);
+        let last = all.iter().rev().find(|run| run.ended && run.newer > 0)?;
+        Some(when_in_words(last))
+    }
+
     fn did_it_update(&mut self) -> Reply {
         let Some((run, _)) = self.last_update() else {
             return Reply::say(t!("upkeep.there_was_no_update_this_month"))

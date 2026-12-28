@@ -717,6 +717,10 @@ impl Assistant {
         reply
     }
 
+    pub(super) fn last_time_backed_up(&self) -> Option<DateTime<Local>> {
+        self.backup_state().done
+    }
+
     fn about_the_backup(&self, state: &State) -> Reply {
         if state.working {
             return Reply::say(t!("backup.at_it"));
