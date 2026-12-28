@@ -193,7 +193,16 @@ pub fn clear_all() -> Result<(), String> {
     super::keys::remove()
 }
 
-fn remove(path: &Path) -> Result<(), String> {
+/// A file, and what programs put beside it for a while.
+pub fn with_what_lies_beside(path: &Path) -> Vec<PathBuf> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let beside = BESIDE
+        .iter()
+        .map(|end| path.with_file_name(format!("{name}{end}")));
+    std::iter::once(path.to_path_buf()).chain(beside).collect()
+}
+
+pub(super) fn remove(path: &Path) -> Result<(), String> {
     let removed = if path.is_dir() {
         std::fs::remove_dir_all(path)
     } else {
@@ -416,7 +425,7 @@ fn drop_lines(goes: &dyn Fn(&str) -> bool) -> std::io::Result<()> {
     Ok(())
 }
 
-fn size(path: &Path) -> u64 {
+pub(super) fn size(path: &Path) -> u64 {
     if !path.is_dir() {
         return std::fs::metadata(path).map_or(0, |m| m.len());
     }

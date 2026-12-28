@@ -4,6 +4,8 @@
 pub mod client;
 mod closes;
 mod corner;
+pub mod deleting;
+pub mod exporting;
 mod looked_at;
 pub mod off_disk;
 mod on_air;

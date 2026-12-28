@@ -148,7 +148,7 @@ pub fn must_ask(
     agreed: &Agreed,
 ) -> bool {
     if rating.is_destructive() {
-        return true;
+        return author != Author::User || !rating.asks_for_itself();
     }
     if asking == Asking::More {
         return rating.needs_confirmation();
@@ -179,6 +179,22 @@ mod tests {
             agreed.add(command);
         }
         must_ask(command, &assess(command), author, asking, &agreed)
+    }
+
+    /// Paco can write it down, and no yes from before ever covers it.
+    #[test]
+    fn what_is_kept_is_only_deleted_by_whoever_it_is_about() {
+        let line = "talkos delete chats web-lookups";
+        for how in EVERY_WAY {
+            assert!(asks(line, Author::Paco, how, &[line]), "{how:?}");
+            assert!(!asks(line, Author::User, how, &[]), "{how:?}");
+            for more in [
+                "talkos delete everything && rm -r Documents",
+                "sudo talkos delete chats",
+            ] {
+                assert!(asks(more, Author::User, how, &[more]), "{more}");
+            }
+        }
     }
 
     #[test]

@@ -21,6 +21,7 @@ use talkos_core::core::undo::{Hand, UndoLog};
 use talkos_service::client::{Client, Now, Updated};
 use talkos_service::setup::{bash_hook, Setup};
 use talkos_service::terminal;
+use talkos_service::{deleting, exporting};
 
 const USAGE: &str = "\
 talkos                  talk to your computer
@@ -29,6 +30,8 @@ talkos --setup          bind the quick key (add --minimal for the clean screen)
 talkos --bare on|off    hide or show the top bar, the dock and the icons at once
 talkos --remove         put the desktop back the way it was
 talkos --check          see what is working
+talkos delete <boxes>   delete what it keeps, like: talkos delete chats web-lookups
+talkos export [boxes]   a copy in a folder on your desktop, or one locked file with --locked
 talkos --fresh          forget this computer's chats, facts and logs
 talkos --terminal       a shell whose output TalkOS can see
 talkos --shell-hook     print the Bash code that starts one in every terminal";
@@ -70,7 +73,9 @@ fn main() {
         ["--bare", "off"] => desktop().usual_look(),
         ["--remove"] => desktop().remove(),
         ["--check"] => check(),
-        ["--fresh", rest @ ..] => fresh(rest.contains(&"--yes")),
+        ["delete", rest @ ..] if deleting::means_the_boxes(rest) => deleting::run(rest),
+        ["export", rest @ ..] if exporting::means_the_boxes(rest) => exporting::run(rest),
+        ["--fresh"] => fresh(),
         ["--terminal"] => std::process::exit(terminal::run(&paths::socket_path())),
         ["--shell-hook"] => {
             print!("{}", bash_hook());
@@ -540,22 +545,15 @@ fn check() -> Result<(), String> {
 
 /// Start over, for a demo or a new owner. Desktop settings go back to how they
 /// were; how TalkOS itself is set, and the models, stay.
-fn fresh(sure: bool) -> Result<(), String> {
-    if !sure {
-        let folder = format!("{}", paths::data_dir().display());
-        println!(
-            "{}\n  {}",
-            t!("talkos.this_deletes_everything", folder = folder),
-            talkos_core::core::stores::list().join("\n  ")
-        );
-        print!("{}", t!("talkos.type_fresh"));
-        let _ = std::io::stdout().flush();
-        let mut line = String::new();
-        let _ = std::io::stdin().read_line(&mut line);
-        if line.trim() != "fresh" {
-            println!("{}", t!("talkos.left_alone"));
-            return Ok(());
-        }
+fn fresh() -> Result<(), String> {
+    let folder = paths::data_dir().display().to_string();
+    println!(
+        "{}\n  {}",
+        t!("talkos.this_deletes_everything", folder = folder),
+        talkos_core::core::stores::list().join("\n  ")
+    );
+    if !deleting::it_is_them() {
+        return Err(t!("talkos.left_alone").to_string());
     }
     let service = |verb: &str| {
         let _ = std::process::Command::new("systemctl")

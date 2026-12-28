@@ -5,11 +5,11 @@ Everything here works with no network and no microphone. Only step 8 needs a mod
 ## Before
 
 ```bash
-talkos --fresh --yes
+talkos --fresh
 mkdir -p ~/Documents && echo "Book the room. Bring the laptop." > ~/Documents/notes.txt
 ```
 
-`--fresh` clears chats, facts and logs. Settings and models stay. Then type `take your own desktop`, if TalkOS is still a window among the others. From then on it has the desktop in the middle, web pages have the one on its left, and everything else opens on a usual one on its right. Open one terminal there and leave it on the screen.
+`--fresh` clears chats, facts and logs, and asks for the password first. Settings and models stay. Then type `take your own desktop`, if TalkOS is still a window among the others. From then on it has the desktop in the middle, web pages have the one on its left, and everything else opens on a usual one on its right. Open one terminal there and leave it on the screen.
 
 To show an update without a network, fetch it the evening before and install nothing until the show:
 
@@ -45,11 +45,11 @@ If that lists nothing, leave the update out.
 
 8. **With a model.** Type `df -h`, then ask `which one is nearly full?`. He answers from what was just printed. Then ask something open, like `why does a full disk make a computer slow?`. Try it beforehand on the computer you'll show it on, because a computer without a graphics card can take a while. The line at the bottom says which model answered, and that it was local.
 
-9. **It is yours.** `what do you store?` lists every place. `how long do you keep my chats?`, then `delete my data`, and press **Yes**.
+9. **It is yours.** `what do you store?` lists every place. `how long do you keep my chats?`, then `delete my data`: tick a box, and it asks for the password.
 
 ## If something goes wrong
 
 - The window doesn't open: `talkos --check` says which part isn't ready. `talkos` in the terminal does everything the window does.
 - A model answer is slow: go on talking. Only step 8 uses one.
 - Someone wants to see it as a window: `go back to being a window`, and `take your own desktop` brings the three back.
-- Start over at any time with `talkos --fresh --yes`.
+- Start over at any time with `talkos --fresh`.

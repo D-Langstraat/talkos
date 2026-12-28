@@ -151,12 +151,15 @@ fn facts_survive_the_service_being_killed() {
     let (_, said) = service.talkos(&["where did I say the spare key is?"]);
     assert!(said.contains("under the blue pot"), "{said}");
 
-    let (ok, _) = service.talkos(&["--fresh", "--yes"]);
-    assert!(ok);
+    // No word in the place of the password. Where the tests run as root there
+    // is nobody to ask, and then everything goes.
+    let (ok, said) = service.talkos(&["--fresh", "--yes"]);
+    assert!(!ok, "{said}");
+    let (gone, _) = service.talkos(&["--fresh"]);
     service.stop();
     service.run();
     let (_, said) = service.talkos(&["what do you know about me"]);
-    assert!(!said.contains("blue pot"), "{said}");
+    assert_eq!(said.contains("blue pot"), !gone, "{said}");
 }
 
 #[test]

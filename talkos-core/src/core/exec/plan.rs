@@ -229,11 +229,16 @@ impl Plan {
                     }),
                 },
             };
-            journal.append(&Record {
+            // What just emptied the list of commands leaves no line in it.
+            let went = crate::core::boxes::went_just_now(crate::core::boxes::Kind::Commands);
+            let record = Record {
                 typed: self.instead_of.clone(),
                 by_hand: self.line.clone().filter(|_| steps.is_empty()),
                 ..Record::new(command, cwd, &outcome)
-            });
+            };
+            if !went {
+                journal.append(&record);
+            }
             let failed = !outcome.success();
             // The part in front may have brought it within one line.
             let again = (failed && meant.is_empty())

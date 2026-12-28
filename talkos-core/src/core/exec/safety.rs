@@ -45,6 +45,8 @@ pub enum Risk {
     Forbidden,
 }
 
+/// `talkos delete chats`. It asks for the password itself, every time.
+pub const FORGETS: &str = "it deletes what TalkOS keeps about you, for good";
 /// Nobody loses a file by it, and it is still not theirs to do unasked.
 pub const TURNS_OFF: &str = "it turns off or restarts the computer";
 
@@ -117,6 +119,12 @@ impl Assessment {
     /// Changes anything at all.
     pub fn needs_confirmation(&self) -> bool {
         self.sudo || self.risk >= Risk::Undoable
+    }
+
+    /// All that it does is ask for the password and delete, so a question in
+    /// front of it would be the same one twice.
+    pub fn asks_for_itself(&self) -> bool {
+        self.reasons == [FORGETS] && !self.sudo && !self.unsure && !self.leaves
     }
 
     pub fn is_destructive(&self) -> bool {
@@ -539,6 +547,7 @@ fn assess_words(words: &[Word], fed: &[Fed], depth: usize, out: &mut Findings) {
             "it destroys files so they can't be recovered",
         ),
         "truncate" => out.add(Risk::Destructive, "it cuts files short"),
+        "talkos" if has("delete") || has("--fresh") => out.add(Risk::Destructive, FORGETS),
         "dd" => match texts.iter().find_map(|t| t.strip_prefix("of=")) {
             Some(t) if is_disk_device(t) => out.add(
                 Risk::Forbidden,
