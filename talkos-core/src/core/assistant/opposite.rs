@@ -86,7 +86,6 @@ impl Intent {
             Intent::TakeOut(_)
             | Intent::Power(_)
             | Intent::RestartTalkos
-            | Intent::Nuke
             | Intent::Forget(_)
             | Intent::ForgetFolder(_)
             | Intent::NewChat => WayBack::None,
@@ -117,6 +116,7 @@ impl Intent {
             | Intent::WhatYouKnow
             | Intent::WhatFrustratedThem
             | Intent::ShowStores
+            | Intent::Boxes(_)
             | Intent::WhichSettings
             | Intent::WhatYouRan
             | Intent::AskCloud(_)

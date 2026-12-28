@@ -269,6 +269,8 @@ pub struct Brain {
     pub(super) share_personal: bool,
     /// They chose the cloud, and want a question each time all the same.
     pub(super) asks_first: bool,
+    /// They said no to the cloud for this one, so the model here does it.
+    pub(super) here_this_time: bool,
     /// Why the model here didn't answer the last question, when it was asked.
     pub(super) why_not_here: Option<String>,
     /// The last answer from the cloud was to a question with nothing of theirs
@@ -298,6 +300,7 @@ impl Brain {
             said_wrong: Mutex::default(),
             share_personal: settings.cloud.share_personal_context,
             asks_first: settings.cloud.ask_first,
+            here_this_time: false,
             why_not_here: None,
             nothing_went_along: false,
             context_tokens: settings.local.context_tokens,
@@ -353,7 +356,12 @@ impl Brain {
     /// the model here none, or nobody could tell who it was that answered. A
     /// private chat is never part of that.
     pub(super) fn thinks_there(&self) -> bool {
-        self.mode == AiMode::Cloud && !self.private
+        self.mode == AiMode::Cloud && !self.private && !self.here_this_time
+    }
+
+    /// Whether a no to the cloud leaves somebody who can do it.
+    pub(super) fn could_do_it_here(&self) -> bool {
+        self.local.is_some() && self.why_not_here.is_none()
     }
 
     /// They chose the cloud, and it stays out of this chat all the same.
@@ -368,7 +376,7 @@ impl Brain {
 
     /// Whether the next question goes to the model in the cloud.
     pub(super) fn asks_the_cloud(&self) -> bool {
-        let there = self.cloud_this_time || self.mode == AiMode::Cloud && !self.private;
+        let there = self.cloud_this_time || self.thinks_there();
         there && self.cloud.is_some()
     }
 
@@ -415,6 +423,7 @@ impl Brain {
         on_text: &mut dyn FnMut(&str),
     ) -> Result<Answer, NoAnswer> {
         let started = Instant::now();
+        self.why_not_here = None;
         let request = LlmRequest {
             request_id: uuid::Uuid::new_v4().to_string(),
             messages: Some(with_the_rule(question.task, question.messages.clone())),
@@ -441,7 +450,7 @@ impl Brain {
             return Err(NoAnswer::NeedsConsent(personal));
         }
         let here_first = match self.private {
-            _ if stays => true,
+            _ if stays || self.here_this_time => true,
             _ if self.cloud_this_time => false,
             true => !agreed || self.cloud.is_none(),
             false => self.mode != AiMode::Cloud,
@@ -460,7 +469,7 @@ impl Brain {
                         took_ms: started.elapsed().as_millis() as u64,
                     });
                 }
-                Err(reason) if self.mode == AiMode::Local || stays => {
+                Err(reason) if self.mode == AiMode::Local || stays || self.here_this_time => {
                     return Err(NoAnswer::Unavailable(reason))
                 }
                 Err(reason) => why_not_local = Some(reason),

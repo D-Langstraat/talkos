@@ -98,7 +98,7 @@ pub enum Intent {
     /// "Show me what you ran."
     WhatYouRan,
     /// Delete all of it.
-    Nuke,
+    Boxes(super::your_boxes::Page),
     /// Forget what matches these words; empty means everything.
     Forget(String),
     SetMode(AiMode),

@@ -329,7 +329,10 @@ pub(super) fn wavers(text: &str) -> bool {
         said.strip_prefix(*start)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
     };
-    text.trim_end().ends_with('?') || STARTS.iter().any(starts)
+    // "Sure, tomorrow", "yes if it's safe": half a yes, and no name either.
+    let half_a_yes = said.split(' ').next().is_some_and(|w| YES.contains(&w))
+        && said.split(' ').any(|w| HEDGES.contains(&w));
+    text.trim_end().ends_with('?') || half_a_yes || STARTS.iter().any(starts)
 }
 
 /// An answer to "to the trash, or for good?"

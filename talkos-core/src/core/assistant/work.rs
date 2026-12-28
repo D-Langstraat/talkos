@@ -333,6 +333,8 @@ pub struct Job {
     no_way_back: bool,
     /// The user has agreed that output of this job may go to the cloud.
     agreed: bool,
+    /// They said no to that, so the model here goes on with it.
+    here: bool,
     /// Why the last idea couldn't work here.
     turned_down: Option<String>,
     /// The steps the user has said yes to.
@@ -404,6 +406,16 @@ impl Job {
     }
 
     /// The step that waits for a yes.
+    /// The same job without the cloud, when it was only waiting for a yes to
+    /// that.
+    pub(super) fn done_here(mut self) -> Option<Self> {
+        if !self.agreed || self.next.is_some() || self.here {
+            return None;
+        }
+        (self.agreed, self.here) = (false, true);
+        Some(self)
+    }
+
     pub fn waiting(&self) -> Option<&Plan> {
         self.next.as_ref()
     }
@@ -580,9 +592,16 @@ impl Assistant {
     pub(super) fn work_on(
         &mut self,
         session: &mut Session,
-        mut job: Job,
+        job: Job,
         progress: OnProgress,
     ) -> Reply {
+        self.brain.here_this_time = job.here;
+        let reply = self.go_on_with(session, job, progress);
+        self.brain.here_this_time = false;
+        reply
+    }
+
+    fn go_on_with(&mut self, session: &mut Session, mut job: Job, progress: OnProgress) -> Reply {
         if let Some(reply) = self.without_bash() {
             return reply;
         }
@@ -625,14 +644,14 @@ impl Assistant {
                     Ok(answer) => answer,
                     Err(NoAnswer::NeedsConsent(_)) => {
                         let host = self.brain.cloud.as_ref().map_or("the cloud", |c| c.host());
-                        let reply = Reply::ask(
-                            match self.brain.why_not_here.is_some() {
-                                true => t!("work.the_model_on_this_computer_isnt", host = host),
-                                false => t!("work.sends_what_they_show", host = host),
-                            },
-                            "yes",
-                        )
-                        .details(redact(&job.done.join("\n")));
+                        let mut says = match self.brain.why_not_here.is_some() {
+                            true => t!("work.the_model_on_this_computer_isnt", host = host),
+                            false => t!("work.sends_what_they_show", host = host),
+                        };
+                        if self.brain.could_do_it_here() {
+                            says = [&says, t!("work.or_the_one_here")].join(" ");
+                        }
+                        let reply = Reply::ask(says, "yes").details(redact(&job.done.join("\n")));
                         job.agreed = true;
                         session.pending = Some(Pending::Job(Box::new(job)));
                         return reply;
@@ -880,6 +899,7 @@ impl Assistant {
                             .iter()
                             .all(|r| can_come_back(r, &self.cwd(session)));
                     let gets = there.iter().find(|one| one.to.is_some());
+                    let only_again = nothing_to_undo(&command);
                     let undo = if let Some(one) = gets {
                         &t!("work.it_gets_one_from", host = one.host)
                     } else if let Some(one) = there.first() {
@@ -888,6 +908,8 @@ impl Assistant {
                         t!("work.it_only_looks_but_it_needs")
                     } else if undoable || cover.is_safe() {
                         t!("work.undo_should_work_for_it")
+                    } else if let Some(what) = &only_again {
+                        what
                     } else {
                         t!("work.i_cant_undo_this_step")
                     };
@@ -1415,6 +1437,10 @@ impl Assistant {
             shown[0] = last_lines(&all, MOST_LINES);
             reply.all_details = Some(shown.join("\n\n"));
         }
+        // The answer first, and who wants to see the rest presses for it.
+        reply.folded = ok
+            && !say.is_empty()
+            && self.settings.commands.show != crate::core::settings::Showing::Always;
         if !job.way_back.is_empty() && !job.no_way_back {
             let noted =
                 self.remember_change("", job.goal.clone(), Vec::new(), job.way_back.clone());
@@ -1446,9 +1472,74 @@ pub(super) fn looks_up_a_word(command: &str, said: &str) -> bool {
         && !about_programs.iter().any(|w| low.contains(w))
 }
 
+/// A step that leaves nothing behind that could be put back: a service that
+/// starts again, a list that is read anew. "I can't undo this step" would
+/// sound like a warning there, so this says what it does.
+fn nothing_to_undo(command: &str) -> Option<String> {
+    // Everything that is open would close with these.
+    const HOLDS_THE_SCREEN: &[&str] = &["gdm", "gdm3", "display-manager", "systemd-logind", "dbus"];
+    if command.contains(['|', '>', '<', ';', '$', '`', '\n', '(', '*'])
+        || command.replace("&&", "").contains('&')
+    {
+        return None;
+    }
+    let mut again: Vec<String> = Vec::new();
+    for part in command.split("&&") {
+        let words: Vec<&str> = part
+            .split_whitespace()
+            .filter(|word| *word != "sudo" && !word.starts_with('-'))
+            .collect();
+        let services = match words[..] {
+            ["systemctl", "restart" | "reload" | "try-restart" | "reload-or-restart", ..] => {
+                &words[2..]
+            }
+            ["service", _, "restart" | "reload"] => &words[1..2],
+            ["systemctl", "daemon-reload"]
+            | ["resolvectl", "flush-caches"]
+            | ["fc-cache" | "updatedb" | "update-desktop-database"]
+            | ["apt" | "apt-get", "update"] => &[],
+            _ => return None,
+        };
+        for service in services {
+            let name = service.trim_end_matches(".service");
+            if HOLDS_THE_SCREEN.contains(&name) || name.starts_with("user@") {
+                return None;
+            }
+            again.push(name.to_string());
+        }
+    }
+    Some(match again.is_empty() {
+        true => t!("work.only_read_anew").to_string(),
+        false => t!("work.starts_again", names = super::so_now::listed(&again)),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_service_that_starts_again_is_nothing_to_undo() {
+        for command in [
+            "sudo systemctl restart cups",
+            "sudo systemctl restart cups.service && sudo systemctl daemon-reload",
+            "systemctl --user restart pipewire",
+            "sudo service cups restart",
+            "sudo apt update",
+        ] {
+            assert!(super::nothing_to_undo(command).is_some(), "{command}");
+        }
+        for command in [
+            "sudo systemctl restart gdm",
+            "sudo systemctl disable cups",
+            "sudo systemctl restart cups && sudo rm -r /var/spool/cups",
+            "sudo systemctl restart cups; sudo rm x",
+            "sudo systemctl restart $(cat x)",
+            "sudo apt upgrade",
+        ] {
+            assert!(super::nothing_to_undo(command).is_none(), "{command}");
+        }
+    }
 
     #[test]
     fn an_answer_comes_from_what_was_seen() {

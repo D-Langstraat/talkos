@@ -14,6 +14,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::abilities;
+use super::your_boxes::Page;
 use super::again::CHATTER;
 use super::cloud_voice::{cloud_wish, key_wish, voice_wish};
 use super::diagnose;
@@ -898,7 +899,16 @@ fn learning(said: &Said) -> Option<Intent> {
         "wipe your memory",
         "erase your memory",
     ]) {
-        return Some(Intent::Nuke);
+        return Some(Intent::Boxes(Page::Delete));
+    }
+    if said.is_any(&[
+        "export my data",
+        "export all my data",
+        "export everything you have on me",
+        "back up my talkos data",
+        "take my data with me",
+    ]) {
+        return Some(Intent::Boxes(Page::Export));
     }
     if said.is_any(&[
         "forget everything about me",

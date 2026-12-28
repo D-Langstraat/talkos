@@ -1492,7 +1492,7 @@ fn month(word: &str) -> Option<u32> {
 }
 
 /// The next time a day comes round, counting from `today`.
-fn day_named(said: &str, today: NaiveDate) -> Option<NaiveDate> {
+pub(super) fn day_named(said: &str, today: NaiveDate) -> Option<NaiveDate> {
     let said = said
         .trim_start_matches("the ")
         .trim_start_matches("next ")

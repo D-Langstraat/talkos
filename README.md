@@ -112,7 +112,8 @@ Tap **Super**, or type `talkos` in any terminal:
 | `private chat` | A chat that is never written down, and gone when you end it. |
 | `how long do you keep my chats?` | Until you delete them. |
 | `what do you store?` | Every place, with sizes. |
-| `delete my data` | All of it gone. |
+| `delete my data` | Ten boxes to tick, from chats to settings. It runs in Bash and asks for your password. |
+| `export my data` | The same boxes, copied into a plain folder on your desktop. |
 
 ---
 

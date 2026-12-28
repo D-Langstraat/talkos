@@ -7,6 +7,7 @@
 
 use crate::t;
 use chrono::{Datelike, NaiveDate};
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 use super::facts::{self, Fact, Statement, Tense};
@@ -14,6 +15,7 @@ use super::manner;
 use super::order_about;
 use super::speaking_up::Topic;
 use super::told;
+use crate::core::boxes::Kind;
 use crate::core::memory::MemoryCache;
 use crate::core::semantic_search::meaning::Embedder;
 use crate::core::ways::{tidy, How, New, Ways};
@@ -71,6 +73,49 @@ struct Kept {
     /// Mistakes it replaced, so that forgetting reaches them too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     before: Vec<Lesson>,
+}
+
+/// The box that a lesson is in: how somebody says things, or who they are.
+fn its_box(lesson: &Lesson) -> Kind {
+    match lesson {
+        Lesson::Means { .. }
+        | Lesson::Wants { .. }
+        | Lesson::NotThat { .. }
+        | Lesson::Brief(_)
+        | Lesson::Hush(_) => Kind::HowTheyTalk,
+        Lesson::CallMe(_) | Lesson::Note(_) => Kind::AboutThem,
+    }
+}
+
+fn all_kept(db: &Connection) -> Vec<Kept> {
+    let ask = "SELECT value FROM kv_memory WHERE key = ?1";
+    let text: Option<String> = db.query_row(ask, [KEY], |row| row.get(0)).ok();
+    text.and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+pub fn lessons_in(db: &Connection, kind: Kind) -> usize {
+    let all = all_kept(db);
+    all.iter().filter(|k| its_box(&k.lesson) == kind).count()
+}
+
+/// All of them as they are kept, for a file that goes along.
+pub fn lessons_as_text(db: &Connection, kind: Kind) -> Option<String> {
+    let mut all = all_kept(db);
+    all.retain(|k| its_box(&k.lesson) == kind);
+    let text = serde_json::to_string_pretty(&all).ok()?;
+    (!all.is_empty()).then_some(text)
+}
+
+pub fn drop_lessons_in(db: &Connection, kind: Kind) -> rusqlite::Result<()> {
+    let all = all_kept(db);
+    let stay: Vec<&Kept> = all.iter().filter(|k| its_box(&k.lesson) != kind).collect();
+    if stay.len() == all.len() {
+        return Ok(());
+    }
+    let text = serde_json::to_string(&stay).unwrap_or_else(|_| "[]".into());
+    let change = "UPDATE kv_memory SET value = ?1 WHERE key = ?2";
+    db.execute(change, [text.as_str(), KEY]).map(|_| ())
 }
 
 /// What came of keeping a lesson.

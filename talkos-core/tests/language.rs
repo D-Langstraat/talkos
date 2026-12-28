@@ -221,8 +221,8 @@ fn everything_that_is_said_has_its_text() {
         match part {
             "in_the_window" => code.contains(&format!("\"{}\"", name.split('.').next().unwrap())),
             // By the English name in a list, or a part of it.
-            "can" | "skills" | "holds" | "kinds_of_files" | "file_is" | "by_itself"
-            | "same_name" => {
+            "can" | "skills" | "holds" | "boxes" | "boxes_more" | "kinds_of_files" | "file_is"
+            | "by_itself" | "same_name" => {
                 let name = name.trim_end_matches("_in_short");
                 names_in_code.contains(name)
             }
@@ -282,7 +282,7 @@ fn is_a_sentence(text: &str) -> bool {
     start.is_some_and(|c| c.is_uppercase() || c == '{')
         && words.count() >= 2
         && ![
-            "SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "$(", "&&", "=\"",
+            "SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "VACUUM", "$(", "&&", "=\"",
         ]
         .iter()
         .any(|sign| text.contains(sign))

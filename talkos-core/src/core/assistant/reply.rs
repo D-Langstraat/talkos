@@ -43,6 +43,9 @@ pub struct Reply {
     /// All of it, when `details` has only the end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub all_details: Option<String>,
+    /// The answer says it all, and `details` is only how it got there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub folded: bool,
     /// Where the answer comes from, such as a file and lines.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub evidence: Vec<String>,

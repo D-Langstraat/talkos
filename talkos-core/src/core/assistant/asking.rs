@@ -242,7 +242,7 @@ pub(super) fn makes_new(order: &str) -> bool {
 pub(super) fn goes_for_good(order: &str) -> bool {
     let all_of = |intent: &Intent| match intent {
         Intent::Power(action) => action.needs_confirmation(),
-        Intent::Nuke | Intent::Forget(_) => true,
+        Intent::Forget(_) => true,
         _ => false,
     };
     places::understand(order) == Some(places::Wish::EmptyTheTrash)

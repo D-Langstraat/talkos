@@ -174,6 +174,8 @@ pub enum Unclear {
     Weekend,
     /// "every day", and no time.
     NoTime,
+    /// "Set a reminder for June 13", and not of what.
+    OfWhat,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -393,6 +395,7 @@ pub fn understand(text: &str) -> Option<Draft> {
         unclear: None,
     };
     let mut half_unknown = false;
+    let mut evening = false;
     let mut i = 0;
     while i < low.len() {
         let word = |n: usize| low.get(i + n).map_or("", String::as_str);
@@ -475,7 +478,7 @@ pub fn understand(text: &str) -> Option<Draft> {
                 draft.days = ALL_DAYS.to_vec();
                 half_unknown = false;
                 if part != "morning" {
-                    draft.ahead = Some(100);
+                    evening = true;
                 }
                 2
             }
@@ -547,6 +550,12 @@ pub fn understand(text: &str) -> Option<Draft> {
                 }
                 took
             }
+            // "On June 13", "for the 13th of June", "on Christmas"
+            ("on" | "for" | "the", ..) if a_date(&low[i..]).is_some() => {
+                let (ahead, took) = a_date(&low[i..])?;
+                draft.ahead = Some(ahead);
+                took
+            }
             ("tomorrow", part, _) => {
                 draft.ahead = Some(1);
                 if ["morning", "evening"].contains(&part) {
@@ -556,7 +565,7 @@ pub fn understand(text: &str) -> Option<Draft> {
                 }
             }
             ("tonight", ..) => {
-                draft.ahead = Some(100);
+                evening = true;
                 1
             }
             _ => 0,
@@ -574,9 +583,7 @@ pub fn understand(text: &str) -> Option<Draft> {
         || draft.after.is_some()
         || draft.every.is_some();
     // A part of the day with "at 8" settles which 8 it is.
-    let evening = draft.ahead == Some(100);
     if evening {
-        draft.ahead = None;
         half_unknown = false;
         if let Some(at) = draft.at.filter(|t| t.hour() < 12) {
             draft.at = at.with_hour(at.hour() + 12);
@@ -598,11 +605,19 @@ pub fn understand(text: &str) -> Option<Draft> {
     for start in [
         "set a reminder to ",
         "set a reminder for ",
+        "set a reminder about ",
+        "set a reminder of ",
+        "set a reminder that ",
         "remind me to ",
         "remind me that ",
         "remind me about ",
+        "remind me of ",
         "remind me ",
         "tell me to ",
+        "set a reminder ",
+        "set me a reminder ",
+        "make a reminder ",
+        "add a reminder ",
     ] {
         if said(&words).starts_with(start) || said(&words) == start.trim() {
             words.drain(..start.split_whitespace().count().min(words.len()));
@@ -615,8 +630,14 @@ pub fn understand(text: &str) -> Option<Draft> {
         .trim_matches(|c: char| ",.!? ".contains(c))
         .to_string();
     let repeats = !draft.days.is_empty();
+    let on_a_day = repeats || draft.ahead.is_some();
+    let of_what = draft.request.is_empty() && draft.remind && (timed || on_a_day);
+    if of_what {
+        draft.unclear = Some(Unclear::OfWhat);
+        return Some(draft);
+    }
     if draft.request.is_empty()
-        || !(timed || (repeats && draft.remind) || (repeats && is_order(&draft.request)))
+        || !(timed || (on_a_day && draft.remind) || (repeats && is_order(&draft.request)))
     {
         return None;
     }
@@ -638,6 +659,29 @@ pub fn understand(text: &str) -> Option<Draft> {
         None
     };
     Some(draft)
+}
+
+/// A day of the year at the start of these words, as days from now, and how
+/// many words it takes.
+fn a_date(words: &[String]) -> Option<(u64, usize)> {
+    let today = Local::now().date_naive();
+    let skip = words
+        .iter()
+        .take_while(|w| ["on", "for", "the"].contains(&w.as_str()))
+        .count();
+    let words = words.get(skip..)?;
+    // The longest that is a date: "June 13 2027" before "June 13".
+    (1..=4.min(words.len())).rev().find_map(|count| {
+        let said = words[..count].join(" ");
+        // "On May" is no day, and a weekday is told from "every Friday" above.
+        let is_one = count > 1 || said.starts_with("christmas") || said == "halloween";
+        if !is_one || said.ends_with(" of") || said.ends_with(" the") {
+            return None;
+        }
+        let day = super::everyday::day_named(&said, today)?;
+        let ahead = u64::try_from((day - today).num_days()).ok()?;
+        Some((ahead, skip + count))
+    })
 }
 
 /// Whether an order names a time to do it at, or how often. "At seven" does,
@@ -892,6 +936,21 @@ impl Draft {
                 };
                 self.at = Some(at);
             }
+            Some(Unclear::OfWhat) => {
+                let what = answer.trim().trim_end_matches(['.', '!']);
+                let what = ["to ", "of ", "about ", "that "]
+                    .iter()
+                    .find(|start| low.trim_start().starts_with(**start))
+                    .map_or(what, |start| what[start.len()..].trim());
+                if what.is_empty() || what.split_whitespace().count() > 20 {
+                    return false;
+                }
+                self.request = what.to_string();
+                let timed = self.at.is_some() || self.after.is_some() || self.every.is_some();
+                self.unclear =
+                    (!timed && !self.signed_in && !self.when_away).then_some(Unclear::NoTime);
+                return true;
+            }
             None => {}
         }
         self.unclear = None;
@@ -997,6 +1056,10 @@ impl Assistant {
                         (t!("schedule.6_pm"), "6 pm"),
                     ],
                 ),
+                Unclear::OfWhat => Reply {
+                    asks: true,
+                    ..Reply::say(t!("schedule.of_what"))
+                },
             };
             session.pending = Some(Pending::When(draft));
             return reply;
@@ -1108,7 +1171,7 @@ impl Assistant {
         match super::understand::understand(request) {
             Some(
                 Intent::Power(_)
-                | Intent::Nuke
+                | Intent::Boxes(_)
                 | Intent::Forget(_)
                 | Intent::ImproveSelf(_)
                 | Intent::Files(FileChange::Trash { .. }),
@@ -1575,6 +1638,44 @@ mod tests {
 
     /// How made-up people type a time, written before anything read it. Says
     /// how many are right, and which aren't isn't looked at.
+    /// A day of the year works like "tomorrow", and nobody guesses the time.
+    #[test]
+    fn a_reminder_can_be_for_a_date() {
+        let day = Local::now().date_naive() + chrono::Duration::days(150);
+        let named = [
+            day.format("on %B %-d"),
+            day.format("for the %-dth of %B"),
+            day.format("on %-d %B"),
+            day.format("on %B %-d, %Y"),
+        ];
+        for on in &named {
+            for said in [
+                format!("remind me of the tax form {on} at 9 am"),
+                format!("set a reminder {on} at 9 am about the tax form"),
+                format!("remind me {on} at 9 am about the tax form"),
+            ] {
+                let draft = understand(&said).unwrap_or_else(|| panic!("{said}"));
+                assert_eq!(draft.ahead, Some(150), "{said}");
+                assert_eq!(draft.unclear, None, "{said}");
+                assert!(
+                    draft.remind && draft.request.contains("tax form"),
+                    "{draft:?}"
+                );
+            }
+            let draft = understand(&format!("remind me of the tax form {on}")).unwrap();
+            assert_eq!(draft.unclear, Some(Unclear::NoTime), "{draft:?}");
+        }
+        assert!(understand("play the song from june 13 by low tide").is_none());
+
+        // First of what, and then when.
+        let mut draft = understand(&format!("set a reminder {}", named[0])).unwrap();
+        assert_eq!(draft.unclear, Some(Unclear::OfWhat), "{draft:?}");
+        assert!(draft.settle("to pay the rent"));
+        assert_eq!(draft.request, "pay the rent");
+        assert_eq!(draft.unclear, Some(Unclear::NoTime));
+        assert!(draft.settle("noon") && draft.unclear.is_none());
+    }
+
     #[test]
     fn times_that_nobody_looked_at() {
         let day = |name: &str| weekday(DAYS.iter().find(|d| d.starts_with(name)).unwrap());

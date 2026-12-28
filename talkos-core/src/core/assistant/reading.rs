@@ -219,6 +219,7 @@ fn only_answers(intent: &Intent) -> bool {
             | Intent::WhatYouKnow
             | Intent::WhatFrustratedThem
             | Intent::ShowStores
+            | Intent::Boxes(_)
             | Intent::ShowWindows
             | Intent::SkillsIn(_)
             | Intent::Installed

@@ -151,6 +151,7 @@ use super::{
     asked_first, beside_time, drawn_here, go_ahead, going, help_menu, one_password, permissions,
 };
 use crate::core::ai_router::LlmChatMessage;
+use crate::core::boxes;
 use crate::core::canon::resolver::CanonResolver;
 use crate::core::capture::RuntimeLogCapture;
 use crate::core::characters::CharacterRegistry;
@@ -506,7 +507,6 @@ pub(super) enum Pending {
     DesktopName(u32),
     ForgetEverything,
     DeleteChats(super::chats::Doomed),
-    Nuke,
     Learn(Lesson),
     /// Yes: in addition to what is known. No: in its place.
     AnotherOne(Lesson),
@@ -1496,6 +1496,8 @@ impl Assistant {
     fn handle_it(&mut self, session: &mut Session, text: &str, progress: OnProgress) -> Reply {
         let started = Instant::now();
         let text = text.trim();
+        // Emptied from another terminal since then.
+        self.start_over_with(session, &boxes::that_went());
         let was_private = self.is_private();
         // A key in the chat stays out of the chat.
         if let Some(key) = keys::in_text(text) {
@@ -1710,6 +1712,16 @@ impl Assistant {
         };
         session.asked_to_pick =
             !reply.choices.is_empty() && (reply.asks || reply.text.trim_end().ends_with('?'));
+        // What was just deleted isn't written down again.
+        let went = boxes::that_went();
+        if !went.is_empty() {
+            self.start_over_with(session, &went);
+            if went.contains(&boxes::Kind::Chats) {
+                // Nor does it stay in the window.
+                reply.talk = Some(Vec::new());
+            }
+            return reply;
+        }
         self.note_own_changes();
         self.note_what_is_shown(&reply);
         let shown = (self.at_hand.came_up > came_up).then(|| self.at_hand.name());
@@ -3438,11 +3450,7 @@ impl Assistant {
                 )
                 .choice(t!("engine.delete_your_data"), "delete my data")
             }
-            Intent::Nuke => {
-                session.pending = Some(Pending::Nuke);
-                Reply::ask(t!("engine.that_deletes_our_chats_what_i"), "yes")
-                    .details(stores::list().join("\n"))
-            }
+            Intent::Boxes(page) => self.open_the_boxes(page),
             Intent::WhatYouKnow => self.what_you_know(),
             Intent::WhatFrustratedThem => self.what_frustrated_them(),
             Intent::Forget(words) => self.forget(session, &words),
@@ -3534,6 +3542,23 @@ impl Assistant {
                     *play,
                     t!("engine.okay_nothing_was_sent"),
                 );
+            }
+            // No to the cloud is no to the cloud, and not to what they asked.
+            if self.brain.could_do_it_here() && !self.brain.private {
+                match pending {
+                    Pending::Job(job) => {
+                        if let Some(job) = job.done_here() {
+                            return self.work_on(session, job, progress);
+                        }
+                    }
+                    Pending::Send { question, private } => {
+                        self.brain.here_this_time = true;
+                        let reply = self.finish_answer(session, question, false, private, progress);
+                        self.brain.here_this_time = false;
+                        return reply;
+                    }
+                    _ => {}
+                }
             }
             return Reply::say(voice::left_alone());
         }
@@ -3659,7 +3684,6 @@ impl Assistant {
             }
             Pending::ForgetEverything => self.forget_matching(""),
             Pending::DeleteChats(doomed) => self.delete_chats(&doomed, false),
-            Pending::Nuke => self.nuke(session),
             Pending::Learn(lesson) => self.keep_lesson(lesson, false),
             Pending::AnotherOne(lesson) => self.keep_lesson(lesson, true),
             Pending::Windows { ids, action } => self.finish_windows(&ids, action),
@@ -3692,7 +3716,7 @@ impl Assistant {
     /// What was typed or pasted as Bash. None of its words mean anything to
     /// me: Bash reads it, and it runs as it stands.
     fn bash(&mut self, session: &mut Session, script: &str, progress: OnProgress) -> Reply {
-        if let Some(reply) = self.without_bash() {
+        if let Some(reply) = self.without_bash_for(script) {
             return reply;
         }
         session.line = Some(script.trim().to_string());
@@ -3887,7 +3911,7 @@ impl Assistant {
         command: &str,
         progress: OnProgress,
     ) -> Reply {
-        if let Some(reply) = self.without_bash() {
+        if let Some(reply) = self.without_bash_for(command) {
             return reply;
         }
         if let Some(reply) = self.look_before_a_change(session, command) {
@@ -4233,7 +4257,8 @@ impl Assistant {
         progress: OnProgress,
     ) -> Reply {
         // It was switched off while the question stood there.
-        if let Some(reply) = self.without_bash().filter(|_| plan.typed || plan.by_enter) {
+        let stops = self.without_bash_for(&plan.commands.join("\n"));
+        if let Some(reply) = stops.filter(|_| plan.typed || plan.by_enter) {
             return reply;
         }
         if let Some(program) = &plan.on_a_screen {
@@ -5192,15 +5217,15 @@ impl Assistant {
             question,
             private: true,
         });
-        Reply::ask(
-            t!(
-                "engine.to_answer_that_id_send_to",
-                list = list.join(" and "),
-                host = host
-            ),
-            "yes",
-        )
-        .details(crate::core::exec::journal::redact(&preview.join("\n\n")))
+        let mut says = t!(
+            "engine.to_answer_that_id_send_to",
+            list = list.join(" and "),
+            host = host
+        );
+        if self.brain.could_do_it_here() && !self.brain.private {
+            says = [&says, t!("work.or_the_one_here")].join(" ");
+        }
+        Reply::ask(says, "yes").details(crate::core::exec::journal::redact(&preview.join("\n\n")))
     }
 
     // -- the computer -----------------------------------------------------
@@ -7517,61 +7542,49 @@ impl Assistant {
         }
     }
 
-    /// Delete everything TalkOS keeps about the user, and start over in place.
-    fn nuke(&mut self, session: &mut Session) -> Reply {
-        self.forget_private();
-        self.parts.files = None;
-        // It would go on writing to a file that nobody sees any more.
-        let logs = self.parts.log.take().is_some();
-        let cleared = stores::clear_all().and_then(|()| {
-            // Looked at, and not taken for granted.
-            let left = [stores::left_over(), stores::strays()].concat();
-            match left.is_empty() && crate::core::keys::cloud_key().is_none() {
-                true => Ok(()),
-                false if left.is_empty() => Err(t!("engine.the_key_is_set_outside").into()),
-                false => Err(t!("engine.still_there", names = left.join(", "))),
+    /// Boxes were emptied on the disk, so nothing of them stays in mind.
+    fn start_over_with(&mut self, session: &mut Session, went: &[boxes::Kind]) {
+        use boxes::Kind;
+        if went.is_empty() {
+            return;
+        }
+        let has = |kind| went.contains(&kind);
+        if has(Kind::Chats) {
+            self.conversation = self.parts.memory.get_or_create_active_conversation().ok();
+            self.turns.clear();
+            self.deeds.clear();
+            self.last_answer = None;
+            self.brain.forget_answers();
+            *session = Session::in_folder(session.start.take());
+        }
+        if has(Kind::Chats) || has(Kind::Commands) {
+            self.search = SemanticSearchService::new();
+        }
+        if has(Kind::Commands) {
+            // It would go on writing to a file that nobody sees any more.
+            if self.parts.log.take().is_some() {
+                self.parts.log = RuntimeLogCapture::new();
             }
-        });
-        let settings = self.forget_in_the_settings();
-        if logs {
-            self.parts.log = RuntimeLogCapture::new();
+            self.seen.clear();
         }
-        match MemoryCache::new() {
-            Ok(memory) => self.parts.memory = memory,
-            Err(e) => return Reply::sorry(t!("engine.i_couldnt_start_over_restart_me", e = e)),
+        if has(Kind::HowTheyTalk) || has(Kind::AboutThem) {
+            self.learned = Learned::load(&self.parts.memory);
         }
-        self.parts.files = FileIndex::open_default().ok();
-        self.learned = Learned::load(&self.parts.memory);
-        self.frustrations = Frustrations::at(self.parts.memory.path());
-        (self.shaky, self.went_wrong) = (None, None);
-        self.conversation = self.parts.memory.get_or_create_active_conversation().ok();
-        self.turns.clear();
-        self.deeds.clear();
-        self.search = SemanticSearchService::new();
-        self.brain.forget_answers();
-        *session = Session::in_folder(session.start.take());
-        match cleared.and(settings) {
-            Ok(()) => Reply::say(t!("engine.gone_all_of_it_nice_to")),
-            Err(e) => Reply::sorry(t!("engine.not_all_of_it_is_gone", e = e)),
+        if has(Kind::Frustrations) {
+            self.frustrations = Frustrations::at(self.parts.memory.path());
+            (self.shaky, self.went_wrong) = (None, None);
         }
-    }
-
-    /// What the settings hold about someone and their data: folders, a town, a
-    /// service in the cloud. How it looks and behaves stays as they made it,
-    /// and the question says so.
-    fn forget_in_the_settings(&mut self) -> Result<(), String> {
-        let fresh = Settings::default();
-        self.has_to_read = false;
-        self.settings.files = fresh.files;
-        self.settings.weather = fresh.weather;
-        self.settings.web = fresh.web;
-        self.settings.cloud = fresh.cloud;
-        self.settings.ai.mode = fresh.ai.mode;
-        self.settings.voice.cloud = false;
-        self.settings.voice.cloud_says_everything = false;
-        self.brain.mode = self.settings.ai.mode;
-        self.brain.cloud = None;
-        self.settings.save()
+        if has(Kind::Settings) {
+            self.settings = Settings::load().unwrap_or_default();
+            self.has_to_read = false;
+            self.brain.mode = self.settings.ai.mode;
+            self.brain.share_personal = self.settings.cloud.share_personal_context;
+            self.brain.asks_first = self.settings.cloud.ask_first;
+            self.parts.files = FileIndex::open_default().ok();
+        }
+        if has(Kind::Settings) || has(Kind::CloudKey) {
+            self.brain.cloud = None;
+        }
     }
 
     /// Forgetting a fact means the chats that mention it lose it too, or
@@ -8159,7 +8172,7 @@ impl Assistant {
                 | Intent::Recipe { .. },
             ) => true,
             // These say what they are about to do, and wait for a yes.
-            Some(Intent::Power(_) | Intent::Nuke | Intent::System(_) | Intent::Change(_)) => false,
+            Some(Intent::Power(_) | Intent::System(_) | Intent::Change(_)) => false,
             _ => takes_away(text) && icons::understand(text).is_none(),
         }
     }

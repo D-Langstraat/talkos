@@ -22,7 +22,7 @@ use talkos_core::core::assistant::brain::Source;
 use talkos_core::core::assistant::front::Way;
 use talkos_core::core::assistant::gate::{CloudModel, Gate, Permit};
 use talkos_core::core::assistant::get_model::Places;
-use talkos_core::core::assistant::menu::{Kind, Picture, Tab};
+use talkos_core::core::assistant::menu::{Kind, Picture, Row, Tab};
 use talkos_core::core::assistant::playing::Shelf;
 use talkos_core::core::assistant::setups::Setups;
 use talkos_core::core::assistant::voice;
@@ -905,6 +905,17 @@ fn start(
 }
 
 impl Setup {
+    /// What `talkos delete everything` does, once the password was right.
+    fn delete_the_boxes(&mut self) {
+        use talkos_core::core::boxes;
+        let all = boxes::ALL.each_ref().map(|bin| bin.kind);
+        boxes::empty(&all).unwrap();
+        boxes::say_that_they_went(&all);
+        for kind in all {
+            assert_eq!(boxes::inside(kind).unwrap(), boxes::Inside::default());
+        }
+    }
+
     fn say(&mut self, text: &str) -> Reply {
         self.assistant.handle(&mut self.session, text, &mut |_| {})
     }
@@ -1489,7 +1500,7 @@ fn whatever_the_menu_can_do_works_in_loose_words_too() {
     let mut unknown = Vec::new();
     let rows = menu.tabs.iter().skip(1).flat_map(|tab| &tab.sections);
     for row in rows.flat_map(|section| &section.rows) {
-        if row.kind == Kind::Opens {
+        if in_the_window_alone(row) {
             continue;
         }
         for choice in &row.choices {
@@ -2701,6 +2712,15 @@ fn he_asks_about_the_cloud_with_the_reason_that_is_true() {
         "{reply:?}"
     );
     assert!(!reply.text.contains("doesn't answer"), "{reply:?}");
+    // No is no to the cloud, and the one here does what they asked for.
+    let here = r#"{"about":"This lets it find the kettle.","command":"sudo systemctl daemon-reload","finished":false}"#;
+    *s.model.answers.lock().unwrap() = vec![here.to_string()];
+    let sent = s.cloud.got.lock().unwrap().len();
+    let reply = s.say("no");
+    assert!(reply.asks, "{reply:?}");
+    assert!(reply.text.contains("reads things anew"), "{reply:?}");
+    assert!(!reply.text.contains("can't undo"), "{reply:?}");
+    assert_eq!(s.cloud.got.lock().unwrap().len(), sent);
     s.say("no");
     // Not any more.
     s.say("don't ask me before the cloud sees something");
@@ -2717,6 +2737,53 @@ fn he_asks_about_the_cloud_with_the_reason_that_is_true() {
         reply.asks && reply.text.contains("doesn't answer"),
         "{reply:?}"
     );
+}
+
+/// What is kept is in ten boxes. A new table or key that nobody put in one
+/// fails here.
+#[test]
+fn everything_that_is_kept_is_in_one_box() {
+    use talkos_core::core::boxes::{self, Kind};
+    let mut s = setup(&[]);
+    s.say("remember that my sister is called Ingrid");
+    s.say("add oats to my shopping list");
+    s.say("when i say tea time i mean mute");
+    s.say("set a timer for 20 minutes");
+    let db = rusqlite::Connection::open(talkos_core::core::stores::at("memory.db")).unwrap();
+    let all = |ask: &str| -> Vec<String> {
+        let mut ask = db.prepare(ask).unwrap();
+        let rows = ask.query_map([], |row| row.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    for table in all("SELECT name FROM sqlite_master WHERE type = 'table'") {
+        let of = |bin: &&boxes::Bin| bin.tables.contains(&table.as_str());
+        let shared = boxes::SHARED.contains(&table.as_str()) || table.starts_with("sqlite_");
+        let places = boxes::ALL.iter().filter(of).count() + usize::from(shared);
+        assert_eq!(places, 1, "{table}");
+    }
+    for key in all("SELECT key FROM kv_memory") {
+        let shared = boxes::SHARED.contains(&key.as_str());
+        assert!(shared || boxes::of_key(&key).is_some(), "{key}");
+    }
+
+    // One goes, and the others are as they were.
+    let lines = |kind| boxes::inside(kind).unwrap().lines;
+    assert!(lines(Kind::Lists) > 0 && lines(Kind::AboutThem) > 0);
+    let before = lines(Kind::AboutThem);
+    boxes::empty(&[Kind::Lists]).unwrap();
+    boxes::say_that_they_went(&[Kind::Lists]);
+    assert!(boxes::inside(Kind::Lists).unwrap().is_empty());
+    assert_eq!(lines(Kind::AboutThem), before);
+    assert!(!s.say("show my shopping list").text.contains("oats"));
+    // What he knew is gone from his mind too, and not only from the disk.
+    boxes::empty(&[Kind::AboutThem, Kind::Chats]).unwrap();
+    boxes::say_that_they_went(&[Kind::AboutThem, Kind::Chats]);
+    let reply = s.say("what's my sister's name");
+    assert!(!format!("{reply:?}").contains("Ingrid"), "{reply:?}");
+    assert_eq!(lines(Kind::AboutThem), 0);
+    let file = std::fs::read(talkos_core::core::stores::at("memory.db")).unwrap();
+    let is_in = file.windows(6).any(|part| part == b"Ingrid");
+    assert!(!is_in, "its letters are still in the file");
 }
 
 /// Dark mode takes a light look along, and "undo" brings both back.
@@ -3554,10 +3621,13 @@ fn nuke_leaves_nothing_about_the_user_anywhere() {
         .unwrap()
         .contains("memory.db"));
 
+    // He opens the page, and that is as far as he gets.
     let reply = s.say("nuke everything");
-    assert!(reply.asks && reply.text.contains("can't be undone"));
-    let reply = s.say("yes");
-    assert!(reply.ok, "{reply:?}");
+    assert_eq!(reply.menu.as_deref(), Some("delete-your-data"));
+    assert!(!reply.asks);
+    s.say("yes");
+    assert!(s.say("what's my sister's name").text.contains("Ingrid"));
+    s.delete_the_boxes();
 
     let mut left = Vec::new();
     let mut folders = vec![s.home.join("../data")];
@@ -4692,8 +4762,8 @@ fn the_demo_script_works() {
     s.restart();
     assert!(s.say("when is my flight?").text.contains("Sunday"));
     assert!(s.say("what do you store?").details.is_some());
-    assert!(s.say("nuke everything").asks);
-    assert!(s.say("yes").text.contains("Gone"));
+    let opens = s.say("nuke everything").menu;
+    assert_eq!(opens.as_deref(), Some("delete-your-data"));
     assert_eq!(s.questions_to_the_model(), 0);
 }
 
@@ -7589,8 +7659,7 @@ fn a_deleted_chat_takes_its_commands_along() {
     s.say(&format!("delete chat {old}"));
     s.say("yes");
     s.assistant.quiet_work();
-    s.say("nuke everything");
-    s.say("yes");
+    s.delete_the_boxes();
     assert_eq!(there(), 0);
 }
 
@@ -7614,6 +7683,11 @@ fn what_a_page_says_to_say_is_understood() {
     assert!(missed.is_empty(), "{missed:#?}");
 }
 
+/// Opens a page, or ticks a box there: nothing goes out of the window yet.
+fn in_the_window_alone(row: &Row) -> bool {
+    [Kind::Opens, Kind::Tick, Kind::DoTicked].contains(&row.kind)
+}
+
 /// What a press does, the same words typed by hand do too.
 #[test]
 fn what_the_menu_does_can_be_typed() {
@@ -7624,7 +7698,7 @@ fn what_the_menu_does_can_be_typed() {
     for tab in menu.tabs.iter().skip(1) {
         let rows = tab.sections.iter().flat_map(|section| &section.rows);
         for choice in rows
-            .filter(|row| row.kind != Kind::Opens)
+            .filter(|row| !in_the_window_alone(row))
             .flat_map(|row| &row.choices)
         {
             let reply = s.say(&choice.say);
@@ -7656,6 +7730,8 @@ fn every_choice_in_the_menu_does_what_it_says() {
                 "folders",
                 "how-you-talk",
                 "what-went-wrong",
+                "delete-your-data",
+                "export-your-data",
                 "always",
                 "updates"
             ]
@@ -7680,6 +7756,9 @@ fn every_choice_in_the_menu_does_what_it_says() {
                         .tabs
                         .iter()
                         .any(|tab| page(&tab) && tab.inside.is_some()));
+                    continue;
+                }
+                if in_the_window_alone(row) {
                     continue;
                 }
                 for (k, choice) in row.choices.iter().enumerate().rev() {
@@ -7898,7 +7977,7 @@ fn a_button_means_the_same_after_any_other() {
         let menu = s.assistant.menu();
         let rows = menu.tabs.iter().skip(1).flat_map(|tab| &tab.sections);
         let rows = rows.flat_map(|section| &section.rows);
-        let rows = rows.filter(|row| row.kind != Kind::Opens);
+        let rows = rows.filter(|row| !in_the_window_alone(row));
         let icons = menu.icons.iter().chain(&menu.in_the_bar);
         let places = icons.flat_map(|icon| icon.rows.iter().chain(&icon.places));
         let all = rows.chain(places).flat_map(|row| &row.choices);
@@ -7989,7 +8068,7 @@ fn one_press_in_the_menu_is_enough() {
     let rows = menu.tabs.iter().flat_map(|tab| &tab.sections);
     let rows: Vec<_> = rows
         .flat_map(|section| &section.rows)
-        .filter(|row| ![Kind::Opens, Kind::Chat].contains(&row.kind))
+        .filter(|row| row.kind != Kind::Chat && !in_the_window_alone(row))
         .cloned()
         .collect();
     let mut asks = Vec::new();
@@ -9347,10 +9426,40 @@ fn without_bash_none_of_it_runs() {
     assert!(s.home.join("a.txt").exists());
     assert!(s.say("make a folder called Plans").ok);
     assert!(s.home.join("Plans").is_dir());
+    // Their own data stays theirs, and nothing rides along with that.
+    for (text, goes) in [
+        ("$ talkos delete chats", true),
+        ("$ talkos export everything", true),
+        ("$ talkos delete chats; touch new.txt", false),
+        ("$ talkos delete $(touch new.txt)", false),
+    ] {
+        let reply = s.say(text);
+        let stopped = reply.text.contains("Bash is switched off");
+        assert_eq!(stopped, !goes, "{text}: {reply:?}");
+        s.say("no");
+    }
     // One press on the button, and it's there again.
     let turn_on = s.say("ls").choices[0].say.clone();
     assert!(s.say(&turn_on).ok);
     assert!(s.say("touch new.txt").ok);
+}
+
+/// What stands on a button of his can be typed as well, and nobody is asked
+/// whether they mean it.
+#[test]
+fn the_words_of_a_button_can_be_typed() {
+    for (now, text) in [
+        ("window", "take your own desktop"),
+        ("window", "take a desktop of your own"),
+        ("own", "go back to being a window"),
+        ("own", "set the desktop button look to arrows"),
+    ] {
+        let mut s = setup(&[]);
+        s.setting("org.talkos.desktop own-desktop", &format!("'{now}'"));
+        s.setting("org.talkos.desktop way-look", "'names'");
+        let reply = s.say(text);
+        assert!(reply.ok && !reply.asks, "{text}: {reply:?}");
+    }
 }
 
 /// Each "always" is a line of its own, and one press takes one back.
@@ -11402,7 +11511,6 @@ const QUESTIONS: &[&str] = &[
     "restart the computer",
     "install krita",
     "delete all my chats",
-    "nuke",
     "forget everything you know about me",
     "read my Documents folder",
     "make a new text file",

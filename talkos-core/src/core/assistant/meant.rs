@@ -717,7 +717,7 @@ impl Assistant {
         let useful = !only_that_day(said, meant);
         let command = matches!(
             exactly(meant),
-            Some(Intent::Command(_) | Intent::Several(_) | Intent::Nuke)
+            Some(Intent::Command(_) | Intent::Several(_))
         );
         if self.is_private() || !short || !useful || command {
             return;

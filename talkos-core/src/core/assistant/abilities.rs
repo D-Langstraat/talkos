@@ -55,6 +55,7 @@ const ABILITIES: &[Ability] = &[
     can(EVERYDAY, "remind reminder", "remind me at 5 pm to call the bank"),
     can(EVERYDAY, "schedule every day daily time automatic automatically", "every day at 8 open firefox"),
     can(EVERYDAY, "list lists shopping todo task tasks", "add bread to my shopping list"),
+    can(EVERYDAY, "new list start make create add called party trip things", "make a list called party"),
     can(EVERYDAY, "todo to-do forget remember task tasks add", "don't let me forget to buy stamps"),
     can(EVERYDAY, "todo to-do tasks have to do today left", "what do I have to do today"),
     can(EVERYDAY, "away idle later alone while gone free time", "tidy up my downloads when I'm away"),
@@ -161,6 +162,8 @@ const ABILITIES: &[Ability] = &[
     can(CHATS, "remember know fact facts about me", "remember that the printer is upstairs"),
     can(CHATS, "forget facts know about me delete memory", "forget everything about me"),
     can(CHATS, "store stored data privacy keep kept nuke", "what do you store?"),
+    can(CHATS, "delete erase wipe all my data everything forget boxes", "delete my data"),
+    can(CHATS, "export back up copy take my data with me new computer", "export my data"),
     can(MYSELF, "move snap window top bottom left right side bigger smaller resize drag", "snap to the right"),
     can(MYSELF, "three desktops own desktop full screen web apps beside middle left right mode", "take a desktop of your own"),
     can(MYSELF, "drop drag file taco stay here come", "when I drop something on the taco, stay here"),
@@ -459,7 +462,7 @@ mod tests {
                 I::FixFailure => "fix what went wrong",
                 I::InspectSelf(_) | I::ImproveSelf(_) | I::UndoSelfChange => "read my own code",
                 I::Learn(_) | I::WhatYouKnow | I::WhatFrustratedThem => "remember facts",
-                I::ShowStores | I::Nuke => "show what I store",
+                I::ShowStores | I::Boxes(_) => "show what I store",
                 I::Speak(_) => "speak answers",
                 I::Typos(_) | I::Approve(..) | I::Ask(_) | I::ShowCommands(_) | I::WhatYouRan => {
                     "show the commands"
