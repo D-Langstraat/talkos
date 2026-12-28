@@ -7,6 +7,10 @@
 // the question.
 // ============================================================================
 
+use super::engine::Assistant;
+use super::reply::Reply;
+use crate::core::calc::explained;
+use crate::core::settings::PacoSettings;
 use crate::t;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -15,6 +19,14 @@ pub(super) enum Shape {
     List(Option<usize>),
     /// How something is done.
     Steps,
+}
+
+/// How answers look from now on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Wish {
+    MathInWords(bool),
+    LikeExcel(bool),
+    Lists(bool),
 }
 
 /// Ask words, after which several things are wanted.
@@ -162,8 +174,210 @@ pub(super) fn is_only_words(text: &str) -> bool {
 }
 
 /// What the model is told, right at the question.
-pub(super) fn for_prompt(text: &str) -> String {
-    match of(text) {
+pub(super) fn for_prompt(text: &str, how: &PacoSettings) -> String {
+    let mut told = the_form(text, how);
+    if is_math(text) {
+        // A small model gets its own examples wrong.
+        let known = explained::known_about(text).filter(|_| how.math_in_words);
+        told.push_str(&match known {
+            Some(says) => t!("shape.math_known", says = says),
+            None if how.math_in_words => t!("shape.math_in_words").to_string(),
+            None => t!("shape.math_in_signs").to_string(),
+        });
+        told.push('\n');
+    }
+    told
+}
+
+/// Whether formulas may come up in the answer. It only decides how those look,
+/// so a wrong guess costs nothing.
+fn is_math(text: &str) -> bool {
+    const ABOUT: &[&str] = &[
+        "math",
+        "maths",
+        "equation",
+        "equations",
+        "formula",
+        "formulas",
+        "theorem",
+        "algebra",
+        "geometry",
+        "calculus",
+        "derivative",
+        "integral",
+        "quadratic",
+        "polynomial",
+        "logarithm",
+        "exponent",
+        "exponential",
+        "fraction",
+        "fractions",
+        "probability",
+        "statistics",
+        "deviation",
+        "variance",
+        "median",
+        "regression",
+        "correlation",
+        "hypothesis",
+        "percentile",
+        "quartile",
+        "confidence",
+        "triangle",
+        "circle",
+        "radius",
+        "circumference",
+        "volume",
+        "slope",
+        "vector",
+        "matrix",
+        "sine",
+        "cosine",
+        "tangent",
+        "pythagorean",
+        "pythagoras",
+        "compound",
+        "interest",
+        "solve",
+        "proof",
+        "z-score",
+        "p-value",
+        "t-test",
+        "chi-square",
+        "anova",
+    ];
+    // "Turn the volume up" has no formula.
+    let low = text.to_lowercase();
+    let words = low
+        .split(|c: char| !c.is_alphanumeric() && c != '-')
+        .filter(|w| ABOUT.contains(w))
+        .count();
+    let alone = ["volume", "interest", "compound", "confidence", "circle"];
+    let weak = alone.iter().filter(|w| low.contains(**w)).count();
+    words > weak || words > 1
+}
+
+/// Whether they want something worked out of numbers.
+pub(super) fn is_about_numbers(text: &str) -> bool {
+    const ABOUT: &[&str] = &[
+        "average",
+        "mean",
+        "median",
+        "total",
+        "sum",
+        "highest",
+        "lowest",
+        "biggest",
+        "smallest",
+        "most",
+        "least",
+        "max",
+        "min",
+        "maximum",
+        "minimum",
+        "spread",
+        "outliers",
+        "outlier",
+        "typical",
+        "differ",
+        "difference",
+        "different",
+        "compare",
+        "related",
+        "relationship",
+        "trend",
+        "predict",
+        "sure",
+        "often",
+        "add",
+        "numbers",
+        "stats",
+        "unusual",
+        "odd",
+    ];
+    let low = text.to_lowercase();
+    is_math(text)
+        || low
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|w| ABOUT.contains(&w))
+}
+
+/// "Show math in symbols", "no bullet points".
+pub(super) fn understand(text: &str) -> Option<Wish> {
+    let low = text.to_lowercase().replace(['\'', '\u{2019}'], "");
+    let words: Vec<&str> = low
+        .split(|c: char| !c.is_alphanumeric() && c != '-')
+        .filter(|w| !w.is_empty())
+        .collect();
+    let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
+    let asks = [
+        "what", "why", "how", "who", "when", "is", "are", "does", "did",
+    ];
+    let do_you = matches!(words.as_slice(), ["do", "you" | "i" | "we" | "they", ..]);
+    if words.len() > 14 || do_you || words.first().is_some_and(|w| asks.contains(w)) {
+        return None;
+    }
+    let not = has(&["no", "never", "dont", "stop", "without", "not"]);
+    if has(&["math", "maths", "formulas", "equations"])
+        && has(&[
+            "show", "write", "use", "explain", "put", "keep", "want", "like",
+        ])
+    {
+        let in_signs = low.contains("in symbols") || low.contains("in signs");
+        let with_signs = has(&["symbols", "signs"]) && has(&["use", "with", "only", "just"]);
+        if in_signs || with_signs {
+            return Some(Wish::MathInWords(not));
+        }
+        let in_words = low.contains("in words") || low.contains("in plain words");
+        return in_words.then_some(Wish::MathInWords(!not));
+    }
+    if has(&["statistics", "stats", "percentiles", "quartiles"])
+        && has(&["count", "use", "calculate", "work", "do", "like"])
+    {
+        if has(&["excel", "spreadsheet"]) {
+            return Some(Wish::LikeExcel(!not));
+        }
+        if has(&["textbook", "textbooks", "book", "books"]) {
+            return Some(Wish::LikeExcel(not));
+        }
+    }
+    let points = low.contains("bullet") || low.contains("lists in your answers");
+    let about_him = has(&[
+        "your", "you", "answers", "answer", "use", "write", "points", "bullets",
+    ]);
+    (points && about_him && !has(&["file", "document", "add", "make", "insert"]))
+        .then_some(Wish::Lists(!not))
+}
+
+impl Assistant {
+    pub(super) fn set_the_shape(&mut self, wish: Wish) -> Reply {
+        let mut settings = self.settings.clone();
+        match wish {
+            Wish::MathInWords(yes) => settings.paco.math_in_words = yes,
+            Wish::LikeExcel(yes) => settings.paco.counts_like_excel = yes,
+            Wish::Lists(yes) => settings.paco.makes_lists = yes,
+        }
+        if let Err(e) = settings.save() {
+            return Reply::sorry(t!("speaking_up.i_couldnt_save_that", e = e));
+        }
+        self.settings = settings;
+        Reply::say(match wish {
+            Wish::MathInWords(true) => t!("shape.words_from_now"),
+            Wish::LikeExcel(true) => t!("shape.like_excel_from_now"),
+            Wish::LikeExcel(false) => t!("shape.like_books_from_now"),
+            Wish::MathInWords(false) => t!("shape.signs_from_now"),
+            Wish::Lists(true) => t!("shape.lists_from_now"),
+            Wish::Lists(false) => t!("shape.no_lists_from_now"),
+        })
+    }
+}
+
+fn the_form(text: &str, how: &PacoSettings) -> String {
+    let form = of(text);
+    if !how.makes_lists && matches!(form, Some(Shape::List(_))) {
+        return format!("{}\n", t!("shape.no_list"));
+    }
+    match form {
         Some(Shape::List(number)) => {
             let many = number.map_or(t!("shape.eight_to_ten").to_string(), |n| n.to_string());
             let mut told = t!("shape.a_list", many = many);
@@ -186,6 +400,40 @@ pub(super) fn for_prompt(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn math_and_lists_are_theirs_to_choose() {
+        let words = Wish::MathInWords;
+        for (text, wish) in [
+            ("show math in symbols", Some(words(false))),
+            ("show math in signs", Some(words(false))),
+            ("write formulas in words please", Some(words(true))),
+            ("don't use symbols when you explain math", Some(words(true))),
+            (
+                "count statistics like a textbook",
+                Some(Wish::LikeExcel(false)),
+            ),
+            (
+                "do statistics like excel again",
+                Some(Wish::LikeExcel(true)),
+            ),
+            ("no bullet points", Some(Wish::Lists(false))),
+            (
+                "never use bullet points in your answers",
+                Some(Wish::Lists(false)),
+            ),
+            ("use bullet points again", Some(Wish::Lists(true))),
+            ("what are bullet points", None),
+            ("add a bullet point to my document", None),
+            ("how do i write math in words", None),
+        ] {
+            assert_eq!(understand(text), wish, "{text}");
+        }
+        assert!(is_math("can you explain the quadratic equation"));
+        assert!(is_math("what is the volume of a circle with radius 3"));
+        assert!(!is_math("turn the volume up"));
+        assert!(!is_math("what's a good interest rate for savings"));
+    }
 
     #[test]
     fn what_is_out_there_is_looked_at() {
