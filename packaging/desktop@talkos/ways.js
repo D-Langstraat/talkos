@@ -15,6 +15,14 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 const COLOR = /^#[0-9a-f]{6}$/i;
 
+// Whether dark letters are what can be read on it.
+function isLight(paper) {
+    if (!COLOR.test(paper ?? ''))
+        return false;
+    const [red, green, blue] = [1, 3, 5].map(at => parseInt(paper.slice(at, at + 2), 16));
+    return red * 0.299 + green * 0.587 + blue * 0.114 > 150;
+}
+
 // "9:41 PM" in its parts, each with a color of its own where it has one.
 function inParts(text, [hours, colon, minutes, rest]) {
     const found = text.match(/^(.*?)(\d{1,2})(\u200e?[:\u2236])(\d{2})(.*)$/s);
@@ -148,6 +156,11 @@ export class Ways {
             COLOR.test(paper ?? '') ? `background-color: ${paper};` : '',
             COLOR.test(ink ?? '') ? `color: ${ink};` : ''].join(' ');
         Main.panel.set_style(this._ours && colors.trim() ? colors : null);
+        // Ubuntu's own icons and dots are white, whatever is behind them.
+        if (this._ours && isLight(paper))
+            Main.panel.add_style_class_name('talkos-bar-light');
+        else
+            Main.panel.remove_style_class_name('talkos-bar-light');
         const said = Main.panel.statusArea.dateMenu?._clockDisplay;
         this._parts?.destroy();
         this._parts = null;
