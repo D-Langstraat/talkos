@@ -18,6 +18,9 @@ use super::said_at::by_the_clock;
 use super::sense;
 use super::work::Job;
 use crate::core::ai_router::LlmChatMessage;
+use crate::core::calc::asked::{self, Ask, Missing};
+use crate::core::calc::stats::{Cant, Like};
+use crate::core::calc::steps::{self, Worked};
 use crate::core::desktop::apps::{App, Found};
 use crate::core::paths;
 use crate::core::stores;
@@ -33,6 +36,14 @@ pub(super) enum Lookup {
     /// Where TalkOS keeps things.
     Kept,
     Health,
+    /// What was worked out for them just before.
+    Worked,
+}
+
+/// What was asked, and what came out.
+pub(super) struct LastWorked {
+    ask: Ask,
+    worked: Worked,
 }
 
 /// How often it may ask for a sum after it saw what was looked up.
@@ -41,6 +52,8 @@ const MORE_SUMS: usize = 2;
 const TO_BE_HAD: usize = 6;
 /// With so many that people know, there is no search by words as well.
 const ENOUGH_KNOWN: usize = 2;
+/// What the button under such an answer says.
+pub(super) const SHOW_HOW: &str = "show me how you worked that out";
 /// How it asks for a sum.
 const SUM: &str = "calc";
 
@@ -52,6 +65,7 @@ pub(super) fn read(line: &str) -> Vec<Lookup> {
         let rest = rest.trim().to_string();
         Some(match what.trim_end_matches(':').to_lowercase().as_str() {
             SUM if !rest.is_empty() => Lookup::Sum(rest),
+            _ if asked::read(part).is_some_and(|ask| ask.is_ok()) => Lookup::Sum(part.into()),
             "pc" if !rest.is_empty() => Lookup::Here(rest),
             "programs" => Lookup::Programs(rest),
             "kept" => Lookup::Kept,
@@ -63,7 +77,41 @@ pub(super) fn read(line: &str) -> Vec<Lookup> {
             _ => return None,
         })
     };
-    line.split([';', '|']).filter_map(one).collect()
+    // "calc differ 7 8 | 5 6" is one thing to work out, with two rows.
+    let parts = line
+        .split(';')
+        .flat_map(|part| match part.trim().starts_with(SUM) {
+            true => vec![part],
+            false => part.split('|').collect(),
+        });
+    parts.filter_map(one).collect()
+}
+
+/// "calc differ 4 8 | 5 9".
+pub(super) fn is_worked_out(request: &str) -> bool {
+    matches!(read(request).as_slice(), [Lookup::Sum(_), ..])
+}
+
+/// "sure 45 of 60", when every number in it is one that they gave.
+pub(super) fn of_their_numbers(call: &str, theirs: &str) -> Option<Result<Ask, Missing>> {
+    let ask = asked::read(call).or_else(|| asked::held_against(call, theirs))?;
+    let ask = ask.map(|ask| ask.as_they_said(theirs));
+    let gave = asked::figures(theirs);
+    // "More than 7" is 8 and up. That goes for the count, which comes first,
+    // and not for what it is held against.
+    let next_to = |ask: &Ask, nth: usize, figure: f64| {
+        nth == 0
+            && matches!(ask, Ask::Odds(..) | Ask::Events(..))
+            && (gave.contains(&(figure - 1.0)) || gave.contains(&(figure + 1.0)))
+    };
+    let is_theirs = |ask: &Ask| {
+        let mut rows = ask.rows().into_iter().enumerate();
+        rows.all(|(nth, figure)| gave.contains(&figure) || next_to(ask, nth, figure))
+    };
+    match &ask {
+        Ok(fits) if !is_theirs(fits) => None,
+        _ => Some(ask),
+    }
 }
 
 /// A sum, or a day so many days from now. What stands around the figures goes.
@@ -98,6 +146,30 @@ fn worked_out(sum: &str) -> Option<String> {
         .ok()
         .filter(|v| v.is_finite())?;
     Some(short(value))
+}
+
+/// "How much is that together: 14.20, 8.75 and 31". The sum has every number
+/// that they gave and none besides, and they ask for nothing but what it comes
+/// to. Nobody has to put that into words.
+fn is_only_that_sum(text: &str, sum: &str) -> bool {
+    let sorted = |text: &str| {
+        let mut all = asked::figures(text);
+        all.sort_by(f64::total_cmp);
+        all.dedup();
+        all
+    };
+    let low = text.trim().to_lowercase();
+    let first = low.split(' ').next().unwrap_or_default();
+    let yes_or_no = [
+        "is", "are", "can", "will", "do", "does", "did", "should", "would", "could", "have", "am",
+    ];
+    let wants_words = yes_or_no.contains(&first)
+        || [" can i ", " enough", " why", " should ", " afford", " if "]
+            .iter()
+            .any(|word| low.contains(word))
+        || super::front::asks_for_advice(text);
+    let theirs = sorted(text);
+    theirs.len() > 1 && theirs == sorted(sum) && !wants_words
 }
 
 /// The average was asked for, and only the first half of it was written:
@@ -554,6 +626,21 @@ impl Assistant {
             }
             Lookup::Programs(words) if words.is_empty() => self.programs_for(ask, ask, known),
             Lookup::Programs(words) => self.programs_for(words, ask, known),
+            Lookup::Worked => {
+                let last = self.last_worked.as_ref()?;
+                let ways = steps::other_ways(&last.ask, self.counts_like());
+                let others = match ways.is_empty() {
+                    true => t!("calc.others_agree").to_string(),
+                    false => t!("calc.others_differ", ways = ways.join("\n")),
+                };
+                let (says, short) = (&last.worked.says, &last.worked.short);
+                t!(
+                    "calc.worked_out",
+                    says = says,
+                    short = short,
+                    others = others
+                )
+            }
             Lookup::Kept => {
                 let place = paths::friendly(&paths::data_dir());
                 let kept = stores::list().join("\n");
@@ -571,6 +658,142 @@ impl Assistant {
         Some(())
     }
 
+    /// What their numbers say, in a sentence of ours. No model writes a figure
+    /// here, and how it came about is one press away.
+    pub(super) fn worked_out_for(
+        &mut self,
+        session: &mut Session,
+        ask: Result<Ask, Missing>,
+    ) -> Reply {
+        let ask = match ask {
+            Ok(ask) => ask,
+            Err(missing) => {
+                let _ = session;
+                return Reply::say(match missing {
+                    Missing::Numbers => t!("calc.missing_numbers"),
+                    Missing::Other => t!("calc.missing_other"),
+                    Missing::Spread => t!("calc.missing_spread"),
+                    Missing::HowMany => t!("calc.missing_how_many"),
+                    Missing::Average => t!("calc.missing_average"),
+                    Missing::Chance => t!("calc.missing_chance"),
+                    Missing::HowFarOff => t!("calc.missing_how_far_off"),
+                });
+            }
+        };
+        let like = self.counts_like();
+        match steps::work(&ask, like) {
+            Ok(worked) => {
+                let says = worked.says.clone();
+                self.last_worked = Some(LastWorked { ask, worked });
+                Reply::say(says).choice(t!("calc.show_how"), SHOW_HOW)
+            }
+            Err(cant) => Reply::say(match cant {
+                Cant::TooFew(needed) => t!("calc.too_few", count = needed),
+                Cant::NoSpread => t!("calc.no_spread").to_string(),
+                Cant::NotPaired => t!("calc.not_paired").to_string(),
+                Cant::OutOfRange => t!("calc.out_of_range").to_string(),
+            }),
+        }
+    }
+
+    fn counts_like(&self) -> Like {
+        match self.settings.paco.counts_like_excel {
+            true => Like::Excel,
+            false => Like::Book,
+        }
+    }
+
+    /// Whether the talk goes on from numbers that were worked out: "why does
+    /// Excel say something else", "is that a lot?"
+    pub(super) fn goes_on_from_numbers(&self, text: &str) -> bool {
+        let last = self.last_worked.as_ref();
+        let before = last
+            .map(|_| self.what_came_before(text))
+            .unwrap_or_default();
+        last.is_some_and(|last| before.contains(&last.worked.says))
+    }
+
+    /// Whether this only works out once more what was worked out last, for
+    /// someone who asks about that. Two groups may have changed places.
+    fn is_the_last_again(&self, ask: &Ask, text: &str) -> bool {
+        let last = self.last_worked.as_ref();
+        let Some(last) = last.filter(|_| self.goes_on_from_numbers(text)) else {
+            return false;
+        };
+        let theirs = figures(text);
+        let in_order = |ask: &Ask| {
+            let mut all = ask.rows();
+            all.sort_by(f64::total_cmp);
+            all
+        };
+        let (rows, before) = (in_order(ask), in_order(&last.ask));
+        let kind = std::mem::discriminant::<Ask>;
+        let same = kind(ask) == kind(&last.ask) && rows == before && ask.side() == last.ask.side();
+        // They give all the numbers again: then they want it again.
+        let again = theirs.len() < 3;
+        // "Mine says 0.03" of eggs that weigh 58: nobody claims that weight.
+        let far_off = match (ask, before.first(), before.last()) {
+            (Ask::Against(_, claimed, _), Some(low), Some(high)) => {
+                let wide = high - low;
+                theirs.contains(claimed) && (*claimed < low - wide || *claimed > high + wide)
+            }
+            _ => false,
+        };
+        again && (same || far_off)
+    }
+
+    /// "My spreadsheet gets 2.37": the one other way of counting that comes to
+    /// what they name.
+    fn counted_as_they_did(&self, text: &str) -> Option<String> {
+        let last = self.last_worked.as_ref()?;
+        // As many places as they said. A number without any fits by chance.
+        let theirs = text.split(|c: char| !c.is_ascii_digit() && !matches!(c, '.' | ','));
+        let theirs = theirs.filter_map(|one| {
+            let one = one.trim_end_matches(['.', ',']);
+            let places = one.rsplit_once('.')?.1.len();
+            Some((one.replace(',', "").parse::<f64>().ok()?, places))
+        });
+        let theirs: Vec<(f64, usize)> = theirs.collect();
+        let near = |is: f64| {
+            let same = |(one, places): &(f64, usize)| {
+                (is - one).abs() <= 0.500_001 * 10f64.powi(-(*places as i32))
+            };
+            theirs.iter().any(same)
+        };
+        // What came out here is no other way.
+        let ours = [last.worked.says.as_str(), "\n", &last.worked.short].concat();
+        if figures(&ours).into_iter().any(near) {
+            return None;
+        }
+        let ways = steps::other_ways(&last.ask, self.counts_like());
+        let mut fit = ways
+            .into_iter()
+            .filter(|way| figures(way).into_iter().any(near));
+        fit.next().filter(|_| fit.next().is_none())
+    }
+
+    /// "Show me how": each step by itself, with room between them.
+    pub(super) fn how_it_was_worked_out(&self, text: &str) -> Option<Reply> {
+        let last = self.last_worked.as_ref()?;
+        let asks = text.trim().trim_end_matches(['?', '.', '!']).to_lowercase();
+        let known = [
+            SHOW_HOW,
+            "show me how",
+            "show how",
+            "show the steps",
+            "show me the steps",
+            "show your work",
+            "show me your work",
+            "how did you work that out",
+            "how did you get that",
+            "how did you calculate that",
+        ];
+        if !known.contains(&asks.as_str()) {
+            return None;
+        }
+        Some(Reply::say(last.worked.steps.join("\n\n")))
+    }
+
     /// An answer with what was looked up for it. `None` when nothing came of
     /// that, and the talk goes on without.
     pub(super) fn with_what_was_looked_up(
@@ -581,7 +804,50 @@ impl Assistant {
         helping: bool,
         progress: OnProgress,
     ) -> Option<Reply> {
+        let calls = lookups.iter().map(|lookup| match lookup {
+            Lookup::Sum(call) => Some(call),
+            _ => None,
+        });
+        if let Some(calls) = calls.collect::<Option<Vec<_>>>() {
+            let theirs = [&self.what_came_before(text), text].join("\n");
+            let asks = calls
+                .into_iter()
+                .filter_map(|c| of_their_numbers(c, &theirs));
+            // How sure an average is says the average as well.
+            let says_most = |ask: &Result<Ask, Missing>| match ask {
+                Ok(Ask::Describe(..)) => 1,
+                Ok(_) => 2,
+                Err(_) => 0,
+            };
+            if let Some(ask) = asks.rev().max_by_key(says_most) {
+                // "Mine says 0.03, how come" is about the answer before.
+                if ask
+                    .as_ref()
+                    .is_ok_and(|ask| self.is_the_last_again(ask, text))
+                {
+                    let again = &[Lookup::Worked];
+                    return self.with_what_was_looked_up(session, text, again, helping, progress);
+                }
+                return Some(self.worked_out_for(session, ask));
+            }
+            if let [Lookup::Sum(sum)] = lookups {
+                if is_only_that_sum(text, sum) {
+                    // "Whats the average", and only the first half of it is there.
+                    let sum = as_an_average(sum, text).unwrap_or_else(|| sum.clone());
+                    if let Some(is) = worked_out(&sum).filter(|_| !sum.contains("today")) {
+                        let is = self.calculate(&is);
+                        let says = [&sum, " = ", &is.text].concat();
+                        return Some(Reply { text: says, ..is });
+                    }
+                }
+            }
+        }
         progress(Progress::Doing(t!("lookups.looking").into()));
+        if let [Lookup::Worked] = lookups {
+            if let Some(way) = self.counted_as_they_did(text) {
+                return Some(Reply::say(t!("calc.theirs_is_this", way = way)));
+            }
+        }
         let for_a_program = lookups.iter().any(|l| matches!(l, Lookup::Programs(_)));
         let mut looked_up = Known::default();
         for lookup in lookups {
@@ -719,7 +985,16 @@ impl Assistant {
                 }
                 _ => said.to_string(),
             };
-            let told = self.with_its_buttons(&with_it, &looked_up, answer.source, answer.took_ms);
+            let mut told =
+                self.with_its_buttons(&with_it, &looked_up, answer.source, answer.took_ms);
+            // About numbers of theirs: what others come to stands under it, as
+            // it was worked out, and there is nothing to open.
+            if let ([Lookup::Worked], Some(last)) = (lookups, &self.last_worked) {
+                told.choices.clear();
+                let ways = steps::other_ways(&last.ask, self.counts_like());
+                let names_one = !figures(text).is_empty() && !ways.is_empty();
+                told.details = names_one.then(|| ways.join("\n"));
+            }
             if for_a_program && told.choices.is_empty() && self.gives_work(text) {
                 if gives_up(&told.text) {
                     self.log("WARN", &format!("not sure of it, not said: {}", told.text));
@@ -866,6 +1141,21 @@ mod tests {
         );
         assert_eq!(whole("(3 + 8) / 2", "average of 3 and 8"), None);
         assert_eq!(whole("3 + 8", "what is 3 and 8 together"), None);
+        assert!(is_only_that_sum(
+            "how much is that together: 14.20 8.75 and 31",
+            "14.20 + 8.75 + 31"
+        ));
+        assert!(is_only_that_sum(
+            "my rent is 640 and goes up 4 percent, what is it then",
+            "640 + 4%"
+        ));
+        for (text, sum) in [
+            ("can i pay 640 and 200 from 900", "900 - 640 - 200"),
+            ("i have 900. are 640 and 200 enough", "900 - 640 - 200"),
+            ("what is 640 plus the 200", "640 + 200 + 4"),
+        ] {
+            assert!(!is_only_that_sum(text, sum), "{text}");
+        }
         assert!(shows_a_sum("Let's check that: calc 0 / 1"));
         let said = "That's 11 on average. You can check this with calc (3 + 8 + 22) / 3.";
         assert_eq!(without(said, &shows_a_sum), "That's 11 on average.");
@@ -886,6 +1176,11 @@ mod tests {
             ]
         );
         assert_eq!(read("calc 12*3"), [Lookup::Sum("12*3".into())]);
+        let two_rows = Lookup::Sum("differ 7 8 | 5 6 more".into());
+        assert_eq!(
+            read("calc differ 7 8 | 5 6 more; health"),
+            [two_rows, Lookup::Health]
+        );
         assert_eq!(
             read("photo editor"),
             [Lookup::Programs("photo editor".into())]

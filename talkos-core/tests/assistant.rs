@@ -60,6 +60,29 @@ struct CarefulRunner {
 }
 
 impl CarefulRunner {
+    /// The same settings the way `dconf dump /` lists them.
+    fn every_setting(&self) -> Outcome {
+        let mut all: Vec<(String, String)> = self
+            .settings
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(name, value)| {
+                let (schema, key) = name.split_once(' ')?;
+                Some((schema.replace('.', "/"), format!("{key}={value}")))
+            })
+            .collect();
+        all.sort();
+        let lines = all
+            .iter()
+            .map(|(group, line)| format!("[{group}]\n{line}\n"));
+        Outcome {
+            stdout: lines.collect(),
+            exit_code: Some(0),
+            ..Outcome::default()
+        }
+    }
+
     /// Behaves like the real gsettings for the settings a test has put in.
     fn gsettings(&self, command: &str) -> Outcome {
         let words: Vec<&str> = command.splitn(5, ' ').collect();
@@ -485,6 +508,9 @@ impl Runner for CarefulRunner {
                 },
                 ..Outcome::default()
             };
+        }
+        if command == "dconf dump /" {
+            return self.every_setting();
         }
         if first == "gsettings" {
             return self.gsettings(command);
@@ -1406,7 +1432,7 @@ fn the_model_asks_for_what_it_needs_and_a_figure_never_comes_from_its_head() {
     let answers = ["That makes 672.10.", "That makes 665.60 from then on."];
     let answers = answers.map(String::from);
     s.model.answers.lock().unwrap().extend(answers);
-    let reply = s.say("my rent is 640 and goes up 4 percent, what is it then");
+    let reply = s.say("can i still pay my rent of 640 when it goes up 4 percent");
     assert_eq!(reply.text, "That makes 665.60 from then on.");
     let asked = s.last_question();
     assert!(asked.contains("640 + 4% = 665.6"), "{asked}");
@@ -1416,7 +1442,7 @@ fn the_model_asks_for_what_it_needs_and_a_figure_never_comes_from_its_head() {
     let answers = ["You need 7 cups.", "You need 8 cups, I'd say."];
     let answers = answers.map(String::from);
     s.model.answers.lock().unwrap().extend(answers);
-    let reply = s.say("a cup is 125 grams of flour, how many cups are 1200");
+    let reply = s.say("a cup is 125 grams of flour, can i fill ten with 1200");
     assert_eq!(reply.text, "1200 / 125 = 9.6");
 
     // One more sum after it saw what there is, and a button for the advice.
@@ -1440,6 +1466,17 @@ fn the_model_asks_for_what_it_needs_and_a_figure_never_comes_from_its_head() {
     assert!(asked.contains("sqlitebrowser - GUI editor"), "{asked}");
     assert!(!asked.contains("made-up"), "{asked}");
     assert!(asked.contains("12 * 3 = 36"), "{asked}");
+}
+
+#[test]
+fn what_is_for_later_is_not_done_now() {
+    for order in ["open firefox", "open firefox at 8", "open firefox to 8"] {
+        let mut s = people::person_with(&["Firefox=WebBrowser"]);
+        s.reads(&[&["do: ", order].concat()]);
+        let reply = s.say("open firefox tomorrow morning at 8");
+        assert!(!s.pretended().join(" ").to_lowercase().contains("firefox"));
+        assert!(reply.text.contains("tomorrow"), "{reply:?}");
+    }
 }
 
 #[test]
@@ -1622,11 +1659,8 @@ fn nobody_is_told_to_check_a_sum_or_sees_how_it_was_asked_for() {
 
     // Only the first half of an average was written down.
     s.reads(&["talk: calc 3 + 8 + 22"]);
-    let told = "They had 11 on average.".to_string();
-    s.model.answers.lock().unwrap().push(told);
     let reply = s.say("the kids had 3, 8 and 22 points, whats the average for them");
-    assert_eq!(reply.text, "They had 11 on average.");
-    assert!(s.last_question().contains("(3+8+22)/3 = 11"));
+    assert_eq!(reply.text, "(3+8+22)/3 = 11");
 }
 
 #[test]

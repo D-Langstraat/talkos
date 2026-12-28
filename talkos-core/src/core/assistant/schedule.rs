@@ -709,6 +709,18 @@ pub(super) fn names_a_time(text: &str) -> bool {
     })
 }
 
+/// Whether an order was made of something that is for later, and the time it is
+/// for got lost or cut on the way. "Open firefox tomorrow at 8" is no "open
+/// firefox at 8", and least of all "open firefox".
+pub(super) fn loses_the_time(text: &str, request: &str) -> bool {
+    let time = |draft: Draft| Draft {
+        request: String::new(),
+        remind: false,
+        ..draft
+    };
+    understand(text).is_some_and(|theirs| understand(request).map(time) != Some(time(theirs)))
+}
+
 fn is_order(request: &str) -> bool {
     if super::engine::is_known_exactly(request) {
         return true;
@@ -1638,6 +1650,23 @@ mod tests {
 
     /// How made-up people type a time, written before anything read it. Says
     /// how many are right, and which aren't isn't looked at.
+    #[test]
+    fn an_order_for_later_keeps_its_time() {
+        for request in ["open the mail", "open the mail at 7", "remind me at 7"] {
+            assert!(loses_the_time("open the mail tomorrow at 7 am", request));
+        }
+        for (text, request) in [
+            (
+                "open the mail tomorrow at 7 am",
+                "open mail tomorrow at 7 am",
+            ),
+            ("open the mail", "open the mail"),
+            ("make it louder at once", "volume up"),
+        ] {
+            assert!(!loses_the_time(text, request), "{text}");
+        }
+    }
+
     /// A day of the year works like "tomorrow", and nobody guesses the time.
     #[test]
     fn a_reminder_can_be_for_a_date() {

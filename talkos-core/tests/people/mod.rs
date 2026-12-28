@@ -214,6 +214,20 @@ pub fn look_around(s: &Setup, from: usize, reply: Option<&Reply>) -> Came {
         });
         words.collect::<String>()
     };
+    // Other work on this very computer takes room or gives it back.
+    let no_room = |text: String| {
+        let words: Vec<&str> = text.split(' ').collect();
+        let sized = |nth: usize| {
+            words
+                .get(nth + 1)
+                .is_some_and(|unit| unit.starts_with("GB"))
+        };
+        let words = words.iter().enumerate();
+        let words: Vec<&str> = words
+            .map(|(nth, word)| if sized(nth) { "#" } else { word })
+            .collect();
+        words.join(" ")
+    };
     let settings = s.runner.settings.lock().unwrap();
     let mut files = Vec::new();
     let mut folders = vec![s.home.clone()];
@@ -246,7 +260,7 @@ pub fn look_around(s: &Setup, from: usize, reply: Option<&Reply>) -> Came {
         settings: settings.clone().into_iter().collect(),
         files,
         asks: reply.is_some_and(|r| r.asks),
-        text: reply.map(|r| plain(&r.text)).unwrap_or_default(),
+        text: reply.map(|r| no_room(plain(&r.text))).unwrap_or_default(),
         ok: reply.is_some_and(|r| r.ok),
         missed: reply.is_some_and(|r| r.missed),
         offers: match reply {

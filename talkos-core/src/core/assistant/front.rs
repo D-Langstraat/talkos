@@ -26,11 +26,13 @@ use super::nearest;
 use super::private_chat;
 use super::reading;
 use super::reply::{Choice, Progress, Reply};
+use super::schedule;
 use super::slips;
 use super::so_now;
 use super::understand::exactly;
 use super::work::Job;
 use crate::core::ai_router::LlmChatMessage;
+use crate::core::calc::explained;
 use crate::core::desktop::apps::Found;
 use crate::core::ways::How;
 use crate::t;
@@ -453,6 +455,9 @@ impl Assistant {
         if self.nobody_reads() {
             return self.only_offered(session, text, progress);
         }
+        if let Some(reply) = self.numbers_in_a_file(session, text, progress) {
+            return Some(reply);
+        }
         // "And again" is about what was just done, and that is kept elsewhere.
         if self.way == Way::Sure && again::understand(text).is_some() {
             return None;
@@ -481,6 +486,12 @@ impl Assistant {
         // A question gets an answer, whatever is named in it. So what it was
         // taken for only runs when it does nothing but look.
         let looks = |request: &str| reading::of(request).is_none_or(|reading| reading.looks);
+        // "Do a t-test on these" is worked out here, and so is "does it cost
+        // more the farther I drive", which is about no drive of a computer.
+        let is_worked_out = lookups::is_worked_out(&understood.request);
+        if is_worked_out {
+            understood.wants = Wants::Talk;
+        }
         if understood.wants == Wants::Act
             && only_asks_all_along(text)
             && !looks(&understood.request)
@@ -502,6 +513,10 @@ impl Assistant {
             && !looks(&understood.request)
         {
             understood.wants = Wants::Act;
+        }
+        // For tomorrow is not for now, and their own words say when.
+        if understood.wants == Wants::Act && schedule::loses_the_time(text, &understood.request) {
+            understood.request = text.to_string();
         }
         // "All but the browser" and the order says nothing of a browser.
         let limited = has_a_limit(text);
@@ -532,6 +547,7 @@ impl Assistant {
         if understood.wants == Wants::Talk
             && asks_about_this_computer(text)
             && !asks_for_advice(text)
+            && !is_worked_out
         {
             understood.wants = Wants::Look;
         }
@@ -582,6 +598,13 @@ impl Assistant {
         if !talks && (wrong || new && (wants != Wants::Act || !self.knows(&request))) {
             return Some(self.what_should_i_do(session, text, &request));
         }
+        // What a word of statistics means is known here, with an example that
+        // is right.
+        if talks && self.settings.paco.math_in_words {
+            if let Some(says) = explained::answers(text) {
+                return Some(Reply::say(says));
+            }
+        }
         match wants {
             // "I don't like the bubble around that" is no order, and what would
             // help is one: a question, before a talk that knows of nothing.
@@ -594,8 +617,13 @@ impl Assistant {
             {
                 return Some(self.ask_whether(text, request))
             }
-            Wants::Talk | Wants::Plan if !lookups::read(&request).is_empty() => {
+            Wants::Talk | Wants::Plan
+                if !lookups::read(&request).is_empty() || self.goes_on_from_numbers(text) =>
+            {
                 let mut all = lookups::read(&request);
+                if all.is_empty() {
+                    all.push(lookups::Lookup::Worked);
+                }
                 // Whoever wants something explained is told, and pushed no
                 // programs. What a command does is no matter for one either.
                 let pushes = all
@@ -1062,7 +1090,12 @@ impl Assistant {
                 LlmChatMessage::new("user", t!("front.said", before = before, text = text)),
             ],
             one_line: true,
-            max_tokens: Some(60),
+            // Two rows of numbers take their room.
+            max_tokens: Some(if text.matches(|c: char| c.is_ascii_digit()).count() > 8 {
+                200
+            } else {
+                60
+            }),
             ..Question::with(carries)
         };
         let answer = self.brain.ask_once(&question, false, &mut |_| {});

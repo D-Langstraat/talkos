@@ -104,6 +104,9 @@ pub(super) fn of(text: &str) -> Option<Reading> {
         false snapshots::understand(text);
         false housekeeping::understand(text);
         true was_busy::understand(text);
+        false shape::understand(text);
+        true back_then::understand(text).filter(|wish| !matches!(wish, back_then::Wish::Back(..)));
+        false back_then::understand(text);
         true changed::understand(text);
         false workspaces::understand(text);
         false layouts::understand(text);

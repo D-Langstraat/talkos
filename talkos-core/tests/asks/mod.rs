@@ -10,7 +10,10 @@
 //! asks_ -- --ignored --nocapture
 
 mod advice;
+mod back_then;
+mod numbers;
 mod teaching;
+mod ubuntus;
 
 use super::people::{at_a_desk, look_around, Came};
 use super::*;
