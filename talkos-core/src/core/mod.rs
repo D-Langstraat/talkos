@@ -191,6 +191,7 @@ pub mod picture_site;
 /// What the files that run this computer looked like.
 pub mod boxes;
 pub mod busy;
+pub mod calc;
 pub mod day_by_day;
 /// User settings.
 pub mod settings;

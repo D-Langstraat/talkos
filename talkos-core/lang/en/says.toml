@@ -631,6 +631,7 @@ i_couldnt_put_the_back = "I couldn't put the {about} back: {why}."
 i_couldnt_undo_that = "I couldn't undo that: {why}."
 theres_nothing_like_that_for_me = "There's nothing like that for me to put back."
 i_left_it_as_it_is = "I left it as it is."
+your_settings_are_back = "Your settings are how you just had them."
 the_is_back_how_it_was = "The {done} is back how it was."
 i_put_things_back_how_they = "I put {count} things back how they were."
 youve_changed_this_since_so_i = " You've changed this since, so I didn't touch it: {left}."
@@ -1501,6 +1502,10 @@ paco = "Paco"
 # Behind the small "i" beside a name, for people who want to know more. What
 # can't be undone comes first.
 [menu_more]
+math = "In words, a formula says what each letter stands for, and an example with small numbers comes after it. In signs, it's the short way that books write it."
+statistics = "Programs and books have more than one way to count percentiles, quartiles and how lopsided numbers are. Paco says which one was used, and what the other gives when you ask."
+time_opens = "With the calendar, my settings get a small button beside the sound, so both are one click away. The date at the top of the settings always opens the calendar."
+twice = "Two quick clicks on the time open the settings when one click opens the calendar, and the other way round."
 follows = "When the computer goes dark, a light look of Paco's becomes Night, and a dark one becomes Day when it goes light. A look that fits stays. Off: he keeps his look."
 change_files = "He copies, moves and edits files when it helps with what you asked, and says what he did. Undo works as always. Off: he asks first."
 change_settings = "The look, sound, network and other settings of the computer. He says what he changed. Off: he asks first."
@@ -1563,6 +1568,10 @@ which_folder = "Which folder? You can say: the save button saves to ~/Music."
 home = "your home folder"
 
 [own_desktop]
+time_opens = "A click on the time opens"
+settings = "Settings"
+calendar = "Calendar"
+twice = "Two clicks open the other one"
 name = "Three desktops"
 about = "where I am"
 web = "Web"
@@ -1843,6 +1852,9 @@ all_is_there_already = "The top bar, the task bar and the icons are there alread
 its_my_layout_already = "The desktop has my layout already."
 
 [place]
+the_calendar = "Your calendar."
+no_bar_for_it = "It drops down from the time in the bar, and there's no bar right now."
+open_the_program = "Open the calendar program"
 as_big_as_it_goes = "As big as it goes. Say \"restore\" or double-click my top row, and I'm back where I was."
 the_whole_screen = "The whole screen. F11 brings me back."
 as_i_was = "Back where I was."
@@ -2869,6 +2881,11 @@ the_clock_counts_to_24_now = "The clock counts to 24 now."
 the_clock_counts_to_12_now = "The clock counts to 12 now."
 the_clock_is_in_the_corner = "The clock is in the {replace} corner now."
 the_dock_is_at_the_now = "The task bar is at the {side} now."
+the_time_opens_the_calendar = "A click on the time opens the calendar now. My settings have a button of their own, left of the sound."
+the_time_opens_my_settings = "A click on the time opens my settings now."
+the_time_opens_that_already = "A click on the time does that already."
+two_clicks_open_the_other = "Two quick clicks on the time open the other of the two now, my settings or the calendar."
+two_clicks_are_one_again = "Two quick clicks on the time do the same as one now."
 the_window_buttons_are_on_the = "The window buttons are on the {side} now."
 the_computer_stays_awake_now_also = "The computer stays awake now, also when you're away."
 the_computer_goes_to_sleep_by = "The computer goes to sleep by itself again."
@@ -3308,6 +3325,9 @@ when_i_drop_something_on_the_taco_stay_here = "stay where you are when you drop 
 hide_the_x_of_the_menu = "hide the x of the settings menu, or bring it back"
 talk_less = "say just a word after a change, or a whole sentence"
 take_the_bubble_off_your_answers = "take the bubble off what I say, off what you say, or put both back"
+count_statistics_like_a_textbook = "work out percentiles and the like as Excel does, or as many textbooks do"
+show_math_in_words = "write formulas in words with an example, or in signs"
+no_bullet_points = "write in sentences instead of lists, or in lists again"
 put_the_bubbles_back = "put a bubble back around what we both say, or around one of us"
 only_bring_up_what_matters = "bring up only what matters, everything I notice, or nothing until you ask"
 fix_my_typos_without_asking = "fix a typo in a command right away, or ask you first"
@@ -3329,6 +3349,8 @@ where_is_the_music_coming_from = "say what plays and which program plays it, als
 close_the_music_player = "close the program that plays, also when it has no window open"
 do_you_use_my_graphics_card = "say whether there's a graphics card, and whether the model really runs on it right now"
 what_changed_on_this_computer_since_yesterday = "say what changed on this computer, and what did it"
+what_were_my_settings_last_month = "say how your settings were on any day since I keep a record, who changed one, and put them back"
+how_hot_is_my_computer = "say how warm this computer is, beside what it usually is"
 finish_up_and_shut_down = "install the updates, check that nothing is wrong, and then shut the computer down, with one yes"
 what_does_this_computer_send_out_about_me = "see what this computer tells others about you by itself, and switch it off"
 which_app_is_using_my_camera_or_mic = "say which app has the camera or the microphone right now"
@@ -4120,6 +4142,14 @@ open = "Open the Wi-Fi page"
 whats_new = "what's new?"
 i_am_new = "I got an update, this is {version}.\n{best}.\n\"What's new?\" shows the rest."
 in_this_version = "New in {version}. Say any of these the way you like:"
+statistics = "I work out what numbers mean: \"My hens laid 5 6 4 5 with corn and 7 8 6 8 with wheat, is wheat better?\" You need no word of statistics for it. \"Show me how\" has every step"
+from_a_file = "The numbers can come straight out of a file: \"what's the average price in costs.xlsx?\""
+math_in_words = "Math comes in words you can read, with an example. \"Show math in signs\" changes that, and \"count statistics like a textbook\" if you want it other than Excel has it"
+back_then = "I know what your settings were: \"what were my settings last week?\", and \"put it back like last Tuesday\" shows what would change and asks once"
+health = "\"How is my computer doing?\" begins with one line, and behind it is when each part was last looked at"
+time_opens = "A click on the date in my settings opens the calendar. \"Set what the time opens to calendar\" does it for the time too, and my settings get a small button left of the sound"
+try_health = "how is my computer doing"
+try_back_then = "what were my settings last week"
 delete = "\"Delete my data\" opens a page with ten boxes, from chats to settings. Tick what should go, and it runs in Bash where you see it. Your password is asked each time, and what's gone is gone"
 export = "\"Export my data\" puts the same boxes into a plain folder on your desktop, or into one file with a passphrase"
 sleek = "The ways to the desktops beside this one can be small arrows or dots next to the time: \"set the desktop button look to arrows\", and in any color"
@@ -4196,12 +4226,10 @@ tidying = "Cleaning up after updates is a choice of its own now, and you say whe
 only_these = "\"What would be updated?\" shows what waits, and \"update only my snaps\" does just that"
 big = "F11, or a double click on my top row, gives me the whole screen. The arrow at the top right brings you to the next desktop, and one in the same spot brings you back"
 own_keys = "\"What do the F keys do?\" shows every key I listen to, Ubuntu's and yours too"
-try_export = "export my data"
 hot_keys = "\"Open you with the Windows key and Tab\", or \"when I press Ctrl+Alt+M, play music\". I say so when a key has a job already"
 player = "\"Close the player\" works without a window too, and a line shows what plays as long as you can't see it"
 card = "\"Do I have a graphics card?\" and whether I really think on it"
 icons = "Right-click one of the four small icons in the menu to have it at the left or right end of the bar"
-try_sleek = "set the desktop button look to arrows"
 lists_told = "\"Give me a list of things to pack\" gives you a list, and nothing goes on your own lists without a yes"
 web = "\"Who wrote Don Quixote?\" When I don't know it for certain, I offer to look on Wikipedia, and you see the words that go there"
 menu = "The menu behind the time stays open, in plainer words. \"Task bar\" can sit opposite of me by itself"
@@ -4536,6 +4564,28 @@ stopped_waiting = "Okay, I stopped waiting. Yours didn't run."
 still_busy = "It's still busy after an hour and a half, so I stopped waiting. Yours didn't run."
 
 [shape]
+statistics = "Statistics count"
+like_excel = "Like Excel"
+like_books = "Like many textbooks"
+like_excel_from_now = "From now on percentiles, quartiles and the like come out as in Excel."
+like_books_from_now = "From now on percentiles, quartiles and the like come out as in many textbooks."
+math_in_words = """How math looks here: the formula first, on a line of its own, in plain words with the letter for each in brackets, like this:
+standard error (SE) = standard deviation (s) / √(how many (n))
+Then an empty line and an example with small numbers, each step on a line of its own. Then an empty line and one line about the mistake that people make most. Signs like √ ² ± ≥ ≈ are fine, LaTeX isn't. Nothing else."""
+math_known = "This is right about it, and it shows how math looks here. Answer what was asked, in that way, and take its numbers when you give an example:\n{says}"
+math_in_signs = "Write math in signs, as short as it goes, one step on each line: x = (-b ± √(b² - 4ac)) / 2a. No LaTeX."
+no_list = "Write this in plain sentences, without a list and without bullet points."
+words_from_now = "From now on I write formulas in words, with the letters in brackets, one step on each line and an example."
+signs_from_now = "From now on I write math in signs, as short as it goes."
+lists_from_now = "Several things stand under each other in my answers from now on."
+no_lists_from_now = "No more bullet points. I write in sentences."
+how_answers_look = "How answers look"
+math = "Math"
+with_words = "In words"
+with_signs = "In signs"
+lists = "Several things"
+as_a_list = "One a line"
+as_sentences = "In sentences"
 a_list = "They asked for several things. Answer with a real list: {many} of them, one on each line, each line starting with \"- \" and only a few words long, all of them different. At most one short sentence before the list, and none after it."
 commands = "Each command goes in `backticks`, with two to five words on what it does."
 eight_to_ten = "eight to ten"
@@ -4626,7 +4676,7 @@ If you don't know something, say so. Today is {today}.
 how_to_read = """
 You read what a person types to Paco, who lives in their Ubuntu computer, and write one line: what Paco has to do about it. The line starts with one of these words.
 
-talk: they want an answer, advice, an idea, a text or code written, a fact about the world, what something means, or they only tell something. Also when an app, a file or a setting is only named in it. After it only what has to be looked up first, if anything: programs and what for in two or three words, always when a program could help them with what they want to do or see; calc and a sum; pc and what to know about this computer; kept (where TalkOS keeps things); health.
+talk: they want an answer, advice, an idea, a text or code written, a fact about the world, what something means, or they only tell something. Also when an app, a file or a setting is only named in it. After it only what has to be looked up first, if anything: programs and what for in two or three words, always when a program could help them with what they want to do or see; calc and a sum, or calc and what to find out from numbers that they give, see below; pc and what to know about this computer; kept (where TalkOS keeps things); health.
 plan: they want help with something bigger: a goal and what worries them about it, how to set something up, what would suit them. After it what to look up, as for talk.
 look: they ask how this computer is now: whether something is on, there or running, how much, which one. After it the whole question.
 do: this computer has to open, show, find, change, make, play or remember something, now or later. Also for the time, the date, the weather and a sum. After it the order. When one of the orders below does it, use its words, with the names that the person said, and spelling fixed.
@@ -4634,6 +4684,24 @@ part: like do, and they mean only a part of something, or set a limit that no or
 cannot: it happens outside of this computer, like making coffee, ordering food, booking, buying, calling or writing to somebody, or it makes or edits a picture, a video or music by itself. Asked how or with what they can do that themselves, it is talk with programs. After it the nearest order that could still help, or nothing. What a setting or a command of Linux does is no cannot, it is do.
 
 Two orders in one message are joined with " && ". A short message may go on from what was said before. Then write all of it, so that it makes sense alone. What Paco did before is done: write only what is new, never the old order again.
+
+What calc finds out. Write every number just as they gave it and none of your own, | goes between two rows. One of these:
+calc average 4 8 15: also median, total, highest or lowest, when they ask for that one
+calc describe 4 8 15: what is usual or normal
+calc spread 4 8 15: how far apart they are, whether they jump around
+calc outliers 4 8 15: whether a single one is odd, a mistake or doesn't fit
+calc sure 4 8 15, calc sure 45 of 60: what the true or real average or share is for all of them, how sure that is, what a few say about the rest. With at 90% when they name how sure
+calc changed 4 8 | 5 9: the same people or things measured twice, like before and after
+calc differ 4 8 | 5 9, calc differ 45 of 60 | 30 of 55: whether two groups are really different or one is better
+calc differ 4 8 15 from 10: whether they are really off from what somebody says or promises
+calc related 1 2 3 | 4 6 9: whether one goes up with the other
+calc related 1 2 3 | 4 6 9 at 5: what to expect at 5. The row that 5 belongs to comes first
+calc table 40 10 | 25 25: counted, like how many did and how many didn't, in each group
+calc odds exactly 3 of 10 at 50%, also at least or at most: how likely so many of so many throws, tries or things are, at the chance of one
+calc events exactly 0 rate 3, also at least or at most: how likely so many are, when about 3 come in an hour or a week and nobody says of how many
+calc above 130 mean 120 sd 6, also below, calc between 110 130 mean 120 sd 6: which part of all lies there
+calc top 5% mean 170 sd 8: from which value on the highest are
+calc needed off 4%: how many to ask. calc pick 3 of 12: ways to pick
 
 Orders: {known}; volume up; volume down; mute; unmute; make everything light; turn off wifi; turn on bluetooth; turn on night light; turn on do not disturb; make the screen darker; make the text bigger; undo that; delete my data; why did you do that; what did you just do; show the dock; hide the top bar; open lease.pdf; move ticket.pdf to Trips; delete notes.txt; close firefox; what is 12 times 30; what's the weather in Lisbon tomorrow; what time is it in Lima
 
@@ -4664,6 +4732,24 @@ They write: the window in my kitchen is broken
 
 They write: my rent is 640 and goes up 4 percent, what is it then
 -> talk: calc 640 + 4%
+
+They write: my hens laid 5 6 4 5 eggs with corn and 7 8 6 8 with wheat. is wheat better?
+-> talk: calc differ 7 8 6 8 | 5 6 4 5
+
+They write: 15 tall and 5 small plants in the sun, 8 tall and 12 small in the shade. does the sun matter
+-> talk: calc table 15 5 | 8 12
+
+They write: 8 percent of my letters get lost. i send 20. how likely are 3 or more lost
+-> talk: calc odds at least 3 of 20 at 8%
+
+They write: about 6 cars pass here in an hour. chance that nobody passes
+-> talk: calc events exactly 0 rate 6
+
+They write: the recipe says 30 cookies. i got 26, 28, 25 and 27. is something off
+-> talk: calc differ 26 28 25 27 from 30
+
+They write: heating costs 700 950 1300 for 60 90 120 square meters. what about 100
+-> talk: calc related 60 90 120 | 700 950 1300 at 100
 
 They write: would a film of 9 gb still fit on here
 -> talk: pc free disk space
@@ -5104,3 +5190,462 @@ finishing_a_package = "Finishing this package, then I stop."
 a_package_hangs = "This package hasn't said a word for five minutes. Waiting is the safe choice. If I stop it now, it can stay half installed, and some programs may not start until that's repaired."
 keep_waiting = "Keep waiting"
 stop_it_anyway = "Stop it anyway"
+[calc]
+# Statistics: the answer in a sentence, then each step. A step is a formula in words, the same with
+# numbers in it, and what comes out. {names} are filled in by the code, nothing here is worked out.
+given = "What you gave me\n{values}\nNumber of Values (n) = {n}"
+mean = "Mean (x̄) = Sum of Values / Number of Values\nx̄ = {sum} / {n} = {mean}"
+squares = "Sum of Squares (SS) = Sum of (Value - Mean)²\nSS = {each}\nSS = {squares}"
+variance = "Sample Variance (s²) = Sum of Squares / (n - 1)\ns² = {squares} / {less} = {variance}"
+spread = "Sample Standard Deviation (s) = √Variance\ns = √{variance} = {spread}"
+middle_one = "Median = the value in the middle, once they are sorted\n{sorted}\nNumber {at} is {median}"
+middle_two = "Median = the average of the two in the middle, once they are sorted\n{sorted}\n({one} + {other}) / 2 = {median}"
+quarters = "Quartiles: a quarter of the values is below Q1, and a quarter is above Q3\nQ1 = {low}\nQ3 = {high}\nCounted {way}"
+reach = "Interquartile Range (IQR) = Q3 - Q1\nIQR = {high} - {low} = {reach}"
+fences = "Outlier Limits = Q1 - 1.5 · IQR and Q3 + 1.5 · IQR\n{low} - 1.5 · {reach} = {below}\n{high} + 1.5 · {reach} = {above}\n{far}"
+none_far_out = "Every value is between the two."
+far_out = "Outside of them: {which}"
+lean = "Skewness = {lean}, {way}\n{means}"
+leans_right = "Above 0: the tail to the right is longer"
+leans_left = "Below 0: the tail to the left is longer"
+leans_nowhere = "Close to 0: both sides are about the same"
+tails = "Kurtosis = {tails}, {way}\n{means}"
+fat_tails = "Above 0: more values far out than on a bell curve"
+thin_tails = "Below 0: fewer values far out than on a bell curve"
+usual_tails = "Close to 0: about like a bell curve"
+nothing_twice = "No value is in there twice."
+most_often = "{value} is in there most often, {times} times."
+several_most_often = "{values} are in there most often, {times} times each."
+short = "n {n}, mean {mean}, median {median}, sample standard deviation {spread}, lowest {low}, highest {high}"
+says_total = "Together that's {total}, from {n} numbers."
+says_highest = "The highest is {high}."
+says_lowest = "The lowest is {low}."
+says_average = "The average is {mean}."
+says_middle = "The middle one is {median}."
+says_spread = "They are typically {spread} away from the average of {mean} (sample standard deviation)."
+says_variance = "The variance is {variance}, so the standard deviation is {spread}."
+says_quarters = "Half of them lie between {low} and {high}, with {median} in the middle."
+says_none_far_out = "None of them is far out. That would be below {below} or above {above}."
+says_far_out = "Far out: {which}."
+says_all = "{n} values from {low} to {high}. The average is {mean}, the middle one {median}, and they are typically {spread} away from the average."
+sorted = "Sorted\n{sorted}\nNumber of Values (n) = {n}"
+position = "Position = Part · (n - 1) + 1\n{part} · {less} + 1 = {position}"
+at_position = "The value at that place, between two where it isn't a whole number\n{which}th percentile = {value}\nCounted {way}"
+position_book = "Position = Part · (n + 1)\n{part} · {more} = {position}"
+percentile_inc = "like PERCENTILE.INC in Excel"
+percentile_exc = "with n + 1, like PERCENTILE.EXC in Excel and many a textbook"
+quartile_inc = "like QUARTILE.INC in Excel"
+quartile_exc = "with n + 1, like QUARTILE.EXC in Excel and many a textbook"
+like_skew = "like SKEW in Excel"
+plain_cubes = "the plain average of z³, like many a textbook"
+like_kurt = "like KURT in Excel"
+plain_fourths = "the plain average of z⁴ less 3, like many a textbook"
+# What others get for the same numbers. The model gets this as what is known, the person the sentence.
+others_differ = "Another program or book can get something else for the same numbers. Nobody is wrong then, they count in another way:\n{ways}"
+others_agree = "Another program should get the same here, apart from how it rounds. If it doesn't, a number was typed in another way."
+theirs_is_this = "Both are right, they count in different ways. Theirs is this one: {way}."
+other_spread = "Divided by n and not by n - 1, for when these numbers are all there are (STDEV.P in Excel): standard deviation {spread}, variance {variance}"
+other_quarters = "Quartiles {way}: {low} and {high}"
+other_shape = "Skewness and kurtosis, {way}: {lean} and {tails}"
+other_percentile = "Counted {way}: {value}"
+other_bell = "With the bell curve in place of the t curve (CONFIDENCE.NORM in Excel): from {low} to {high}"
+other_alike = "With both groups taken to be equally wide (T.TEST of type 2 in Excel): p = {p}"
+other_one_way = "Counted in one direction only: p = {p}"
+other_both_ways = "Counted in both directions: p = {p}"
+worked_out = "Worked out just now by the calculator of this computer, from the numbers that they gave: {says}\n{short}\n{others}"
+says_percentile = "{which}% of them are below {value}."
+took_95 = "I took 95% for how sure it should be, because you didn't say."
+known = "What you gave me\nSample Mean (x̄) = {mean}\nSample Standard Deviation (s) = {spread}\nSample Size (n) = {n}"
+known_all = "What you gave me\nSample Mean (x̄) = {mean}\nPopulation Standard Deviation (σ) = {spread}\nSample Size (n) = {n}"
+error = "Standard Error (SE) = Standard Deviation / √Sample Size\nSE = {spread} / √{n} = {error}"
+reach_z = "How far {sure} of a bell curve reaches (z*)\nz* = {reach}"
+reach_t = "How far {sure} of the t curve reaches (t*), with {df} degrees of freedom\nt* = {reach}"
+margin = "Margin of Error (ME) = Reach · Standard Error\nME = {reach} · {error} = {margin}"
+interval = "Confidence Interval = Estimate ± Margin of Error\n{middle} ± {margin}\nFrom {low} to {high}"
+says_sure = "It's {mean} here. The true value is likely between {low} and {high}, and a range made like that is right {sure} of the time."
+short_interval = "{sure} interval: estimate {middle}, standard error {error}, reach {reach}, margin {margin}, n {n}"
+share = "Sample Proportion (p̂) = Hits / Sample Size\np̂ = {hits} / {of} = {part}"
+few_for_a_share = "With fewer than 10 on one side it's only a rough guide."
+share_error = "Standard Error (SE) = √(p̂ · (1 - p̂) / n)\nSE = √({part} · {rest} / {n}) = {error}"
+with_df = " with {df} degrees of freedom"
+chance_either = "p-value = the chance to be this far off or further, in either direction, when nothing is behind it\n{name}{curve}\np = {p}"
+chance_less = "p-value = the chance to be this low or lower when nothing is behind it\n{name}{curve}\np = {p}"
+chance_more = "p-value = the chance to be this high or higher when nothing is behind it\n{name}{curve}\np = {p}"
+statistic = "Test Statistic ({name}) = Difference / Standard Error\n{name} = {difference} / {error} = {at}"
+reject = "Decision\np = {p} is below {alpha}: reject H0"
+fail_to_reject = "Decision\np = {p} is not below {alpha}: fail to reject H0\nThat doesn't show that H0 is true, only that this isn't enough against it."
+means_yes = "By chance alone something like that comes up {chance} of the time, so it's very likely real."
+means_not_sure = "By chance alone something like that comes up {chance} of the time, so it could well be a coincidence."
+short_test = "test ({curve}): difference {difference}, standard error {error}, statistic {at}, alternative {side}, p {p}"
+claims_mean = "What is held against each other\nH0: Mean = {claimed}\nHa: Mean {sign} {claimed}"
+df = "Degrees of Freedom (df) = n - 1\ndf = {n} - 1 = {df}"
+says_against = "The average is {mean}, and {claimed} was claimed. {means}"
+group = "Group {which}: Mean = {mean}, Standard Deviation = {spread}, n = {n}"
+claims_groups = "What is held against each other\nH0: Mean 1 = Mean 2\nHa: Mean 1 {sign} Mean 2"
+error_of_two = "Standard Error (SE) = √(s1² / n1 + s2² / n2)\nSE = √({one} + {other}) = {error}"
+df_of_two = "Degrees of Freedom (df), after Welch, because the groups needn't be equally wide or large\ndf = {df}"
+says_groups = "{one} against {other}. {means} The true gap is likely between {low} and {high}."
+each_change = "Change = After - Before, for each one\n{each}"
+claims_change = "What is held against each other\nH0: Mean Change = 0\nHa: Mean Change {sign} 0"
+says_changes = "On average it changed by {change}. {means}"
+group_means = "Mean of each group\n{means}\nMean of all = {mean}"
+claims_all_groups = "What is held against each other\nH0: all means are equal\nHa: at least one is different"
+between = "Between the groups\nSum of Squares = {between}\nDegrees of Freedom = Groups - 1 = {df}"
+within = "Within the groups\nSum of Squares = {within}\nDegrees of Freedom = n - Groups = {df}"
+f = "F = (Between / its df) / (Within / its df)\nF = {between} / {within} = {f}"
+chance_f = "p-value = the chance for an F this large or larger when nothing is behind it\nWith {one} and {other} degrees of freedom\np = {p}"
+says_all_groups = "The averages are {averages}. {means} It doesn't say which of them is different."
+short_f = "F test: F {f}, p {p}"
+claims_share = "What is held against each other\nH0: Proportion = {claimed}\nHa: Proportion {sign} {claimed}"
+claimed_error = "Standard Error (SE) = √(Claimed · (1 - Claimed) / n)\nSE = √({claimed} · {rest} / {n}) = {error}"
+says_share_against = "It's {part}, and {claimed} was claimed. {means}"
+claims_shares = "What is held against each other\nH0: Proportion 1 = Proportion 2\nHa: Proportion 1 {sign} Proportion 2"
+pooled = "Pooled Proportion = all Hits / all Cases\n{hits} / {of} = {both}"
+pooled_error = "Standard Error (SE) = √(Pooled · (1 - Pooled) · (1 / n1 + 1 / n2))\nSE = √({both} · {rest} · (1 / {one} + 1 / {other})) = {error}"
+weak = "weak"
+moderate = "moderate"
+strong = "strong"
+means_of_both = "Means\nMean X = {x}\nMean Y = {y}\nNumber of Pairs (n) = {n}"
+sums_of_both = "Sums of what is around the means\nSxx = Sum of (X - Mean X)² = {xx}\nSyy = Sum of (Y - Mean Y)² = {yy}\nSxy = Sum of (X - Mean X) · (Y - Mean Y) = {xy}"
+correlation = "Correlation (r) = Sxy / √(Sxx · Syy)\nr = {xy} / {both} = {r}\nThat is {strength}."
+slope = "Slope = Sxy / Sxx\nSlope = {xy} / {xx} = {slope}"
+start = "Intercept = Mean Y - Slope · Mean X\nIntercept = {y} - {slope} · {x} = {start}"
+explained = "R² = Correlation²\nR² = {r}² = {explained}\nThe line explains {percent} of the ups and downs, and {rest} is left."
+off_the_line = "Residual Standard Deviation = √(Sum of Residuals² / (n - 2))\nTypically {off} off the line, with n - 2 = {less}"
+slope_test = "Whether the slope could just as well be 0\nt = {slope} / {error} = {at}\nWith {df} degrees of freedom, p = {p}"
+up_together = "when one goes up, so does the other"
+one_up_one_down = "when one goes up, the other goes down"
+says_related = "There's a {strength} link (r = {r}): {way}. A straight line explains {explained} of it. That alone doesn't show that one causes the other."
+foreseen = "Predicted Y = Intercept + Slope · X\n{start} + {slope} · {at} = {y}\nA single new one is likely between {low} and {high} (95%)"
+says_foreseen = "At {at} I'd expect {y}, most likely between {low} and {high}."
+outside = "That's outside of what you measured, so take it with care."
+short_line = "line: Y = {start} + {slope} · X, r {r}, residual standard deviation {off}, n {n}"
+square = "Chi-Square (χ²) = Sum of (Seen - Expected)² / Expected\nχ² = {each}\nχ² = {square}"
+chance_square = "p-value = the chance for a χ² this large or larger when nothing is behind it\nWith {df} degrees of freedom\np = {p}"
+few_expected = "In some places fewer than 5 were to be expected, so it's only a rough guide."
+claims_table = "What is held against each other\nH0: rows and columns have nothing to do with each other\nHa: they do"
+expected = "Expected Count = Row Total · Column Total / all\n{rows}"
+cramer = "Cramér's V = √(χ² / (n · the smaller of rows - 1 and columns - 1))\nV = {v}, that is {strength}. 0 is no link, 1 is a perfect one."
+says_table = "Whether the rows and the columns have to do with each other: {means}"
+says_strength = "The link is {strength} ({v} on a scale from 0 to 1)."
+short_square = "chi-square {square}, df {df}, p {p}"
+claims_fit = "What is held against each other\nH0: it came out as expected\nHa: it didn't"
+says_fits = "Whether it's off from what was to be expected: {means}"
+exactly = "exactly {k}"
+at_least = "at least {k}"
+at_most = "at most {k}"
+tries = "Tries (n) = {n}\nChance each time (p) = {p}"
+binomial = "Chance of exactly k = Ways to pick k of n · p^k · (1 - p)^(n - k)\n{ways} · {p}^{k} · {rest}^{left} = {one}\nfor {k} of {n}"
+only_that = "Only that one counts, so that's it."
+add_up = "Do that for each from {from} to {to}, and add them up\n{is}"
+expected_hits = "Expected = n · p = {n} · {p} = {expected}\nStandard Deviation = √(n · p · (1 - p)) = {spread}"
+says_odds = "The chance for {times} of {of} is {chance}, when it's {each} for each one."
+rate = "Average for that stretch (λ) = {rate}\nStandard Deviation = √λ = {spread}"
+poisson = "Chance of exactly k = λ^k · e^-λ / k!\nwith λ = {rate} and k = {k}: {one}"
+the_rest = "At least {k} is everything but fewer than {k}\n1 - that = {is}"
+says_events = "With {rate} on average, the chance for {times} is {chance}."
+z = "z-score = (Value - Mean) / Standard Deviation\nz = ({value} - {mean}) / {spread} = {z}"
+area_below = "Below a value = the area to the left of it\n{is}"
+area_above = "Above a value = 1 - the area to the left of it\n1 - {below} = {is}"
+area_between = "Between two values = the area below the upper one - the area below the lower one\n{high} - {low} = {is}"
+below = "below {x}"
+above = "above {x}"
+between_two = "between {a} and {b}"
+says_bell = "{part} lie {place}, when they spread like a bell curve."
+z_for = "The z-score with {part} below it\nz = {z}"
+back_from_z = "Value = Mean + z · Standard Deviation\n{mean} + {z} · {spread} = {value}"
+says_bell_at = "{value}: {below} are below it and {above} above, when they spread like a bell curve."
+needed_mean = "Sample Size = (z* · Standard Deviation / Margin)²\n({z} · {spread} / {off})² = {raw}\nRounded up: {n}"
+half_is_most = "How many it will be isn't known, so I take one half (0.5): that needs the most."
+needed_share = "Sample Size = z*² · p · (1 - p) / Margin²\n{z}² · {part} · {rest} / {off}² = {raw}\nRounded up: {n}"
+says_needed = "You need {n}, to be off by no more than {off} with {sure} certainty."
+ways = "Ways = n! / (k! · (n - k)!)\nwith n = {of}, k = {pick} and n - k = {left}: {ways}"
+says_ways = "There are {ways} ways to pick {pick} of {of}."
+too_few = { one = "I need at least one number for that.", other = "I need at least {count} numbers for that." }
+no_spread = "They're all the same, so there's nothing to compare them by."
+not_paired = "Those two rows belong together, and one is longer than the other."
+out_of_range = "One of those numbers can't be: a chance is between 0 and 1, and no more can hit than there are."
+# The one thing that is missing.
+missing_numbers = "Which numbers?"
+missing_other = "And what should I hold that against? Another row of numbers, or a value that was claimed."
+missing_spread = "How far are they apart, as a standard deviation?"
+missing_how_many = "How many were there?"
+missing_average = "What's the average?"
+missing_chance = "How likely is it each time?"
+missing_how_far_off = "How far off may it be?"
+show_how = "Show me how"
+
+[back_then]
+dark_mode = "Dark mode"
+dark_is_on = "on"
+dark_is_off = "off"
+is_not_there = "it isn't there any more"
+processor = "the processor"
+drive = "the drive"
+graphics = "the graphics card"
+case = "the inside of the case"
+today = "today"
+yesterday = "yesterday"
+on = "on {day}"
+in_month = "in {month}"
+from_on = "from {day} on"
+i_know_since = "I began to write down your settings {day}. What was before that I don't know."
+then_it_was = "By then the {name} was {value}."
+nothing_yet = "I haven't written down any settings yet. I do that from now on."
+not_in_the_record = "I don't have the {name} in my record."
+was = "the {name} was {value} {when}."
+was_until = "the {name} was {old} until {when}, and then {new}."
+still_is = "It still is."
+now_it_is = "Now it's {value}."
+put_it_back = "Put it back"
+put_them_back = "Put them back"
+line = "{name}: {old} then, {new} now"
+and_more = { one = "and one more", other = "and {count} more" }
+all_the_same = "Your settings are the same now as {when}."
+differ = { one = "One setting is different now from how it was {when}.", other = "{count} settings are different now from how they were {when}." }
+should_they_go_back = { one = "One setting was different {when}. Should it be like that again?", other = "{count} settings were different {when}. Should they all be like that again?" }
+is_again = "the {name} is {value} again."
+is_like_that = "It's like that already."
+none_went_back = "Ubuntu didn't take any of them, so nothing changed."
+went_back = { one = "One setting is like it was.", other = "{count} settings are like they were." }
+not_these = "Ubuntu didn't take these: {names}."
+nobody = "Nobody changed the {name} since I began to write that down, {day}."
+went_from = "the {name} went from {old} to {new} {when}."
+you_asked_me = "You asked me for that: \"{asked}\""
+it_was_me = "That was me, when you pressed it in my menu."
+not_me = "I didn't do it. It was changed in Ubuntu's own settings or by a program, and which one isn't written down anywhere."
+was_full = "{place} was {full}% full"
+was_warm = "{part} was at {warm} °C"
+no_number = "I have no reading {when}. I take one a day in a quiet moment, the last one {last}."
+no_number_yet = "I have no readings yet. I take one a day, when nobody is working here."
+no_sensor = "Nothing in this computer tells me how warm it is. In a virtual machine that's usual."
+is_warm = "{part} is at {warm} °C"
+at_rest = "and usually at about {warm} °C when nobody works here"
+too_hot = "That's too hot to go on for long. See whether the fan runs and the air can get out."
+fine = "That's fine."
+
+[health]
+drives_fine = "Drives: none of them warns"
+drives_warn = { one = "Drives: one says it is failing", other = "Drives: {count} say they are failing" }
+room = "Room: {full}% of the drive with your files is used"
+heat = "Heat: {warm} °C at the warmest spot"
+no_heat = "Heat: no sensor here that I can read"
+memory = "Memory: {free} free of {all}"
+services_fine = "Services: all of them run"
+services_failed = { one = "Services: one failed", other = "Services: {count} failed" }
+updated = "Updates: the last ones came {when}"
+never_updated = "Updates: none this month"
+backed_up = "Backup: the last one was {when}"
+never_backed_up = "Backup: there never was one"
+looked = "Looked at {when}"
+
+[in_a_file]
+reading = "Reading the numbers"
+numbers = "{name} ({count} numbers)"
+groups = "{name} (groups)"
+none = "I see no numbers in {name}, only words."
+which = "{name} has numbers in these columns: {columns}. Which one do you mean, and what should I work out?"
+has = "The file {name} has these columns: {columns}. The name of a column stands for all the numbers in it, so write the name and no numbers: calc average (column), calc related (column) | (column), calc differ (column) by (groups).\n"
+
+# What a word of statistics means, in the way the calculator shows its work: what it is for, the
+# formula, a small example, the usual trap. A test works each example out again.
+[explained]
+mean_names = ["mean", "average", "arithmetic mean"]
+mean = """The mean is what everyone calls the average: all of it, shared out evenly.
+
+Mean (x̄) = Sum of Values / Number of Values
+
+For 4, 6 and 11:
+x̄ = (4 + 6 + 11) / 3 = 7
+
+The trap: one value far out pulls it along. With 4, 6 and 110 it's 40, and nothing in there is near 40. The median stays at 6."""
+median_names = ["median"]
+median = """The median is the value in the middle, once they are sorted. Half lie below it, half above.
+
+Median = the middle value, or the average of the two in the middle
+
+For 3, 5, 8 and 20:
+Median = (5 + 8) / 2 = 6.5
+
+The trap: forgetting to sort them first."""
+variance_names = ["variance", "sample variance"]
+variance = """Variance says how widely the values lie around their mean. It counts in squares, so it's a step on the way more than a number to read.
+
+Sample Variance (s²) = Sum of (Value - Mean)² / (n - 1)
+
+For 4, 6 and 8:
+Mean = (4 + 6 + 8) / 3 = 6
+Sum of Squares = (4 - 6)² + (6 - 6)² + (8 - 6)² = 8
+s² = 8 / (3 - 1) = 4
+
+The trap: dividing by n. That's right only when these values are all there are, and not a sample."""
+spread_names = ["standard deviation", "sample standard deviation", "std dev", "stdev"]
+spread = """Standard deviation says how far a value typically lies from the mean, in the same unit as the values.
+
+Sample Standard Deviation (s) = √Variance
+
+For 4, 6 and 8, the variance is 4:
+s = √4 = 2
+
+So they are typically 2 away from their mean of 6.
+
+The trap: mixing it up with the standard error. This one is about single values, the standard error is about the mean."""
+error_names = ["standard error of the mean", "standard error of mean", "standard error", "sem"]
+error = """Standard error says how far the mean of a sample may be from the true mean. More values, less error.
+
+Standard Error (SE) = Standard Deviation (s) / √Sample Size (n)
+
+With a standard deviation of 10 and 25 values:
+SE = 10 / √25 = 2
+
+The trap: it shrinks with the root. For half the error you need four times as many values, not twice as many."""
+interval_names = ["confidence interval", "confidence level", "margin of error"]
+interval = """A confidence interval is a range that most likely holds the true mean.
+
+Confidence Interval = Mean ± Critical Value (t) · Standard Error (SE)
+
+With a mean of 50, a standard error of 2 and 25 values, t is 2.06 for 95%:
+Margin of Error = 2.06 · 2 = 4.12
+From 50 - 4.12 = 45.88
+To 50 + 4.12 = 54.12
+
+The trap: it's about the mean, not about single values. Many of the values can lie outside of it."""
+percentile_names = ["percentile", "percentiles", "quartile", "interquartile range", "iqr"]
+percentile = """A percentile is the value that so many percent lie below. The 25th, 50th and 75th are the quartiles, and the 50th is the median.
+
+Position = Part · (n - 1) + 1
+Interquartile Range (IQR) = Q3 - Q1
+
+For the 25th of 2, 4, 6, 8 and 10:
+Position = 0.25 · (5 - 1) + 1 = 2
+The second value is 4.
+
+The trap: there are several ways to count the position. Excel's usual one is this, many textbooks take Part · (n + 1), so two right answers can differ a little."""
+score_names = ["z score", "zscore", "standard score"]
+score = """A z-score says how many standard deviations a value is away from the mean.
+
+z = (Value - Mean) / Standard Deviation
+
+For 130, with a mean of 100 and a standard deviation of 15:
+z = (130 - 100) / 15 = 2
+
+On a bell curve about 2.3% lie above that.
+
+The trap: dropping the sign. Below the mean it's negative."""
+bell_names = ["normal distribution", "normal curve", "bell curve", "gaussian distribution"]
+bell = """A bell curve is what many things look like that come from a lot of small causes, like heights: most in the middle, fewer and fewer to the sides.
+
+Within 1 standard deviation of the mean: about 68%
+Within 2: about 95%
+Within 3: about 99.7%
+
+With a mean of 170 and a standard deviation of 8, about 95% lie:
+From 170 - 2 · 8 = 154
+To 170 + 2 · 8 = 186
+
+The trap: not everything is like that. Incomes and waiting times have a long tail on one side."""
+test_names = ["t test", "students t test", "two sample t test", "t-test"]
+test = """A t-test tells whether two means differ by more than chance would do.
+
+t = Difference between the Means / Standard Error of that Difference
+
+With a difference of 6 and a standard error of 2:
+t = 6 / 2 = 3
+
+The further t is from 0, the smaller the p-value. With 20 or more values, around 2 is where it falls below 5%.
+
+The trap: the same people measured twice belong in a paired test, on the change of each one. Two rows of different people belong in the plain one."""
+chance_names = ["p value", "pvalue"]
+chance = """A p-value says how often chance alone would give a result like yours, or a stronger one, if there was nothing behind it.
+
+Below 0.05: rare enough that most people call it a real effect
+Above 0.05: chance could well have done it
+
+Example: p = 0.03 means that chance alone does this in 3 of 100 tries.
+
+The trap: it isn't the chance that you are wrong, and a small one doesn't say that the effect is big. With many values a tiny effect gets a small p-value too."""
+null_names = ["null hypothesis", "h0"]
+null = """The null hypothesis (H0) is the dull explanation: nothing is going on, and the difference is chance. A test looks at whether that can still be believed.
+
+p-value below 0.05: reject H0
+p-value of 0.05 or more: don't reject H0
+
+Example: H0 says that both fertilizers do the same. With p = 0.01 that's hard to believe.
+
+The trap: "not rejected" isn't "proven". It may only be that there were too few values to tell."""
+table_names = ["chi square", "chi squared", "chi square test", "chi squared test", "chi2"]
+table = """A chi-square test tells whether counts differ from what you would expect, like how many of each group said yes.
+
+Expected = Row Total · Column Total / Total of All
+Chi-square (χ²) = Sum of (Seen - Expected)² / Expected
+
+With 30 seen and 20 expected, that one cell adds:
+(30 - 20)² / 20 = 5
+
+The trap: it takes counts, not percentages or averages. And with fewer than 5 expected in a cell it gets shaky."""
+together_names = ["correlation", "correlation coefficient", "pearson correlation", "r squared"]
+together = """Correlation says how closely two things move together, from -1 to 1.
+
+Close to 1: when one goes up, so does the other
+Close to 0: no straight line between them
+Close to -1: when one goes up, the other goes down
+
+R² is r times itself. It says how much of the ups and downs of the one the other accounts for:
+r = 0.8, so R² = 0.8² = 0.64
+That's 64%.
+
+The trap: moving together doesn't mean that one causes the other. Ice cream and sunburn go together, and the sun does both."""
+line_names = ["linear regression", "regression", "regression line", "line of best fit"]
+line = """A regression draws the straight line that fits two rows of numbers best, so you can read off one from the other.
+
+y = Intercept (b0) + Slope (b1) · x
+
+With an intercept of 3 and a slope of 2, for x at 10:
+y = 3 + 2 · 10 = 23
+
+So each step in x adds 2 to y.
+
+The trap: going far beyond the values you have. The line goes on forever, what it's about may not."""
+groups_names = ["anova", "analysis of variance"]
+groups = """ANOVA tells whether three or more groups differ, in one go.
+
+F = Variance between the Groups / Variance inside the Groups
+
+With 40 between and 10 inside:
+F = 40 / 10 = 4
+
+The further F is above 1, the smaller the p-value.
+
+The trap: it says that some group differs, and not which one. That takes a look at pairs afterwards."""
+odds_names = ["binomial distribution", "binomial probability", "binomial"]
+odds = """The binomial tells the chance of so many hits in so many tries, when each try has the same chance.
+
+Chance of exactly k = Ways to pick k of n · p^k · (1 - p)^(n - k)
+
+For 2 heads in 3 throws of a coin, there are 3 ways:
+3 · 0.5² · 0.5 = 0.375
+
+That's 37.5%.
+
+The trap: "exactly 2" and "at least 2" are different questions. At least 2 is 2 or 3, so 0.375 + 0.125 = 0.5."""
+interest_names = ["compound interest", "compounding interest", "compounding"]
+interest = """Compound interest is interest that earns interest: each year counts on what's there by then.
+
+Final Amount (A) = Start (P) · (1 + Rate (r))^Years (t)
+
+For 1000 at 5% over 3 years:
+A = 1000 · 1.05³ = 1157.63
+
+Plain interest would be 1000 + 3 · 50 = 1150.
+
+The trap: when it's added each month, take the rate divided by 12 and the months in place of the years."""
+change_names = ["percent change", "percentage change", "percentage increase", "percentage decrease"]
+change = """Percent change says how much something went up or down, compared with where it began.
+
+Percent Change = (New - Old) / Old · 100
+
+From 80 to 100:
+(100 - 80) / 80 · 100 = 25
+That's up 25%.
+
+The trap: the way back is another number. From 100 to 80 it's down 20%, not 25%."""
