@@ -546,10 +546,13 @@ fn check() -> Result<(), String> {
 /// Start over, for a demo or a new owner. Desktop settings go back to how they
 /// were; how TalkOS itself is set, and the models, stay.
 fn fresh() -> Result<(), String> {
-    let folder = paths::data_dir().display().to_string();
+    let shown = |folder: std::path::PathBuf| folder.display().to_string();
     println!(
         "{}\n  {}",
-        t!("talkos.this_deletes_everything", folder = folder),
+        t!(
+            "talkos.this_deletes_everything",
+            folder = shown(paths::data_dir())
+        ),
         talkos_core::core::stores::list().join("\n  ")
     );
     if !deleting::it_is_them() {
