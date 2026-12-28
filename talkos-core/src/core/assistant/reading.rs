@@ -118,6 +118,9 @@ pub(super) fn of(text: &str) -> Option<Reading> {
         false old_chats::understand(text);
         false chats::understand(bare);
         false copying::understand(bare);
+        false speaking_up::how_much(text);
+        true slow::understand(text);
+        false one_color::understand(bare);
         false dress::understand(bare);
         false copying::newest_on_top(bare);
         false own_parts::put(bare);
@@ -150,6 +153,15 @@ pub(super) fn of(text: &str) -> Option<Reading> {
     let looks = only_answers(&found);
     let took = format!("{found:?}");
     Some(Reading { took, looks })
+}
+
+/// Whether one of the rules above reads this, and not only the general ones
+/// that open and move whatever is named.
+pub(super) fn has_a_rule(text: &str) -> bool {
+    let general = exactly(text).map(|found| format!("{found:?}"));
+    of(text).is_some_and(|reading| {
+        !reading.took.starts_with("everyday ") && Some(reading.took) != general
+    })
 }
 
 /// Going back to a snapshot says what that means and waits for a clear yes, so
@@ -574,6 +586,32 @@ fn parts<'a>(words: &[&'a str]) -> Vec<Vec<&'a str>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// There are two lists of rules: this one, and the one that says whether an
+    /// order is known at all. What stood only in one of them was read right by
+    /// the model and then turned down.
+    #[test]
+    fn what_is_read_here_is_known_as_an_order() {
+        let here = include_str!("reading.rs");
+        let from = here.find("    rules! {").expect("the rules");
+        let here = &here[from..here.find("let found = exactly(text)?").expect("their end")];
+        let known = include_str!("engine.rs");
+        let known = &known[known.find("fn is_known_exactly").expect("the other list")..];
+        let known = &known[..known.find("\n}\n").expect("its end")];
+        // What is kept about somebody is asked for beside the list.
+        const ALREADY: &[&str] = &["my_data::understand"];
+        let missing: Vec<&str> = here
+            .lines()
+            .filter_map(|line| {
+                let line = line.trim();
+                let rest = line.strip_prefix("true ");
+                let rest = rest.or_else(|| line.strip_prefix("false "))?;
+                rest.split('(').next()
+            })
+            .filter(|rule| !known.contains(rule) && !ALREADY.contains(rule))
+            .collect();
+        assert!(missing.is_empty(), "read, and not known: {missing:?}");
+    }
 
     /// What made-up people call a setting, against the plain words for the
     /// same. Written before anything read it. Says how many are right.

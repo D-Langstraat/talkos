@@ -651,6 +651,12 @@ impl Assistant {
         self.knows(meant).then(|| meant.to_string())
     }
 
+    /// Whether this is an order that he can do once somebody read it out of a
+    /// loose sentence.
+    pub fn knows_the_order(&self, order: &str) -> bool {
+        self.knows(order)
+    }
+
     /// What these very words stand for, when he learned that.
     pub fn what_it_learned(&self, text: &str) -> Option<String> {
         self.learned.wants_word_for_word(text)

@@ -106,7 +106,9 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     if has(&["normal", "original", "default", "reset", "standard"]) {
         return Some(Wish::Normal);
     }
-    let asks = has(&["which", "what", "list"]) || low.starts_with("how");
+    // "What you say" is a thing with a bubble around it, and no question.
+    let what = has(&["what"]) && !(low.contains("what you ") || low.contains("what i "));
+    let asks = what || has(&["which", "list"]) || low.starts_with("how");
     if asks {
         return (look
             && has(&["which", "what", "list", "have"])
@@ -166,6 +168,12 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
                 .or_else(|| super::everyday::code_of_color(word).and_then(Rgb::read))
         })
     });
+    // "Dark green", "a light blue".
+    let color = color.map(|color| match (has(&["dark"]), has(&["light"])) {
+        (true, false) => color.mix(Rgb(0, 0, 0), 0.45),
+        (false, true) => color.mix(Rgb(255, 255, 255), 0.5),
+        _ => color,
+    });
     let part = [
         (Part::Bubble, &["bubble", "bubbles"][..]),
         (Part::Background, &["background", "back"][..]),
@@ -185,6 +193,7 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     if bubble && color.is_none() {
         let off = has(&[
             "off", "no", "without", "remove", "hide", "debubble", "away", "gone", "rid", "lose",
+            "don't", "dont", "not", "stop", "hate",
         ]);
         let on = has(&["on", "put", "add", "show", "back", "around", "give", "with"]);
         if off || on {
@@ -366,6 +375,14 @@ mod tests {
             (
                 "make your bubble blue",
                 Some(Wish::Color(Part::HisBubble, Rgb(40, 100, 200))),
+            ),
+            (
+                "make your bubble dark blue",
+                Some(Wish::Color(Part::HisBubble, Rgb(22, 55, 110))),
+            ),
+            (
+                "I don't like the bubble around what you say",
+                Some(Wish::Bubbles(Whose::Pacos, false)),
             ),
             (
                 "take the bubble off paco",

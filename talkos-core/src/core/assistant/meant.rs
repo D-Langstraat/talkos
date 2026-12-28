@@ -13,7 +13,6 @@ use super::engine::{
     Confirmation, OnProgress, Pending, Session,
 };
 use super::everyday;
-use super::icons;
 use super::instead::{self, Instead};
 use super::intent::{FileChange, Intent};
 use super::learned::Lesson;
@@ -23,8 +22,8 @@ use super::names;
 use super::nearest::only_looks;
 use super::open_parts;
 use super::pieces;
-use super::place;
 use super::reading::{self, Verdict};
+use super::relabel;
 use super::reply::{Progress, Reply};
 use super::righted;
 use super::schedule;
@@ -38,6 +37,7 @@ use super::which_one;
 use crate::core::desktop::apps::{self, Found};
 use crate::core::files::find::{self, Query};
 use crate::core::paths;
+use crate::core::theme::Theme;
 use crate::core::ways::How;
 use crate::t;
 
@@ -818,6 +818,7 @@ impl Assistant {
             || names::folder_named(text).is_some()
             || my_data::understand(text, None).is_some()
             || whereis::asked(text).is_some()
+            || relabel::understand(text, &Theme::load(), &[], None).is_some()
             || self.would_find(text)
             || other_ways(text).iter().any(|way| self.would_find(way))
     }
@@ -828,11 +829,8 @@ impl Assistant {
         let Some(intent) = exactly(way) else {
             return is_known_exactly(way);
         };
-        // These read a request before the general rules do.
-        if icons::understand(way).is_some()
-            || pieces::understand(way).is_some()
-            || place::understand(way).is_some()
-        {
+        // A rule of its own reads this before the general ones do.
+        if reading::has_a_rule(way) {
             return true;
         }
         let there = |name: &str| {
