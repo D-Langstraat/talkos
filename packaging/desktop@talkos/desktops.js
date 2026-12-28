@@ -16,7 +16,7 @@ const NOT_A_NAME = /^(Desktop|Workspace) \d+$/;
 const MOST = 36;
 const A_DAY = 86400;
 
-// For as long as the desktop runs, also when this is switched off and on.
+// The screen being locked switches this off as well, and nothing goes then.
 let broughtBack = false;
 
 const manager = () => global.workspace_manager;
@@ -73,10 +73,17 @@ export class Desktops {
         if (this._later)
             GLib.source_remove(this._later);
         this._later = 0;
-        if (forGood)
+        if (forGood) {
             this.onlyTheReal(false);
-        if (forGood)
-            all().forEach(workspace => workspace._talkosKept?.());
+            // What was there is still written down, and comes back from there
+            // when this is switched on again: GNOME takes the empty ones away.
+            for (const workspace of all()) {
+                workspace._talkosKept?.();
+                for (const mark of ['Number', 'Name', 'Role', 'Made'])
+                    delete workspace[`_talkos${mark}`];
+            }
+            broughtBack = false;
+        }
         this._preferences = null;
     }
 
@@ -344,7 +351,11 @@ export class Desktops {
                 const work = this.withRole('work');
                 for (const window of work ? windowsOn(workspace) : [])
                     window.change_workspace(work);
-                this._close(this.list()[workspace.index()]);
+                // The last one there is stays, as a plain one.
+                if (!this._close(this.list()[workspace.index()])) {
+                    workspace._talkosName = '';
+                    workspace._talkosKept?.();
+                }
             }
         }
         if (all().every(one => !one._talkosName && !one._talkosKept))

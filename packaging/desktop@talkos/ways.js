@@ -55,18 +55,93 @@ export class Ways {
             one.connect('clicked', () => this._go(right));
             return one;
         });
-        const {_leftBox: left, _rightBox: right} = Main.panel;
-        left.insert_child_at_index(this._buttons[0], 0);
-        right.insert_child_at_index(this._buttons[1], right.get_n_children());
+        this._buttons.forEach(one => {
+            one.connect('notify::hover', () => this._nameIt(one));
+            one.connect('key-focus-in', () => this._nameIt(one));
+            one.connect('key-focus-out', () => this._nameIt(one));
+        });
         // Another program that comes later would push it out of its corner.
+        const {_rightBox: right} = Main.panel;
         right.connectObject('child-added', (_, child) => {
-            if (child !== this._buttons[1])
+            if (this._at === 'ends' && child !== this._buttons[1])
                 right.set_child_above_sibling(this._buttons[1], null);
         }, this);
-        settings.connectObject('changed::bar-look', () => this._dress(), this);
+        this._stand();
+        settings.connectObject(
+            'changed::bar-look', () => this._dress(),
+            'changed::way-color', () => this._color(),
+            'changed::way-look', () => {
+                this._stand();
+                this.look(this._own);
+            }, this);
+    }
+
+    // 'names', 'arrows' or 'dots'.
+    get _sort() {
+        return this._settings.get_string('way-look');
+    }
+
+    // The ones with names stand at the two ends of the bar, the small ones on
+    // both sides of the time, as far from it as each other, so that the time
+    // stays in the middle.
+    _stand() {
+        const sort = this._sort;
+        const at = sort === 'names' ? 'ends' : 'time';
+        this._nameIt(null);
+        this._buttons.forEach(one => {
+            for (const small of ['talkos-way-arrows', 'talkos-way-dots'])
+                one.remove_style_class_name(small);
+            if (at === 'time')
+                one.add_style_class_name(`talkos-way-${sort}`);
+            one.child.x_align = at === 'time' ? Clutter.ActorAlign.CENTER
+                : one === this._buttons[1] ? Clutter.ActorAlign.END : Clutter.ActorAlign.START;
+            one.width = -1;
+        });
+        this._fits = null;
+        this._color();
+        if (at === this._at)
+            return;
+        this._at = at;
+        const [first, last] = this._buttons;
+        this._buttons.forEach(one => one.get_parent()?.remove_child(one));
+        const {_leftBox: left, _centerBox: center, _rightBox: right} = Main.panel;
+        if (at === 'ends') {
+            left.insert_child_at_index(first, 0);
+            right.insert_child_at_index(last, right.get_n_children());
+        } else {
+            const time = Main.panel.statusArea.dateMenu?.container;
+            const inside = time?.get_parent() === center;
+            center.insert_child_at_index(first,
+                inside ? center.get_children().indexOf(time) : 0);
+            center.insert_child_at_index(last,
+                inside ? center.get_children().indexOf(time) + 1 : center.get_n_children());
+        }
+    }
+
+    // A color of their own, or that of the time.
+    _color() {
+        const own = this._settings.get_string('way-color');
+        const [, ink, hours] = this._settings.get_strv('bar-look');
+        const color = [own, this._sort === 'names' ? ink : hours].find(c => COLOR.test(c ?? ''));
+        this._buttons.forEach(one => one.child.set_style(color ? `color: ${color};` : null));
+    }
+
+    // Small ones say where they lead while the pointer or the keys are on them.
+    _nameIt(one) {
+        this._said?.destroy();
+        this._said = null;
+        if (!one || this._sort === 'names' || !(one.hover || one.has_key_focus()))
+            return;
+        this._said = new St.Label({style_class: 'talkos-way-name', text: one.accessible_name});
+        Main.layoutManager.addTopChrome(this._said);
+        const [x, y] = one.get_transformed_position();
+        const [wide, high] = one.get_transformed_size();
+        this._said.set_position(
+            Math.round(x + (wide - this._said.width) / 2), Math.round(y + high + 8));
     }
 
     destroy() {
+        this._nameIt(null);
         this._settings.disconnectObject(this);
         Main.panel._rightBox.disconnectObject(this);
         this._takeOver(false);
@@ -80,15 +155,32 @@ export class Ways {
     }
 
     look(own) {
+        this._own = own;
         const on = own && this.on;
+        const sort = this._sort;
         const names = on ? this._besides() : ['', ''];
         this._buttons.forEach((one, right) => {
             const name = names[right];
-            one.child.text = right ? `${name}  \u203a` : `\u2039  ${name}`;
+            const arrow = right ? '\u203a' : '\u2039';
+            one.child.text = sort === 'dots' ? '\u25cf' : sort === 'arrows' ? arrow
+                : right ? `${name}  ${arrow}` : `${arrow}  ${name}`;
             one.accessible_name = name;
             one.visible = name !== '';
         });
-        if (on)
+        // One of the two alone would push the time out of the middle.
+        if (this._at === 'time' && names.some(name => name)) {
+            this._buttons.forEach((one, right) => {
+                one.visible = true;
+                one.reactive = one.can_focus = names[right] !== '';
+                one.opacity = names[right] ? 255 : 0;
+            });
+        } else {
+            this._buttons.forEach(one => {
+                one.reactive = one.can_focus = true;
+                one.opacity = 255;
+            });
+        }
+        if (on && this._at === 'ends')
             this._sameWidth();
         this._takeOver(on);
     }
@@ -161,6 +253,7 @@ export class Ways {
             Main.panel.add_style_class_name('talkos-bar-light');
         else
             Main.panel.remove_style_class_name('talkos-bar-light');
+        this._color();
         const said = Main.panel.statusArea.dateMenu?._clockDisplay;
         this._parts?.destroy();
         this._parts = null;

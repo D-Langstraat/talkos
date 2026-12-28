@@ -148,6 +148,19 @@
       <default>true</default>
       <summary>Buttons at the top of each desktop that lead to the ones beside it</summary>
     </key>
+    <key name="way-look" type="s">
+      <choices>
+        <choice value="names"/>
+        <choice value="arrows"/>
+        <choice value="dots"/>
+      </choices>
+      <default>'names'</default>
+      <summary>How the buttons to the other desktops look: names at the ends of the bar, or arrows or dots beside the time</summary>
+    </key>
+    <key name="way-color" type="s">
+      <default>''</default>
+      <summary>A color of their own, like #5b8ec9. Empty: the color of the time, and of the letters where they have names</summary>
+    </key>
     <key name="dock-before" type="as">
       <default>[]</default>
       <summary>The apps on the dock before they were put in the order of the desktops</summary>

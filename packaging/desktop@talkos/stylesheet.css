@@ -109,3 +109,30 @@
 .talkos-way:focus {
     background-color: rgba(236, 239, 244, 0.26);
 }
+
+.talkos-way-arrows,
+.talkos-way-dots {
+    border-radius: 99px;
+    width: 21px;
+    height: 21px;
+    margin: 0 24px;
+    padding: 0;
+}
+
+.talkos-way-arrows {
+    font-size: 15px;
+}
+
+.talkos-way-dots {
+    background-color: transparent;
+    font-size: 11px;
+}
+
+.talkos-way-name {
+    background-color: rgba(29, 34, 41, 0.97);
+    border: 1px solid rgba(236, 239, 244, 0.18);
+    border-radius: 9px;
+    color: #eceff4;
+    font-size: 13px;
+    padding: 5px 11px;
+}
