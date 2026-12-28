@@ -1470,7 +1470,7 @@ fn convert(words: &[String]) -> Option<String> {
 // Days
 // ---------------------------------------------------------------------------
 
-fn month(word: &str) -> Option<u32> {
+pub(super) fn month(word: &str) -> Option<u32> {
     const MONTHS: [&str; 12] = [
         "january",
         "february",

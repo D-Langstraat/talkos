@@ -24,6 +24,7 @@ use super::ambiguity::Reason;
 use super::around;
 use super::asking;
 use super::asks;
+use super::back_then;
 use super::backup;
 use super::bash_or_talk::{self, Read};
 use super::bookmarks;
@@ -210,6 +211,8 @@ use crate::interprocess_communication::messages::{SearchOptions, SearchScope, Se
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Longest output shown in a reply.
 const SHOWN_LINES: usize = 40;
+/// What a step back to the settings of another day is written down as.
+const ALL_SETTINGS: &str = "settings of that day";
 const EMPTY_THE_TRASH: &str = "empty the trash";
 /// More files than this going to the trash at once are shown first.
 pub(super) const MANY_FILES: usize = 10;
@@ -278,7 +281,9 @@ pub(super) struct Checked {
     pub wrong: Vec<String>,
     /// Only what really answered.
     looked: Vec<&'static str>,
-    services: Vec<String>,
+    pub services: Vec<String>,
+    /// How many drives say that they are failing.
+    pub drives: usize,
     complaints: String,
     restart: bool,
 }
@@ -515,6 +520,8 @@ pub(super) enum Pending {
     Then(Plan, String),
     /// Do this first, and then what was said.
     First(Plan, String),
+    /// These settings, by the names of the record, and what they were then.
+    SettingsBack(Vec<(String, String)>),
     /// Clear this away. The number is what was free before, in bytes.
     Room(Plan, u64),
     /// A request with its end still open: "rename this to ".
@@ -847,6 +854,8 @@ pub struct Assistant {
     pub(super) last_player: RefCell<Option<String>>,
     /// Chats for which the model here had no name.
     pub(super) no_name_for: std::collections::HashSet<i64>,
+    /// What was made of their numbers last, for "show me how".
+    pub(super) last_worked: Option<super::lookups::LastWorked>,
     /// Chats were looked through for names that are only buttons.
     pub(super) looked_for_buttons: bool,
     /// The settings as they were when they were last put on the timeline.
@@ -1009,6 +1018,7 @@ impl Assistant {
             patience: launch::PATIENCE,
             last_player: RefCell::default(),
             no_name_for: Default::default(),
+            last_worked: None,
             looked_for_buttons: false,
             why_about: None,
             data_subject: None,
@@ -1951,7 +1961,7 @@ impl Assistant {
 
     /// What I know by heart comes first. When that finds nothing, it isn't
     /// the end: a model may understand what was meant, and can look further.
-    fn calculate(&mut self, expression: &str) -> Reply {
+    pub(super) fn calculate(&mut self, expression: &str) -> Reply {
         match meval::eval_str(expression) {
             Ok(value) if value.is_finite() => {
                 self.last_sum = Some((value, 0));
@@ -2001,6 +2011,9 @@ impl Assistant {
             self.last_sum = (ago < 1).then_some((last, ago + 1));
         }
         if let Some(reply) = self.by_shortcut(session, text, progress) {
+            return reply;
+        }
+        if let Some(reply) = self.how_it_was_worked_out(text) {
             return reply;
         }
         if let Some(reply) = self.teaches(session, text, progress) {
@@ -2906,6 +2919,12 @@ impl Assistant {
         if let Some(when) = was_busy::understand(text) {
             return self.what_was_busy(&when);
         }
+        if let Some(wish) = shape::understand(text) {
+            return self.set_the_shape(wish);
+        }
+        if let Some(wish) = back_then::understand(text) {
+            return self.about_back_then(session, &wish);
+        }
         if let Some(wish) = changed::understand(text) {
             if let Some(reply) = self.what_changed(&wish, progress) {
                 return reply;
@@ -3621,6 +3640,7 @@ impl Assistant {
                     false => reply,
                 }
             }
+            Pending::SettingsBack(all) => self.set_like_then(ALL_SETTINGS, all),
             Pending::Room(plan, before) => {
                 let reply = self.run_plan(session, &plan, progress);
                 self.more_room(before, reply)
@@ -5140,27 +5160,28 @@ impl Assistant {
         }
     }
 
-    fn file_as_evidence(&self, session: &Session, name: &str) -> Result<Evidence, Box<Reply>> {
+    /// The file with this name, right here or somewhere under home.
+    pub(super) fn path_of(&self, session: &Session, name: &str) -> Option<PathBuf> {
         let direct = self.cwd(session).join(paths::expand_home(name));
-        let path = if direct.is_file() {
-            direct
-        } else {
-            let query = Query {
-                words: name.split_whitespace().map(str::to_string).collect(),
-                ..Query::default()
-            };
-            match find::search(&self.parts.home, &query, 5)
-                .into_iter()
-                .find(|hit| !hit.is_folder)
-            {
-                Some(hit) => hit.path,
-                None => {
-                    return Err(Box::new(Reply::missed(t!(
-                        "engine.i_cant_find",
-                        name = name
-                    ))))
-                }
-            }
+        if direct.is_file() {
+            return Some(direct);
+        }
+        let query = Query {
+            words: name.split_whitespace().map(str::to_string).collect(),
+            ..Query::default()
+        };
+        find::search(&self.parts.home, &query, 5)
+            .into_iter()
+            .find(|hit| !hit.is_folder)
+            .map(|hit| hit.path)
+    }
+
+    fn file_as_evidence(&self, session: &Session, name: &str) -> Result<Evidence, Box<Reply>> {
+        let Some(path) = self.path_of(session, name) else {
+            return Err(Box::new(Reply::missed(t!(
+                "engine.i_cant_find",
+                name = name
+            ))));
         };
         let shown = paths::friendly(&path);
         match self.words_in(&path) {
@@ -5893,7 +5914,11 @@ impl Assistant {
     }
 
     /// Write down what changed, so it can be put back, and say so.
-    fn changed(&mut self, about: &str, outcome: Result<preferences::Outcome, String>) -> Reply {
+    pub(super) fn changed(
+        &mut self,
+        about: &str,
+        outcome: Result<preferences::Outcome, String>,
+    ) -> Reply {
         self.changed_with(about, outcome, &|| None)
     }
 
@@ -6155,6 +6180,7 @@ impl Assistant {
         let mut says = match done.len() {
             0 => t!("engine.i_left_it_as_it_is").to_string(),
             1 if one_step => self.back_again(&done[0], &asked),
+            1 if done[0] == ALL_SETTINGS => t!("engine.your_settings_are_back").to_string(),
             1..=3 if !any_step => t!(
                 "engine.the_is_back_how_it_was",
                 done = done.join(" and the ")
@@ -6499,13 +6525,16 @@ impl Assistant {
 
     /// "Is anything wrong with my computer?", from what the system reports.
     fn health(&mut self) -> Reply {
+        let checked = self.check_the_computer();
+        let parts = self.each_part(&checked);
         let Checked {
             wrong,
             looked,
             services,
             complaints,
             restart,
-        } = self.check_the_computer();
+            ..
+        } = checked;
         let looked = match looked.split_last() {
             None => return Reply::sorry(t!("engine.i_couldnt_get_an_answer_from")),
             Some((only, [])) => t!("engine.i_looked_at", only = only),
@@ -6537,11 +6566,10 @@ impl Assistant {
             let log = format!("$ journalctl -u {one} -b -n 30 --no-pager");
             reply = reply.choice(t!("engine.see_s_log", one = one), log);
         }
-        if complaints.is_empty() {
-            reply
-        } else {
-            reply.details(complaints)
-        }
+        reply.details(match complaints.is_empty() {
+            true => parts,
+            false => [parts, complaints].join("\n\n"),
+        })
     }
 
     pub(super) fn check_the_computer(&self) -> Checked {
@@ -6609,7 +6637,8 @@ impl Assistant {
         if !complaints.is_empty() {
             wrong.push(t!("trouble.the_log_has_errors").to_string());
         }
-        for trouble in self.trouble_with_drives() {
+        let failing = self.trouble_with_drives();
+        for trouble in &failing {
             wrong.insert(0, trouble.in_short());
         }
         let restart = self.run_quietly("cat /run/reboot-required").success();
@@ -6617,6 +6646,7 @@ impl Assistant {
             wrong,
             looked,
             services,
+            drives: failing.len(),
             complaints,
             restart,
         }
@@ -8644,7 +8674,7 @@ impl Assistant {
         extra.push_str(&abilities::for_prompt(text));
         extra.push_str(&same_name::for_prompt(text).unwrap_or_default());
         if about.is_none() && self.learned.brief() != Some(true) {
-            extra.push_str(&shape::for_prompt(text));
+            extra.push_str(&shape::for_prompt(text, &self.settings.paco));
         }
         if let Some(About::WithCanon(facts)) = &about {
             extra.push_str(&format!(
@@ -8713,7 +8743,11 @@ impl Assistant {
             && self.turns.len() > 2
             && text.split_whitespace().count() <= 8;
         let messages = match self.lean || goes_on {
-            true => self.few_words_first(&facts, text),
+            true => {
+                let form = shape::for_prompt(text, &self.settings.paco);
+                let form = [facts.as_str(), "\n", &form].concat();
+                self.few_words_first(form.trim_end(), text)
+            }
             false => self.with_what_was_said(&system, &extra, text, true),
         };
         // To the cloud it goes only when the question is about it, and after a
@@ -10160,6 +10194,8 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || firewall::understand(text).is_some()
         || was_busy::understand(text).is_some()
         || looked_up::understand(text).is_some()
+        || shape::understand(text).is_some()
+        || back_then::understand(text).is_some()
         || changed::understand(text).is_some()
         || backup::understand(text).is_some()
         || snapshots::understand(text).is_some()

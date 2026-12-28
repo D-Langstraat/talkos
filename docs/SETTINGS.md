@@ -28,6 +28,7 @@ Made from the code by a test. TalkOS changes these by itself, and "undo" puts th
 | dock icon size | make the dock icons bigger |
 | dock in sight | turn dock in sight on |
 | dock on every screen | turn dock on every screen on |
+| double click on the time | turn double click on the time on |
 | drive icons | turn drive icons on |
 | drives in the dock | turn drives in the dock on |
 | emptying the trash after 30 days | turn automatic trash emptying on |
@@ -70,4 +71,5 @@ Made from the code by a test. TalkOS changes these by itself, and "undo" puts th
 | trash icon | turn trash icon on |
 | trash in the dock | turn trash in the dock on |
 | weekday on the clock | turn weekday on the clock on |
+| what the time opens | set what the time opens to settings |
 | window buttons | set window buttons to left |

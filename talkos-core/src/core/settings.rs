@@ -120,6 +120,13 @@ pub struct PacoSettings {
     /// Whether the files get backed up once a day while the drive for it is
     /// there.
     pub backs_up: bool,
+    /// Formulas with what each letter stands for, a step on every line and an
+    /// example. Otherwise in signs, as short as it goes.
+    pub math_in_words: bool,
+    /// Percentiles and the shape as Excel has them, or as many textbooks do.
+    pub counts_like_excel: bool,
+    /// Several things stand under each other, one a line.
+    pub makes_lists: bool,
 }
 
 impl Default for PacoSettings {
@@ -134,6 +141,9 @@ impl Default for PacoSettings {
             firmware: Housekeeping::Off,
             away_minutes: 10,
             backs_up: false,
+            math_in_words: true,
+            counts_like_excel: true,
+            makes_lists: true,
         }
     }
 }
@@ -856,6 +866,10 @@ mod tests {
             "commands.password_lasts",
             "paco.brings_up",
             "paco.after_a_change",
+            // How his answers look.
+            "paco.math_in_words",
+            "paco.makes_lists",
+            "paco.counts_like_excel",
             // Off until someone says yes, with their password.
             "paco.housekeeping",
             "paco.snaps",
