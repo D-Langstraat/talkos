@@ -306,6 +306,20 @@ impl SystemRecord {
         read().unwrap_or_default()
     }
 
+    /// Every number that begins like this: "warm ", "full ".
+    pub fn names_of_readings(&self, start: &str) -> Vec<String> {
+        let read = || -> rusqlite::Result<Vec<String>> {
+            let conn = self.open()?;
+            let mut rows = conn.prepare(
+                "SELECT DISTINCT name FROM readings WHERE substr(name, 1, length(?1)) = ?1 \
+                 ORDER BY name",
+            )?;
+            let names = rows.query_map([start], |row| row.get(0))?;
+            names.collect()
+        };
+        read().unwrap_or_default()
+    }
+
     /// When the last reading was that nobody asked for.
     pub fn last_reading(&self) -> Option<i64> {
         let conn = self.open().ok()?;
