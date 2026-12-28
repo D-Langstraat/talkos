@@ -55,6 +55,7 @@ mod firmware;
 mod fits;
 pub mod folder_levels;
 pub mod front;
+mod frustrated;
 pub mod gate;
 pub mod get_model;
 mod get_picture;

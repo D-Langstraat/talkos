@@ -325,6 +325,12 @@ impl Assistant {
         if said.is_empty() || !said.iter().all(nothing) || named.is_some() {
             return;
         }
+        if let Err(e) = self.frustrations.forget_chat(chat) {
+            self.log(
+                "WARN",
+                &format!("what went wrong in a chat wasn't deleted: {e}"),
+            );
+        }
         if let Err(e) = self.parts.memory.delete_conversations(&[chat]) {
             self.log("WARN", &format!("an empty chat stays: {e}"));
         }

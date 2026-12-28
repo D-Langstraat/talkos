@@ -203,6 +203,7 @@ fn only_answers(intent: &Intent) -> bool {
             | Intent::WhatYouChanged
             | Intent::WhatYouRan
             | Intent::WhatYouKnow
+            | Intent::WhatFrustratedThem
             | Intent::ShowStores
             | Intent::ShowWindows
             | Intent::SkillsIn(_)

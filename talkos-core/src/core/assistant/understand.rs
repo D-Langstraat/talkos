@@ -863,6 +863,9 @@ fn learning(said: &Said) -> Option<Intent> {
     ]) {
         return Some(Intent::WhatYouKnow);
     }
+    if said.is_any(super::frustrated::ASKS) {
+        return Some(Intent::WhatFrustratedThem);
+    }
     if said.is_any(&[
         "what do you store",
         "what do you store about me",

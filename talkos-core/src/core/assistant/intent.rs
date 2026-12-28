@@ -75,6 +75,8 @@ pub enum Intent {
     /// Something about the user to keep in mind.
     Learn(Lesson),
     WhatYouKnow,
+    /// The list of what he got wrong.
+    WhatFrustratedThem,
     /// Every place something about the user is kept.
     ShowStores,
     /// Paco out loud, on or off.

@@ -115,6 +115,7 @@ impl Intent {
             | Intent::Explain(_)
             | Intent::InspectSelf(_)
             | Intent::WhatYouKnow
+            | Intent::WhatFrustratedThem
             | Intent::ShowStores
             | Intent::WhichSettings
             | Intent::WhatYouRan

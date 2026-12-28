@@ -159,6 +159,7 @@ const REQUESTS: &[&str] = &[
     "copy that",
     "what do you know about me?",
     "what do you store about me?",
+    "what frustrated me lately?",
     "what can you do?",
     "speak out loud",
     "be quiet",

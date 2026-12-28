@@ -3399,7 +3399,7 @@ myself_in_short = "my window, my key, my voice, my model"
 
 [holds]
 # What is in each file that I keep, inside a sentence.
-memory_db = "our chats, what you've told me, your lists and plans, and the commands that ran"
+memory_db = "our chats, what you've told me, your lists and plans, what I got wrong, and the commands that ran"
 semantic_index = "the index I search chats, logs and code with"
 files_db = "the text of files in folders you let me read"
 manuals_db = "which words are on which help page of this computer, nothing of yours"
@@ -4606,6 +4606,26 @@ asks_again = "From now on I ask as I did on the first day. I still know your wor
 and_more = { one = "And {count} more that you used longer ago.", other = "And {count} more that you used longer ago." }
 forgotten = "Forgotten. Next time I read it afresh."
 say_for_it = "what have you learned about how I talk"
+
+[went_wrong]
+title = "Frustration log"
+note = "What Paco got wrong, and what he should have done. It stays on this computer. What he learned from it is under \"How you talk\" and stays when you delete this."
+more = "When you tell Paco that he got it wrong, take back what he picked, stop him at it, or have to say it three times, he writes down what he did. Not how you felt, and why it bothered you only when you say so. It stays on this computer and is never sent anywhere."
+times = { none = "Nothing", one = "Once", other = "{count} times" }
+nothing = "Nothing on the list. When I get something wrong and you tell me, I write it down."
+lately = { one = "One thing that I got wrong.", other = "{count} things that I got wrong, the newest first." }
+line = "{day}: you said \"{asked}\", and I went \"{did}\". {ended}"
+he_did = "Paco: \"{did}\"."
+you_said_why = " You said why: {why}."
+learned = "Now I know it means: {should}."
+open = "Not put right yet."
+settled = "Settled."
+again = "{day}, {count} times"
+show_all = "Show the list"
+say_for_it = "what frustrated me lately"
+forget_all = "Forget all of it"
+all_gone = "Gone, all of it. What I learned from it stays."
+gone = "Gone from the list."
 
 [lookups]
 looking = "Looking that up"

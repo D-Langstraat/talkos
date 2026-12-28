@@ -442,7 +442,7 @@ mod tests {
                 I::ExplainFailure | I::Explain(_) => "explain errors",
                 I::FixFailure => "fix what went wrong",
                 I::InspectSelf(_) | I::ImproveSelf(_) | I::UndoSelfChange => "read my own code",
-                I::Learn(_) | I::WhatYouKnow => "remember facts",
+                I::Learn(_) | I::WhatYouKnow | I::WhatFrustratedThem => "remember facts",
                 I::ShowStores | I::Nuke => "show what I store",
                 I::Speak(_) => "speak answers",
                 I::Typos(_) | I::Approve(..) | I::Ask(_) | I::ShowCommands(_) | I::WhatYouRan => {

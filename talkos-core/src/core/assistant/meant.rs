@@ -1188,6 +1188,7 @@ impl Assistant {
             // "It means tidy up": what that came to is what is kept.
             let read = self.took_it_for.take().filter(|(said, _)| said == whole);
             let whole = read.map_or_else(|| whole.to_string(), |(_, meant)| meant);
+            let order = whole.clone();
             let lesson = Lesson::Wants {
                 said: before.in_their_words().to_string(),
                 meant: whole,
@@ -1200,6 +1201,7 @@ impl Assistant {
                             before.in_their_words().trim_end_matches(['.', '!', '?'])
                     ));
                     reply = reply.choice(t!("meant.dont_remember_that"), "forget that meaning");
+                    self.it_should_have_been(&order);
                 }
                 Err(e) => self.log("WARN", &format!("a meaning wasn't kept: {e}")),
             }

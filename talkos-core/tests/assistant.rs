@@ -1260,6 +1260,73 @@ fn what_is_said_loosely_is_asked_about_the_first_time() {
     assert!(!s.say("and off again").by_key);
 }
 
+#[test]
+fn what_he_got_wrong_is_written_down_until_they_forget_it() {
+    let mut s = setup(&[]);
+    let list = "what frustrated me lately?";
+    let reply = s.say(list);
+    assert!(reply.text.starts_with("Nothing on the list"), "{reply:?}");
+    s.reads(&["do: open the browser"]);
+    s.say("open the big window thing");
+    s.say("yes");
+    // Said about something else, it is no mistake of his.
+    s.say("thanks");
+    assert!(s.say(list).text.starts_with("Nothing on the list"));
+
+    s.reads(&["do: open the browser"]);
+    s.say("give me the thing with the tabs");
+    s.say("yes");
+    s.say("no, that's not what I meant");
+    let reply = s.say(list);
+    assert_eq!(reply.text, "One thing that I got wrong.");
+    let shown = reply.details.unwrap_or_default();
+    assert!(shown.contains("the thing with the tabs"), "{shown}");
+    // What nobody should read isn't written down a second time.
+    s.reads(&["do: open the browser"]);
+    s.say("give me the tabs with token=abc123def456ghi789");
+    s.say("yes");
+    s.say("no, that's not what I meant");
+    let shown = s.say(list).details.unwrap_or_default();
+    assert!(!shown.contains("abc123def456ghi789"), "{shown}");
+    let cleared = s.say("clear the frustration log");
+    let reply = s.say(list);
+    assert!(
+        reply.text.starts_with("Nothing on the list"),
+        "{cleared:?}\n{reply:?}"
+    );
+
+    // Nothing of a private chat is kept.
+    s.reads(&["do: start a private chat"]);
+    let reply = s.say("start a private chat");
+    assert!(s.assistant.status().private, "{reply:?}");
+    s.reads(&["do: open the browser"]);
+    s.say("give me that window with the tabs");
+    s.say("yes");
+    s.say("no, that's not what I meant");
+    s.reads(&["do: end the private chat"]);
+    s.say("end the private chat");
+    assert!(!s.assistant.status().private);
+    let reply = s.say(list);
+    assert!(reply.text.starts_with("Nothing on the list"), "{reply:?}");
+}
+
+/// Each side has a bubble, and either can go by asking.
+#[test]
+fn each_side_has_a_bubble_of_its_own() {
+    use talkos_core::core::theme::Theme;
+    let mut s = setup(&[]);
+    let theme = Theme::load();
+    assert!(theme.your_bubble && theme.his_bubble);
+    s.say("take the bubble off your answers");
+    let theme = Theme::load();
+    assert!(theme.your_bubble && !theme.his_bubble);
+    s.say("take the bubble off my messages");
+    assert!(!Theme::load().your_bubble);
+    let reply = s.say("put both bubbles back");
+    let theme = Theme::load();
+    assert!(theme.your_bubble && theme.his_bubble, "{reply:?}");
+}
+
 /// "What should I do? Say it another way, and I'll remember it." Then he does.
 #[test]
 fn what_they_answer_to_what_should_i_do_is_remembered() {
@@ -7147,7 +7214,14 @@ fn every_choice_in_the_menu_does_what_it_says() {
         tabs,
         [
             &names[..],
-            &["os", "folders", "how-you-talk", "always", "updates"]
+            &[
+                "os",
+                "folders",
+                "how-you-talk",
+                "what-went-wrong",
+                "always",
+                "updates"
+            ]
         ]
         .concat()
     );

@@ -209,6 +209,7 @@ pub mod theme;
 
 /// Finding files by name and by what is in them.
 pub mod files;
+pub mod frustrations;
 
 /// The assistant itself.
 pub mod assistant;

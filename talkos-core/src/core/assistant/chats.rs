@@ -718,6 +718,9 @@ impl Assistant {
         chat_indexer::erase_chats(&doomed.ids)?;
         stores::scrub_said(&went).map_err(|e| e.to_string())?;
         self.parts.undo.forget_words(&went)?;
+        for chat in &doomed.ids {
+            self.frustrations.forget_chat(*chat)?;
+        }
         self.parts.looked_up.forget(&went)?;
         self.brain.forget_answers();
         if let Some(before) = &mut self.private {

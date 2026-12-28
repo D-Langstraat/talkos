@@ -165,6 +165,7 @@ use crate::core::exec::journal::{self, Journal, Record};
 use crate::core::exec::lexer;
 use crate::core::exec::lock;
 use crate::core::exec::mistakes::{better_form, known_mistake};
+use crate::core::frustrations::Frustrations;
 use crate::core::hands_off;
 use crate::core::numbers::Marks;
 use crate::core::ways::How;
@@ -806,6 +807,11 @@ pub struct Assistant {
     /// He asked what to do for words that he doesn't know, and said that he
     /// will remember it.
     pub(super) will_remember: bool,
+    /// What he just did, until the next line shows whether it was wanted.
+    pub(super) shaky: Option<super::frustrated::Shaky>,
+    /// The row about it, while it can still be put right.
+    pub(super) went_wrong: Option<i64>,
+    pub(super) frustrations: Frustrations,
     /// A look at the whole sentence said that it wants an answer, and nothing
     /// done.
     pub(super) only_asks: bool,
@@ -879,6 +885,7 @@ impl Assistant {
         let endpoint = parts.models_from.endpoint.clone();
         brain.is_stuck = Some(Box::new(move || super::get_model::is_stuck(&endpoint)));
         let learned = Learned::load(&parts.memory);
+        let frustrations = Frustrations::at(parts.memory.path());
         let conversation = parts.memory.get_or_create_active_conversation().ok();
         // Until the desktop is asked, by `look_at_the_clock`.
         said_at::count_to_24(false);
@@ -975,6 +982,9 @@ impl Assistant {
             guess_of: None,
             decided: None,
             will_remember: false,
+            shaky: None,
+            went_wrong: None,
+            frustrations,
             only_asks: false,
             asked_which_background: None,
             offered: None,
@@ -1502,6 +1512,7 @@ impl Assistant {
         self.asked_so_far += 1;
         self.was_read = None;
         self.parts.journal.chat = self.conversation;
+        self.see_if_it_went_wrong(text);
         let accepted = self.what_it_meant(text);
         self.speaker.hush();
         if let Some(private) = &mut self.private {
@@ -1614,6 +1625,7 @@ impl Assistant {
         let about = whole.clone();
         let now = self.open_changes();
         if now < changes {
+            self.it_was_taken_back(text);
             if let Some(acted) = &mut self.acted {
                 acted.undone = true;
             }
@@ -1651,7 +1663,8 @@ impl Assistant {
         if !matches!(understand(text), Some(Intent::WhatYouRan)) {
             reply = self.show_or_hide_commands(session, reply);
         }
-        if runner::carry_on() {
+        let stopped = runner::carry_on();
+        if stopped {
             session.pending = None;
             reply = Reply {
                 details: reply.details,
@@ -1690,6 +1703,12 @@ impl Assistant {
         // A yes or a number belongs to what was asked before it.
         let before = self.deeds.last().filter(|_| was_asked && !of_its_own);
         let of = before.map_or(theirs, |deed| deed.asked.clone());
+        if of_its_own {
+            self.keep_for_the_next_line(text, &whole, &reply);
+        }
+        if stopped {
+            self.it_was_stopped();
+        }
         self.note_the_deed(session, &of, &reply);
         // It is right there, and nobody needs to hear it as well.
         let plain = !reply.asks && reply.choices.is_empty() && !reply.text.contains('\n');
@@ -1936,6 +1955,10 @@ impl Assistant {
             self.last_sum = (ago < 1).then_some((last, ago + 1));
         }
         if let Some(reply) = self.by_shortcut(session, text, progress) {
+            return reply;
+        }
+        // The buttons of the frustration log, in their own words.
+        if let Some(reply) = self.about_frustrations(text) {
             return reply;
         }
         let needs_reading = self.needs_reading(session, text);
@@ -3359,6 +3382,7 @@ impl Assistant {
                     .details(stores::list().join("\n"))
             }
             Intent::WhatYouKnow => self.what_you_know(),
+            Intent::WhatFrustratedThem => self.what_frustrated_them(),
             Intent::Forget(words) => self.forget(session, &words),
             Intent::SetMode(mode) => self.set_mode(session, mode, progress),
             Intent::AskCloud(question) => self.ask_the_cloud(session, question, progress),
@@ -7426,6 +7450,8 @@ impl Assistant {
         }
         self.parts.files = FileIndex::open_default().ok();
         self.learned = Learned::load(&self.parts.memory);
+        self.frustrations = Frustrations::at(self.parts.memory.path());
+        (self.shaky, self.went_wrong) = (None, None);
         self.conversation = self.parts.memory.get_or_create_active_conversation().ok();
         self.turns.clear();
         self.deeds.clear();

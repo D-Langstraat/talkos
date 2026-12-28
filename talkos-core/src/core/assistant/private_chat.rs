@@ -275,6 +275,7 @@ impl Assistant {
         self.brain.private = true;
         self.acted = None;
         self.deeds.clear();
+        self.forget_what_was_shaky();
         self.subject = None;
         self.subject_before = None;
         self.before = None;
@@ -326,6 +327,7 @@ impl Assistant {
             wipe(&mut deed.answered);
         }
         self.deeds.clear();
+        self.forget_what_was_shaky();
         if let Some((text, details)) = &mut self.last_answer {
             wipe(text);
             if let Some(details) = details {

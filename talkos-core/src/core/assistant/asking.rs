@@ -305,7 +305,11 @@ impl Assistant {
             taught,
             gap,
             matters: area == Area::Files && !makes_new(order),
-            yeses: answers.map(|one| one.in_a_row),
+            // What went wrong once is asked about again, however often other
+            // things of its kind went right.
+            yeses: answers
+                .map(|one| one.in_a_row)
+                .filter(|_| !self.frustrations.went_wrong_with(order)),
         };
         let (decision, reason) = case.decide();
         self.guess_of = kind.filter(|_| decision != Decision::AlwaysAsk);

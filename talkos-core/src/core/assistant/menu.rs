@@ -14,6 +14,7 @@ use super::commands::{keep_in_words, See};
 use super::drawn_here;
 use super::engine::{Assistant, OnProgress, Session};
 use super::folder_levels::said_for;
+use super::frustrated;
 use super::how_they_talk;
 use super::permissions;
 use super::reads_at_once;
@@ -702,6 +703,7 @@ fn example(tab: &str) -> Option<&'static str> {
         EACH => t!("menu.say_for_updates"),
         FOLDERS => t!("menu.say_for_folders"),
         how_they_talk::PAGE => t!("how_you_talk.say_for_it"),
+        frustrated::PAGE => t!("went_wrong.say_for_it"),
         permissions::ALWAYS => t!("menu.say_for_always"),
         _ => return None,
     })
@@ -1016,6 +1018,7 @@ impl Assistant {
             )
             .more(t!("menu_more.folders")),
             self.row_for_how_they_talk(),
+            self.row_for_what_went_wrong(),
             switch(
                 t!("menu.the_window_in_front_when_you"),
                 "don't look at my screen",
@@ -1504,6 +1507,15 @@ impl Assistant {
                     how_they_talk::PAGE,
                     t!("how_you_talk.title"),
                     self.page_of_how_they_talk(),
+                )
+            },
+            Tab {
+                inside: Some("privacy".to_string()),
+                note: Some(t!("went_wrong.note").to_string()),
+                ..tab(
+                    frustrated::PAGE,
+                    t!("went_wrong.title"),
+                    self.page_of_what_went_wrong(),
                 )
             },
         ];
