@@ -125,6 +125,9 @@ const OUR_APP = 'talkos.desktop';
 // What a file is dragged as, and more names than anyone drops.
 const FILES = 'text/uri-list';
 const MOST_NAMES = 200000;
+// What a copied picture can be, the best first, and where it lies.
+const PICTURES = ['image/png', 'image/jpeg', 'image/webp', 'image/bmp'];
+const PASTED = 'talkos-pasted';
 // Where the open window hears what it is wanted for.
 const WINDOW = 'talkos-overlay.sock';
 const DOCK_SCHEMA = 'org.gnome.shell.extensions.dash-to-dock';
@@ -409,8 +412,10 @@ export default class TalkosDesktop extends Extension {
             });
             return;
         }
-        const picture = kinds.some(k => k.startsWith('image/'));
         clipboard.get_text(kind, (_, text) => {
+            if (!text && this._pastePicture())
+                return;
+            const picture = kinds.some(k => k.startsWith('image/'));
             const what = text ? run ? 'run' : 'paste' : picture ? 'a picture' : 'nothing';
             const words = [what, text ?? ''].join('\n');
             this._tellTalkos(words, () => {
@@ -419,6 +424,45 @@ export default class TalkosDesktop extends Extension {
             });
             this._toFront();
         });
+    }
+
+    // A copied picture counts as if a file was dropped. It lies where nothing
+    // is written to a disk and only its owner can read, the last few of them,
+    // until they log out. False when none is copied.
+    _pastePicture() {
+        const clipboard = St.Clipboard.get_default();
+        const kind = St.ClipboardType.CLIPBOARD;
+        const type = PICTURES.find(k => clipboard.get_mimetypes(kind).includes(k));
+        if (!type)
+            return false;
+        clipboard.get_content(kind, type, (_, bytes) => {
+            if (!bytes?.get_size())
+                return;
+            const folder = GLib.build_filenamev([GLib.get_user_runtime_dir(), PASTED]);
+            GLib.mkdir_with_parents(folder, 0o700);
+            const kept = [];
+            const all = Gio.File.new_for_path(folder)
+                .enumerate_children('standard::name', Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
+            for (let one = all.next_file(null); one; one = all.next_file(null))
+                kept.push(one.get_name());
+            kept.sort();
+            for (const old of kept.slice(0, -3))
+                GLib.unlink(GLib.build_filenamev([folder, old]));
+            const now = GLib.DateTime.new_now_local().format('%Y-%m-%d %H-%M-%S');
+            const ending = type.split('/')[1];
+            const file = Gio.File.new_for_path(
+                GLib.build_filenamev([folder, `Pasted picture ${now}.${ending}`]));
+            file.replace_contents_bytes_async(bytes, null, false,
+                Gio.FileCreateFlags.PRIVATE, null, (to, wrote) => {
+                    try {
+                        to.replace_contents_finish(wrote);
+                        this._drop([to.get_uri()]);
+                    } catch (e) {
+                        logError(e, 'the copied picture was not pasted');
+                    }
+                });
+        });
+        return true;
     }
 
     // The window is on its way, and listens as soon as it is there.
@@ -1494,6 +1538,9 @@ export default class TalkosDesktop extends Extension {
                 Main.activateWindow(menu);
             return !!menu;
         }
+        // Something was pasted in his window, and it isn't text.
+        if (how === 'picture')
+            return this._pastePicture();
         if (how === 'calendar') {
             const {menu} = Main.panel.statusArea.dateMenu ?? {};
             if (!menu || !Main.panel.visible)

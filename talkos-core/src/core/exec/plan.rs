@@ -110,9 +110,55 @@ impl PlanResult {
         without_noise(&parts.join("\n"))
     }
 
+    /// The same with what went to the errors on the way, as a terminal shows
+    /// it. A program can end well and still have failed at what was asked.
+    pub fn all_that_was_said(&self) -> String {
+        let parts: Vec<&str> = self
+            .steps
+            .iter()
+            .flat_map(|(_, o)| [o.stdout.trim_end(), o.stderr.trim_end()])
+            .filter(|text| !text.trim().is_empty())
+            .collect();
+        without_noise(&parts.join("\n"))
+    }
+
+    /// The last error that a command reported although it ended well.
+    pub fn complaint(&self) -> Option<String> {
+        self.steps
+            .iter()
+            .rev()
+            .filter(|(_, o)| o.success())
+            .find_map(|(_, o)| an_error_in(&without_noise(&o.stderr)))
+    }
+
     pub fn failure(&self) -> Option<&(String, Outcome)> {
         self.steps.iter().find(|(_, o)| !o.success())
     }
+}
+
+/// The last line that tells of something that went wrong. Counting none
+/// ("0 errors") is good news, and a warning is only shown.
+fn an_error_in(said: &str) -> Option<String> {
+    const TELLS: &[&str] = &[
+        "error", "errors", "fatal", "failed", "failure", "denied", "refused", "cannot", "can't",
+        "couldn't", "unable",
+    ];
+    const NONE: &[&str] = &["0", "no", "zero", "without"];
+    said.lines()
+        .rev()
+        .map(|line| line.rsplit('\r').next().unwrap_or(line).trim())
+        .find(|line| {
+            let line = line.to_lowercase();
+            let words: Vec<&str> = line
+                .split(|c: char| !c.is_alphanumeric() && c != '\'')
+                .filter(|word| !word.is_empty())
+                .collect();
+            let told = words.iter().enumerate().any(|(at, word)| {
+                TELLS.contains(word) && !(at > 0 && NONE.contains(&words[at - 1]))
+            });
+            told || line.contains("not found") || line.contains("no such file")
+        })
+        .map(str::to_string)
 }
 
 impl Plan {
@@ -321,6 +367,27 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let journal = Journal::at(dir.path().join("memory.db"));
         (dir, journal)
+    }
+
+    #[test]
+    fn an_error_on_the_way_is_not_hidden() {
+        let (_dir, journal) = journal();
+        let line = "echo '[]'; echo '[ERROR] the site said no' >&2";
+        let plan = Plan::new("Search", vec![line.into()]);
+        let result = plan.run(&BashRunner, &mut PathBuf::from("/"), &journal);
+        assert!(result.success());
+        assert_eq!(result.output(), "[]");
+        assert_eq!(result.all_that_was_said(), "[]\n[ERROR] the site said no");
+        assert_eq!(result.complaint().unwrap(), "[ERROR] the site said no");
+        for fine in [
+            "Finished with 0 errors, 2 warnings",
+            "no errors found",
+            "Switched to a new branch 'errands'",
+            "warning: this is the old way",
+            "  % Total    % Received",
+        ] {
+            assert_eq!(an_error_in(fine), None, "{fine}");
+        }
     }
 
     #[test]

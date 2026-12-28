@@ -253,7 +253,11 @@ fn files_of(bin: &Bin) -> Vec<PathBuf> {
     let settings = bin.settings.iter();
     let settings =
         settings.flat_map(|name| stores::with_what_lies_beside(&paths::config_dir().join(name)));
-    here.chain(settings).filter(|path| path.exists()).collect()
+    // What the desktop extension keeps of pictures that were pasted into a
+    // chat, until they log out.
+    let pasted = (bin.kind == Kind::Chats).then(|| paths::runtime_dir().join("talkos-pasted"));
+    let all = here.chain(settings).chain(pasted);
+    all.filter(|path| path.exists()).collect()
 }
 
 fn went_file() -> PathBuf {

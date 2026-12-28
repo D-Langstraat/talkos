@@ -106,7 +106,7 @@ fn read_line(line: &str) -> Option<Understood> {
 }
 
 /// A question, by how it is built. "Can you" asks for something to be done.
-fn only_asks(text: &str) -> bool {
+pub(super) fn only_asks(text: &str) -> bool {
     let low = text.trim().to_lowercase();
     let mut words = low.split(|c: char| !c.is_alphanumeric() && c != '\'');
     let first = words.next().unwrap_or_default();

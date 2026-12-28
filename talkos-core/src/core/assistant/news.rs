@@ -47,7 +47,7 @@ pub(super) fn understand(text: &str) -> bool {
 }
 
 /// What each version brought, the newest first and the most useful on top.
-fn all() -> [(&'static str, Vec<&'static str>); 16] {
+fn all() -> [(&'static str, Vec<&'static str>); 17] {
     let long = vec![
         t!("news.long_pages"),
         t!("news.where_from"),
@@ -177,7 +177,15 @@ fn all() -> [(&'static str, Vec<&'static str>); 16] {
         t!("news.older"),
         t!("news.no_time"),
     ];
+    let pictures = vec![
+        t!("news.looks_at_pictures"),
+        t!("news.paste_pictures"),
+        t!("news.eyes_or_none"),
+        t!("news.tab_goes"),
+        t!("news.errors_are_said"),
+    ];
     [
+        ("0.5.24", pictures),
         ("0.5.23", bothers),
         ("0.5.22", numbers),
         ("0.5.21", yours),
@@ -198,8 +206,8 @@ fn all() -> [(&'static str, Vec<&'static str>); 16] {
 }
 
 /// The buttons under it: things that the newest version brought.
-fn to_try() -> [&'static str; 2] {
-    [t!("news.try_bothers"), t!("news.try_weeks")]
+fn to_try() -> [&'static str; 1] {
+    [t!("news.try_picture")]
 }
 
 /// "0.5.10" is newer than "0.5.9".

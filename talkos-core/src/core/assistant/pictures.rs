@@ -1,11 +1,27 @@
-//! "Analyze this pic". TalkOS can't look at a picture yet. It says so at once
-//! and names what it can do with one, instead of a try at something else.
+//! "What's in this picture?" Whoever thinks looks at it, when that one can
+//! see: a small copy goes to the model, and the file stays as it is. Without
+//! eyes it says so at once and names what else can be done with a picture.
 
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
-use super::engine::Assistant;
-use super::reply::Reply;
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
+use image::codecs::jpeg::JpegEncoder;
+use image::{DynamicImage, ImageDecoder, ImageReader, Limits, Rgba, RgbaImage};
+
+use super::brain::{Carries, NoAnswer, Question};
+use super::engine::{is_about_the_computer, looks_secret, Assistant, OnProgress, Session};
+use super::front::only_asks;
+use super::gate::Personal;
+use super::reply::{Progress, Reply};
+use crate::core::ai_router::LlmChatMessage;
 use crate::t;
+
+/// How many dots the longer side has that a model gets. More of them take a
+/// computer without a graphics card minutes, and say little more.
+const WIDE_HERE: u32 = 768;
+const WIDE_THERE: u32 = 1536;
+const MOST_MEMORY: u64 = 400 * 1024 * 1024;
 
 /// Words for a picture.
 const PICTURE: &[&str] = &[
@@ -133,9 +149,58 @@ fn points_at_one(words: &[String]) -> bool {
     })
 }
 
+/// One that was looked at, and what was said about it.
+pub(super) struct Looked {
+    file: PathBuf,
+    said: Vec<(String, String)>,
+}
+
+/// How much of what was said about a picture goes along with the next look.
+const SAID_BEFORE: usize = 3;
+
 impl Assistant {
+    /// What only a look can answer, before anything else reads the words:
+    /// "describe this picture", and any question while one is in view. Nobody
+    /// says "in the picture" each time.
+    pub(super) fn at_first_sight(
+        &mut self,
+        session: &mut Session,
+        text: &str,
+        progress: OnProgress,
+    ) -> Option<Reply> {
+        let words = words_of(text);
+        let asks = wants_a_look(text) || only_asks(text);
+        let of_the_file = words.iter().any(|w| ABOUT_THE_FILE.contains(&w.as_str()));
+        let other = of_the_file || is_about_the_computer(text) || self.knows(text);
+        if asks && !other && self.picture_in_view(0).is_some() {
+            return self.looks_again(session, text, progress);
+        }
+        let points = points_at_one(&words) && self.brain.can_see();
+        points
+            .then(|| self.about_a_picture(session, text, progress))
+            .flatten()
+    }
+
+    /// "And the sky?", right after a look: whatever is talk then may be about
+    /// the picture, and only who sees it again can answer.
+    pub(super) fn looks_again(
+        &mut self,
+        session: &mut Session,
+        text: &str,
+        progress: OnProgress,
+    ) -> Option<Reply> {
+        let file = self.picture_in_view(1)?;
+        self.lies_here(vec![file.clone()]);
+        Some(self.look_at(session, &[file], text, progress))
+    }
+
     /// "Describe the photo" about one that was dropped, made or named here.
-    pub(super) fn about_a_picture(&mut self, text: &str) -> Option<Reply> {
+    pub(super) fn about_a_picture(
+        &mut self,
+        session: &mut Session,
+        text: &str,
+        progress: OnProgress,
+    ) -> Option<Reply> {
         if !wants_a_look(text) {
             return None;
         }
@@ -160,17 +225,119 @@ impl Assistant {
         };
         match one {
             Some(one) => {
-                let reply = cant_look_at(std::slice::from_ref(&one));
-                self.lies_here(vec![one]);
-                Some(reply)
+                self.lies_here(vec![one.clone()]);
+                Some(self.look_at(session, &[one], text, progress))
             }
             // "The picture of Dorian Gray" is a book.
             None if points && words.last().is_some_and(|w| PICTURE.contains(&w.as_str())) => {
-                Some(Reply::say(t!("pictures.cant_look_yet")))
+                Some(Reply::say(t!("pictures.which_one")))
             }
             None => None,
         }
     }
+}
+
+impl Assistant {
+    /// Look at one that lies here, and answer what they ask about it.
+    pub(super) fn look_at(
+        &mut self,
+        session: &mut Session,
+        files: &[PathBuf],
+        text: &str,
+        progress: OnProgress,
+    ) -> Reply {
+        let [one] = files else {
+            return match self.brain.can_see() {
+                true => Reply::say(t!("pictures.one_at_a_time")),
+                false => cant_look_at(files),
+            };
+        };
+        if !self.brain.can_see() {
+            return cant_look_at(files);
+        }
+        let name = one.file_name().unwrap_or_default().to_string_lossy();
+        if let Some(closed) = self.shut_out(one, true) {
+            return closed;
+        }
+        if looks_secret(one) {
+            return Reply::sorry(t!("dropped.looks_secret", name = name));
+        }
+        progress(Progress::Doing(t!("pictures.looking").into()));
+        let wide = match self.brain.asks_the_cloud() {
+            true => WIDE_THERE,
+            false => WIDE_HERE,
+        };
+        let Some(picture) = small_copy(one, wide) else {
+            return Reply::sorry(t!("pictures.cant_be_read", name = name))
+                .choice(t!("dropped.open_it"), "open it");
+        };
+        let what = t!("pictures.the_picture", name = name);
+        // The same picture again keeps what was said about it. A chat that was
+        // left or thrown away takes that along.
+        let here = |said: &(String, String)| self.turns.iter().any(|turn| turn.text == said.1);
+        let before = self.looked.as_ref().filter(|before| before.file == *one);
+        let before = before.filter(|before| before.said.last().is_some_and(here));
+        let mut said = before.map_or(Vec::new(), |before| before.said.clone());
+        said.drain(..said.len().saturating_sub(SAID_BEFORE));
+        let mut messages = vec![LlmChatMessage::new("system", t!("pictures.how_to_look"))];
+        for (asked, answered) in &said {
+            messages.push(LlmChatMessage::new("user", asked));
+            messages.push(LlmChatMessage::new("assistant", answered));
+        }
+        messages.push(LlmChatMessage::new("user", text));
+        let question = Question {
+            messages,
+            picture: Some(picture),
+            ..Question::with(Carries::Theirs(vec![Personal(what)]))
+        };
+        let answer = self.brain.ask_once(&question, false, &mut |t| {
+            progress(Progress::Text(t.to_string()))
+        });
+        match answer {
+            Ok(answer) => {
+                said.push((text.to_string(), answer.text.clone()));
+                self.looked = Some(Looked {
+                    file: one.clone(),
+                    said,
+                });
+                Reply {
+                    source: answer.source,
+                    took_ms: answer.took_ms,
+                    ..Reply::say(answer.text)
+                }
+                .evidence(vec![crate::core::paths::friendly(one)])
+            }
+            Err(NoAnswer::NeedsConsent(items)) => self.ask_to_send(session, question, items),
+            Err(NoAnswer::Unavailable(why)) => Reply::sorry(why),
+        }
+    }
+}
+
+/// A smaller one, the right way up and without what a camera writes into it,
+/// like where it was taken. As a JPEG file in base64.
+fn small_copy(path: &Path, wide: u32) -> Option<String> {
+    let mut reader = ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+    let mut limits = Limits::default();
+    limits.max_alloc = Some(MOST_MEMORY);
+    reader.limits(limits);
+    let mut decoder = reader.into_decoder().ok()?;
+    let turned = decoder.orientation().ok();
+    let mut whole = DynamicImage::from_decoder(decoder).ok()?;
+    if let Some(turned) = turned {
+        whole.apply_orientation(turned);
+    }
+    if whole.width().max(whole.height()) > wide {
+        whole = whole.thumbnail(wide, wide);
+    }
+    // What can be seen through is white, the way a page is.
+    let dots = whole.into_rgba8();
+    let mut page = RgbaImage::from_pixel(dots.width(), dots.height(), Rgba([255; 4]));
+    image::imageops::overlay(&mut page, &dots, 0, 0);
+    let page = DynamicImage::ImageRgba8(page).into_rgb8();
+    let mut file = Cursor::new(Vec::new());
+    page.write_with_encoder(JpegEncoder::new_with_quality(&mut file, 85))
+        .ok()?;
+    Some(BASE64.encode(file.into_inner()))
 }
 
 /// The plain truth, and what can be done with it instead.
@@ -189,6 +356,20 @@ pub(super) fn cant_look_at(files: &[PathBuf]) -> Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_is_small_and_white_where_nothing_is() {
+        let file = std::env::temp_dir().join(format!("talkos-kite-{}.png", std::process::id()));
+        let kite = RgbaImage::from_pixel(1200, 300, Rgba([0, 0, 0, 0]));
+        kite.save(&file).unwrap();
+        let copy = BASE64.decode(small_copy(&file, 600).unwrap()).unwrap();
+        let copy = image::load_from_memory(&copy).unwrap().into_rgb8();
+        assert_eq!((copy.width(), copy.height()), (600, 150));
+        assert!(copy.get_pixel(300, 70).0.iter().all(|c| *c > 250));
+        std::fs::write(&file, "no picture at all").unwrap();
+        assert!(small_copy(&file, 600).is_none());
+        std::fs::remove_file(&file).unwrap();
+    }
 
     #[test]
     fn what_only_eyes_can_tell_is_told_apart() {

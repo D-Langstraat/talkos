@@ -14,6 +14,7 @@ use super::documents;
 use super::engine::{looks_secret, out_of_the_trash, readable, Assistant, OnProgress, Session};
 use super::everyday;
 use super::explain::Evidence;
+use super::pictures;
 use super::reply::Reply;
 use super::what_it_is;
 use super::work::Job;
@@ -24,6 +25,8 @@ use crate::core::text::shorten;
 use crate::t;
 
 const FADES: Duration = Duration::from_secs(20 * 60);
+/// How long a question right after a picture is taken to be about it.
+const IN_VIEW: Duration = Duration::from_secs(5 * 60);
 /// Requests about something else, after which "this" could be anything again.
 const FADES_AFTER: usize = 3;
 /// More than this is a mistake of the mouse, or a job for a folder.
@@ -766,6 +769,10 @@ impl Assistant {
         let reply = if is_packed(one) {
             reply.choice(t!("dropped.unpack"), "unpack it")
         } else if is_a_picture(one) {
+            let reply = match self.brain.can_see() {
+                true => reply.choice(t!("pictures.whats_on_it"), "what's in this picture?"),
+                false => reply,
+            };
             reply.choice(t!("dropped.wallpaper"), "make it my wallpaper")
         } else if has_words(one) {
             reply.choice(t!("dropped.what_does_it_say"), "what does it say?")
@@ -775,6 +782,17 @@ impl Assistant {
         reply
             .choice(t!("dropped.open_it"), "open it")
             .choice(t!("dropped.rename_it"), "rename it")
+    }
+
+    /// The picture that was dropped or looked at just now, if there are eyes
+    /// for it and not more than so many other things were asked since.
+    pub(super) fn picture_in_view(&self, asks: usize) -> Option<PathBuf> {
+        let lies_here = self.dropped.as_ref()?;
+        let [one] = lies_here.places.last()?.as_slice() else {
+            return None;
+        };
+        let now = lies_here.asks <= asks && lies_here.since.elapsed() < IN_VIEW;
+        (now && pictures::is_one(one) && one.is_file() && self.brain.can_see()).then(|| one.clone())
     }
 
     /// "Move it to Documents", right after something was dropped. `None` when
@@ -906,10 +924,10 @@ impl Assistant {
                 None => Some(Reply::sorry(t!("dropped.no_picture", names = shown))),
             },
             Deed::Read | Deed::Else
-                if files.iter().all(|p| super::pictures::is_one(p))
-                    && (deed == Deed::Read || super::pictures::wants_a_look(text)) =>
+                if files.iter().all(|p| pictures::is_one(p))
+                    && (deed == Deed::Read || pictures::wants_a_look(text)) =>
             {
-                Some(super::pictures::cant_look_at(&files))
+                Some(self.look_at(session, &files, text, progress))
             }
             Deed::Read => Some(self.read_dropped(session, &files, text, progress)),
             Deed::Else => {

@@ -843,6 +843,8 @@ pub struct Assistant {
     pub(super) suggested: suggest::Suggested,
     /// When talk ended with a question of its own, by how much was said.
     asked_in_talk: Option<usize>,
+    /// The picture that was looked at last.
+    pub(super) looked: Option<super::pictures::Looked>,
     /// The desktop that was left for another one last.
     pub(super) came_from: Option<(u32, usize)>,
     /// The desktop that was talked about, and when.
@@ -1016,6 +1018,7 @@ impl Assistant {
             offered: None,
             suggested: suggest::Suggested::default(),
             asked_in_talk: None,
+            looked: None,
             came_from: None,
             desktop_talk: None,
             desktop_in_passing: false,
@@ -2100,6 +2103,12 @@ impl Assistant {
             }
             _ => {}
         }
+        if !self.pressed && session.pending.is_none() {
+            if let Some(reply) = self.at_first_sight(session, text, progress) {
+                session.choices = reply.choices.clone();
+                return reply;
+            }
+        }
         // No rule comes before this one, unless it takes in every word.
         if needs_reading {
             if let Some(reply) = self.read_whole(session, text, progress) {
@@ -2680,7 +2689,7 @@ impl Assistant {
                 session.choices = reply.choices.clone();
                 return reply;
             }
-            if let Some(reply) = self.about_a_picture(text) {
+            if let Some(reply) = self.about_a_picture(session, text, progress) {
                 session.choices = reply.choices.clone();
                 return reply;
             }
@@ -4450,8 +4459,95 @@ impl Assistant {
         without_a_copy(why).details(shown)
     }
 
+    /// Every command came to its end. `but` is an error that one of them
+    /// reported all the same, and then nobody says that all is well.
+    fn it_all_ran(
+        &mut self,
+        session: &mut Session,
+        plan: &Plan,
+        result: &PlanResult,
+        whole: &str,
+        but: Option<&str>,
+    ) -> Reply {
+        let output = last_lines(whole, SHOWN_LINES);
+        let with = |says: String| match but {
+            Some(but) => [says.as_str(), but].join(" "),
+            None => says,
+        };
+        if let Some(reply) = self.after_an_installer(plan) {
+            return reply.details_from_the_end(whole, SHOWN_LINES);
+        }
+        if let Some(undo) = &plan.undo {
+            return Reply::say(with(undo.done.clone())).choice(t!("engine.undo"), "undo that");
+        }
+        if let [command] = plan.commands.as_slice() {
+            if let Some(name) = one_word_after(command, "sudo apt-get install -y ") {
+                let mut reply = Reply::say(with(t!("engine.is_installed", name = name)));
+                if matches!(apps::find(&(self.parts.apps)(), name), Found::One(_)) {
+                    reply = reply.choice(t!("engine.open_it"), format!("open {name}"));
+                }
+                return reply.choice(t!("engine.uninstall_it"), format!("uninstall {name}"));
+            }
+            if let Some(name) = one_word_after(command, "sudo apt-get remove -y ") {
+                return Reply::say(with(t!("engine.is_off_this_computer", name = name)))
+                    .choice(t!("engine.install_it_again"), format!("install {name}"));
+            }
+        }
+        let steps = result.steps.iter().map(|(c, o)| (c.as_str(), o));
+        if let Some(says) = Updated::of_all(steps).map(|updated| updated.in_words()) {
+            return self.after_updates(Reply::say(with(says)).details_from_the_end(whole, 6));
+        }
+        let changed = plan.assess().needs_confirmation();
+        // "Done" alone says neither what nor where.
+        let here = self.cwd(session);
+        let did: Option<Vec<String>> = plan
+            .commands
+            .iter()
+            .map(|command| said_as::did(command, &here))
+            .collect();
+        if let Some(did) = did.filter(|did| !did.is_empty()) {
+            return Reply::say(match but {
+                Some(but) => format!("{} {but}", did.join(" ")),
+                None => format!("{} {}", voice::done(), did.join(" ")),
+            })
+            .details_from_the_end(whole, SHOWN_LINES);
+        }
+        if let ([command], false) = (plan.commands.as_slice(), changed) {
+            if !self.moved_to(session, plan) {
+                let text = match (but, output.is_empty()) {
+                    (Some(but), _) => but,
+                    (None, true) => voice::nothing_to_say(),
+                    (None, false) => voice::here_it_is(),
+                };
+                let mut reply = Reply::say(text).details_from_the_end(whole, SHOWN_LINES);
+                reply.aloud = match but {
+                    Some(_) => None,
+                    None => Some(said_as::found(command, &result.output(), &here)),
+                };
+                return reply;
+            }
+        }
+        let text = match (changed, output.is_empty()) {
+            _ if but.is_some() => but.unwrap_or_default(),
+            (true, _) => voice::done(),
+            (false, true) if self.moved_to(session, plan) => {
+                return Reply::say(t!(
+                    "engine.youre_in_now",
+                    session = paths::friendly(&self.cwd(session))
+                ))
+            }
+            (false, true) => voice::nothing_to_say(),
+            (false, false) => voice::here_it_is(),
+        };
+        Reply::say(text).details_from_the_end(whole, SHOWN_LINES)
+    }
+
     fn report(&mut self, session: &mut Session, plan: &Plan, result: &PlanResult) -> Reply {
-        let whole = result.output();
+        // A terminal shows what was printed and what went wrong on the way.
+        let whole = match plan.typed {
+            true => result.all_that_was_said(),
+            false => result.output(),
+        };
         let output = last_lines(&whole, SHOWN_LINES);
         if self.cut_off.is_none() {
             let failed = result.failure();
@@ -4464,64 +4560,13 @@ impl Assistant {
             }
         }
         if result.success() {
-            if let Some(reply) = self.after_an_installer(plan) {
-                return reply.details_from_the_end(&whole, SHOWN_LINES);
-            }
-            if let Some(undo) = &plan.undo {
-                return Reply::say(undo.done.clone()).choice(t!("engine.undo"), "undo that");
-            }
-            if let [command] = plan.commands.as_slice() {
-                if let Some(name) = one_word_after(command, "sudo apt-get install -y ") {
-                    let mut reply = Reply::say(t!("engine.is_installed", name = name));
-                    if matches!(apps::find(&(self.parts.apps)(), name), Found::One(_)) {
-                        reply = reply.choice(t!("engine.open_it"), format!("open {name}"));
-                    }
-                    return reply.choice(t!("engine.uninstall_it"), format!("uninstall {name}"));
-                }
-                if let Some(name) = one_word_after(command, "sudo apt-get remove -y ") {
-                    return Reply::say(t!("engine.is_off_this_computer", name = name))
-                        .choice(t!("engine.install_it_again"), format!("install {name}"));
-                }
-            }
-            let steps = result.steps.iter().map(|(c, o)| (c.as_str(), o));
-            if let Some(says) = Updated::of_all(steps).map(|updated| updated.in_words()) {
-                return self.after_updates(Reply::say(says).details_from_the_end(&whole, 6));
-            }
-            let changed = plan.assess().needs_confirmation();
-            // "Done" alone says neither what nor where.
-            let here = self.cwd(session);
-            let did: Option<Vec<String>> = plan
-                .commands
-                .iter()
-                .map(|command| said_as::did(command, &here))
-                .collect();
-            if let Some(did) = did.filter(|did| !did.is_empty()) {
-                return Reply::say(format!("{} {}", voice::done(), did.join(" ")))
-                    .details_from_the_end(&whole, SHOWN_LINES);
-            }
-            if let ([command], false) = (plan.commands.as_slice(), changed) {
-                if !self.moved_to(session, plan) {
-                    let text = match output.is_empty() {
-                        true => voice::nothing_to_say(),
-                        false => voice::here_it_is(),
-                    };
-                    let mut reply = Reply::say(text).details_from_the_end(&whole, SHOWN_LINES);
-                    reply.aloud = Some(said_as::found(command, &result.output(), &here));
-                    return reply;
-                }
-            }
-            let text = match (changed, output.is_empty()) {
-                (true, _) => voice::done(),
-                (false, true) if self.moved_to(session, plan) => {
-                    return Reply::say(t!(
-                        "engine.youre_in_now",
-                        session = paths::friendly(&self.cwd(session))
-                    ))
-                }
-                (false, true) => voice::nothing_to_say(),
-                (false, false) => voice::here_it_is(),
+            let but = plan.typed.then(|| result.complaint()).flatten();
+            let but = but.map(|line| t!("engine.but_it_said_an_error", line = shorten(&line, 120)));
+            let reply = self.it_all_ran(session, plan, result, &whole, but.as_deref());
+            return match but {
+                Some(_) => reply.choice(t!("engine.explain_it"), "explain that"),
+                None => reply,
             };
-            return Reply::say(text).details_from_the_end(&whole, SHOWN_LINES);
         }
         let Some((command, outcome)) = result.failure() else {
             return Reply::sorry(t!("engine.it_didnt_finish"));
@@ -8604,6 +8649,9 @@ impl Assistant {
         text: &str,
         progress: OnProgress,
     ) -> Reply {
+        if let Some(reply) = self.looks_again(session, text, progress) {
+            return reply;
+        }
         let about = self.about(text);
         self.chat_with(session, text, about, progress)
     }
