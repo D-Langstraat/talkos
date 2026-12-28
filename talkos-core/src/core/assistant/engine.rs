@@ -1959,12 +1959,26 @@ impl Assistant {
         reply
     }
 
+    /// "Talk os" is me, however it is written, where that makes it something I
+    /// can do. A file may be called that as well.
+    pub(super) fn with_my_name_in_one_word(&self, text: &str) -> Option<String> {
+        let at = text.to_ascii_lowercase().find("talk os")?;
+        let end = at + "talk os".len();
+        let whole = !text[end..].starts_with(char::is_alphanumeric)
+            && !text[..at].ends_with(char::is_alphanumeric);
+        let joined = [&text[..at], "talkos", &text[end..]].concat();
+        let helps = !self.does_that_in_so_many_words(text) && self.knows(&joined);
+        (whole && helps).then_some(joined)
+    }
+
     pub(super) fn answer(
         &mut self,
         session: &mut Session,
         text: &str,
         progress: OnProgress,
     ) -> Reply {
+        let in_one_word = self.with_my_name_in_one_word(text);
+        let text = in_one_word.as_deref().unwrap_or(text);
         // Only right after it. Later the model sees what was said.
         let last = self.last_sum.take().filter(|_| session.pending.is_none());
         if let Some((last, ago)) = last {
@@ -5836,11 +5850,36 @@ impl Assistant {
     fn dark(&mut self, dark: bool) -> Reply {
         let installed = (self.parts.apps)();
         let outcome = self.hand().dark(dark, &installed);
-        self.changed(preferences::SHADE, outcome)
+        let mut reply = self.changed_with(preferences::SHADE, outcome, &|| goes_with(dark));
+        // He stays in a look that fits already, or that they made themselves.
+        let look = crate::core::theme::Theme::load();
+        let other = if dark { "Night" } else { "Day" };
+        if reply.ok && look.follows && look.name != other {
+            reply.text.push(' ');
+            reply
+                .text
+                .push_str(&match crate::core::theme::ready(&look.name) {
+                    Some(_) => t!("dress.stays", name = look.name),
+                    None => t!("dress.stays_as_colored").to_string(),
+                });
+            reply = reply.choice(other, format!("use the {} look", other.to_lowercase()));
+        }
+        reply
     }
 
     /// Write down what changed, so it can be put back, and say so.
     fn changed(&mut self, about: &str, outcome: Result<preferences::Outcome, String>) -> Reply {
+        self.changed_with(about, outcome, &|| None)
+    }
+
+    /// The same, with something of my own that goes along: what it says, and
+    /// how it goes back.
+    fn changed_with(
+        &mut self,
+        about: &str,
+        outcome: Result<preferences::Outcome, String>,
+        along: &dyn Fn() -> Option<(String, String)>,
+    ) -> Reply {
         let outcome = match outcome {
             Ok(outcome) => outcome,
             Err(why) => return Reply::sorry(why),
@@ -5848,8 +5887,11 @@ impl Assistant {
         for failure in &outcome.failed {
             self.log("WARN", &format!("setting not changed: {failure}"));
         }
-        if outcome.set.is_empty() {
-            return Reply::say(outcome.says);
+        let (also, back) = along().unzip();
+        let says = [outcome.says.as_str(), also.as_deref().unwrap_or_default()].join(" ");
+        let says = says.trim();
+        if outcome.set.is_empty() && back.is_none() {
+            return Reply::say(says);
         }
         if let Some(clock) = outcome.set.iter().find(|set| is_the_clock(set)) {
             self.counts_to_24 = clock.after.contains("24h");
@@ -5865,7 +5907,8 @@ impl Assistant {
                     format!("{}: {key} = {}", paths::friendly(file), set.after)
                 }
             }));
-        self.remember_change(&outcome.says, about.to_string(), outcome.set, Vec::new())
+        let back = back.into_iter().collect();
+        self.remember_change(says, about.to_string(), outcome.set, back)
     }
 
     pub(super) fn remember_change(
@@ -8653,6 +8696,7 @@ impl Assistant {
             && about.is_none()
             && recalled.is_empty()
             && last.is_none()
+            && !self.helping
             && self.turns.len() > 2
             && text.split_whitespace().count() <= 8;
         let messages = match self.lean || goes_on {
@@ -9127,6 +9171,19 @@ fn says_how(text: &str) -> bool {
     (1..=14).contains(&words.len())
         && !super::front::only_asks_all_along(text)
         && (short || first || super::asking::leans_on_the_last(text))
+}
+
+/// The look that goes along with a dark or a light computer: what is said about
+/// it, and the way back.
+fn goes_with(dark: bool) -> Option<(String, String)> {
+    let before = crate::core::theme::Theme::load();
+    let name = before.goes_with(dark)?;
+    let mut look = before.clone();
+    look.name = name.to_string();
+    look.colors = crate::core::theme::ready(name)?;
+    look.save().ok()?;
+    let back = [crate::core::undo::LOOK, &before.way_back(&look)].concat();
+    Some((t!("dress.goes_along", name = name), back))
 }
 
 /// Said instead of a name: never mind, or take something back.

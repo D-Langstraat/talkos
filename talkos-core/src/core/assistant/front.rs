@@ -13,6 +13,7 @@ use super::asking::{only_states, NOT_THAT};
 use super::brain::{Carries, Question, Task};
 use super::desktop_words;
 use super::did_that;
+use super::dress;
 use super::engine::{
     asks_about_this_computer, confirmation, is_about_the_computer, is_told_to, might_be_an_order,
     pick, Assistant, OnProgress, Pending, Session,
@@ -246,6 +247,34 @@ pub(super) fn asks_for_advice(text: &str) -> bool {
     .iter()
     .any(|sign| low.contains(sign));
     advice && !low.contains(" would you please ") || only_asks(text) && low.contains(" should ")
+}
+
+/// "Help me make the browser quieter": a job to think through with them,
+/// whatever was said before.
+fn asks_for_help(text: &str) -> bool {
+    let low = text.to_lowercase();
+    let low = low.trim_start_matches(|c: char| !c.is_alphabetic());
+    let asks = [
+        "",
+        "please ",
+        "pls ",
+        "can you ",
+        "can u ",
+        "could you ",
+        "would you ",
+        "paco ",
+        "hey ",
+        "i need you to ",
+    ];
+    asks.iter()
+        .filter_map(|ask| low.strip_prefix(ask))
+        .filter_map(|rest| rest.strip_prefix("help me "))
+        .any(|what| {
+            let learns = ["understand", "learn", "with", "remember", "find"];
+            let first = what.split_whitespace().next().unwrap_or_default();
+            what.split_whitespace().count() > 1 && !learns.contains(&first)
+        })
+        && !super::engine::is_writing(text)
 }
 
 /// "Only the second one", "all except the browser": what comes after such a
@@ -514,6 +543,15 @@ impl Assistant {
         if understood.wants == Wants::Talk && reading::of(text).as_ref().is_some_and(known_here) {
             return None;
         }
+        // One of his looks, by its name and with every word used. A small model
+        // that reads a list of them writes the whole list.
+        let a_look = matches!(dress::understand(text), Some(dress::Wish::Ready(_)));
+        if a_look
+            && !only_asks(text)
+            && reading::of(text).is_some_and(|r| reading::left_anywhere(text, &r).is_empty())
+        {
+            return None;
+        }
         // "Why did you ask me that?" is answered from what is on record, in
         // their words and not in the example that it was taken for.
         if did_that::understand(&understood.request).is_some()
@@ -559,12 +597,12 @@ impl Assistant {
                 if done_with == DoneWith::Job {
                     return Some(self.tell_and_offer(session, text, progress));
                 }
-                let helping = wants == Wants::Plan;
+                let helping = wants == Wants::Plan || asks_for_help(text);
                 let told = self.with_what_was_looked_up(session, text, &all, helping, progress);
                 return Some(told.unwrap_or_else(|| self.talk(session, text, helping, progress)));
             }
             Wants::Talk | Wants::Plan => {
-                let helping = wants == Wants::Plan;
+                let helping = wants == Wants::Plan || asks_for_help(text);
                 let told = self.a_program_for(session, text, helping, progress);
                 return Some(told.unwrap_or_else(|| self.talk(session, text, helping, progress)));
             }
@@ -1001,7 +1039,7 @@ impl Assistant {
             false if theirs.is_empty() && before.is_empty() => {
                 (String::new(), Carries::OnlyTheirWords)
             }
-            false => (theirs + &before, Carries::StaysHere("what was said before")),
+            false => (theirs + before, Carries::StaysHere("what was said before")),
         };
         let question = Question {
             task: Task::Understand,
@@ -1042,6 +1080,26 @@ fn takes_from_before(request: &str, text: &str, before: &str, skip: usize) -> bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn help_with_a_job_is_thought_through() {
+        for text in [
+            "help me make the browser quieter",
+            "can you help me set up a guest account?",
+            "please help me speed up this laptop",
+        ] {
+            assert!(asks_for_help(text), "{text}");
+        }
+        for text in [
+            "help me understand fractions",
+            "help me write a letter to the landlord",
+            "help me",
+            "help",
+            "they never help me with that",
+        ] {
+            assert!(!asks_for_help(text), "{text}");
+        }
+    }
 
     #[test]
     fn it_can_be_what_the_lines_before_were_about() {

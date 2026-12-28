@@ -171,6 +171,7 @@ const ABILITIES: &[Ability] = &[
     can(MYSELF, "typo typos spelling fix correct command without asking always", "fix my typos without asking"),
     can(MYSELF, "terminal watch see look always never", "always watch my terminal"),
     can(MYSELF, "show commands command always never hide", "always show the commands"),
+    can(MYSELF, "look looks theme themes skin style night day contrast ember pine cake christmas birthday put on switch", "change your look to pine"),
     can(MYSELF, "bubble color colour text background highlight smart terminal look looks theme your own", "make your bubble dark blue"),
     can(MYSELF, "newest latest message messages order top bottom input", "put the newest messages at the bottom"),
     can(MYSELF, "key super windows open shortcut hotkey button", "what key opens you?"),
@@ -330,8 +331,14 @@ pub(super) fn about(question: &str) -> Vec<&'static Ability> {
 
 /// For the model: how each thing is asked for.
 pub(super) fn sayings() -> String {
-    let all: Vec<&str> = ABILITIES.iter().map(|a| a.say).collect();
-    all.join("; ")
+    const A_LOOK: &str = "pine";
+    // A small model writes an example as it stands, so it needs every look.
+    let looks = crate::core::theme::names().join(", ").to_lowercase();
+    let all = ABILITIES.iter().map(|a| match a.say.strip_suffix(A_LOOK) {
+        Some(start) => format!("{start}{looks}"),
+        None => a.say.to_string(),
+    });
+    all.collect::<Vec<_>>().join("; ")
 }
 
 /// For the model: all of it in short.

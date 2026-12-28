@@ -533,7 +533,18 @@ pub(super) fn admits_it(answer: &str) -> bool {
 /// A model picks up how I offer it, and then offers it for anything.
 pub(super) fn is_an_offer(sentence: &str) -> bool {
     let low = sentence.to_lowercase();
-    low.contains("i can look on ") || low.contains("with only these words")
+    // And how I ask before a step. Nothing waits for a yes behind its words.
+    let go_ahead = t!("work.go_ahead", notes = "", say = "", undo = "");
+    let mine = [
+        go_ahead.trim(),
+        t!("work.i_cant_undo_this_step"),
+        t!("work.undo_should_work_for_it"),
+        t!("lookups.shall_i_do_it"),
+    ];
+    let as_i_ask = mine
+        .iter()
+        .any(|one| one.to_lowercase() == low.trim().trim_matches('"'));
+    as_i_ask || low.contains("i can look on ") || low.contains("with only these words")
 }
 
 /// "I recommend checking the official site". They asked so that they wouldn't
@@ -1573,6 +1584,12 @@ mod tests {
         ] {
             assert!(!is_homework(not), "{not}");
         }
+    }
+
+    #[test]
+    fn how_i_ask_before_a_step_is_mine() {
+        assert!(is_an_offer("Go ahead?") && is_an_offer(" I can't undo this step. "));
+        assert!(!is_an_offer("Go ahead and tell me more?"));
     }
 
     #[test]

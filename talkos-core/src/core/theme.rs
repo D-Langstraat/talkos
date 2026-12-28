@@ -320,6 +320,9 @@ pub struct Theme {
     pub your_bubble: bool,
     #[serde(skip_serializing_if = "is_on")]
     pub his_bubble: bool,
+    /// Dark mode takes a light look along, and light mode a dark one.
+    #[serde(skip_serializing_if = "is_on")]
+    pub follows: bool,
     pub colors: Colors,
     /// Other words for a piece of the window, by its name. Empty takes it away.
     pub words: BTreeMap<String, String>,
@@ -422,6 +425,7 @@ impl Default for Theme {
             time_parts: TimeParts::default(),
             your_bubble: true,
             his_bubble: true,
+            follows: true,
             colors: Colors::default(),
             words: BTreeMap::new(),
         }
@@ -544,6 +548,7 @@ impl Theme {
             time_parts: TimeParts::read(table.get("time_parts")),
             your_bubble: on("your_bubble"),
             his_bubble: on("his_bubble"),
+            follows: on("follows"),
             colors: all.try_into().unwrap_or(made.colors),
             words: read_words(&table),
         }
@@ -880,6 +885,18 @@ pub fn names() -> Vec<&'static str> {
     std::iter::once("Night")
         .chain(READY.iter().map(|(name, _)| *name))
         .collect()
+}
+
+impl Theme {
+    /// The look that goes with a dark computer, or with a light one, when this
+    /// one doesn't. Colors that somebody picked themselves stay.
+    pub fn goes_with(&self, dark: bool) -> Option<&'static str> {
+        let is_dark = self.colors.background.light() < 0.5;
+        let theirs =
+            ready(&self.name).is_none_or(|colors| colors.background != self.colors.background);
+        let other = if dark { "Night" } else { "Day" };
+        (self.follows && !theirs && is_dark != dark).then_some(other)
+    }
 }
 
 pub fn ready(name: &str) -> Option<Colors> {

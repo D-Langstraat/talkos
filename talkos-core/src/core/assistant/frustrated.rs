@@ -18,6 +18,7 @@ use super::menu::{self, Kind, Row, Section};
 use super::read_in::date_in_words;
 use super::reply::Reply;
 use super::righted;
+use super::yes_or_no::{confirmation, Confirmation};
 use crate::core::exec::journal::redact;
 use crate::core::frustrations::{Frustration, Happened, Sign, State};
 use crate::core::keys::wipe;
@@ -47,6 +48,8 @@ pub(super) const ASKS: &[&str] = &[
 /// The deed that may have gone wrong, kept until the next line has come.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Shaky {
+    /// It was a question, and nothing is done yet.
+    asks: bool,
     pub asked: String,
     pub did: String,
     /// The order that he made of it.
@@ -75,6 +78,10 @@ fn why_in(text: &str) -> Option<&str> {
 
 /// What the next line says about the deed before it.
 fn sign_in(text: &str, before: &Shaky) -> Option<Sign> {
+    // A no to "Shall I?" is an answer.
+    if before.asks && matches!(confirmation(text), Some(Confirmation::No)) {
+        return None;
+    }
     let read = righted::read(text);
     let says_so = matches!(
         correction(text),
@@ -148,6 +155,7 @@ impl Assistant {
                 false => whole.to_string(),
             },
             decided: self.decided,
+            asks: reply.asks,
             his_pick: is_his_pick(self.decided) || reply.missed,
             in_vain,
         });
@@ -302,6 +310,7 @@ mod tests {
 
     fn picked() -> Shaky {
         Shaky {
+            asks: false,
             asked: "draw the curtains".into(),
             did: "Opening Drawing.".into(),
             took_for: "open Drawing".into(),
@@ -329,6 +338,11 @@ mod tests {
         ] {
             assert_eq!(sign_in(text, &picked()), None, "{text}");
         }
+        let asked = Shaky {
+            asks: true,
+            ..picked()
+        };
+        assert_eq!(sign_in("no", &asked), None);
         let vain = Shaky {
             in_vain: 2,
             ..picked()

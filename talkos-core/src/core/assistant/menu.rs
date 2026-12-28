@@ -1452,6 +1452,13 @@ impl Assistant {
                 "put my bubble back",
                 look.your_bubble,
             ),
+            switch(
+                t!("menu.follows"),
+                super::dress::DONT_FOLLOW,
+                super::dress::FOLLOW,
+                look.follows,
+            )
+            .more(t!("menu_more.follows")),
         ];
         let kept = self.look_up("gsettings list-recursively org.talkos.desktop 2>/dev/null");
         let desktop = pieces::now(&|c| self.look_up(c));

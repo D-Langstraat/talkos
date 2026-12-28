@@ -2716,6 +2716,36 @@ fn he_asks_about_the_cloud_with_the_reason_that_is_true() {
     );
 }
 
+/// Dark mode takes a light look along, and "undo" brings both back.
+#[test]
+fn his_look_goes_along_with_dark_mode() {
+    use talkos_core::core::theme::Theme;
+    let mut s = setup(&[]);
+    s.setting("org.gnome.desktop.interface color-scheme", "'default'");
+    s.say("use the day look");
+    let reply = s.say("turn on dark mode");
+    assert!(reply.ok && reply.text.contains("Night"), "{reply:?}");
+    assert_eq!(Theme::load().name, "Night");
+    s.say("undo that");
+    assert_eq!(Theme::load().name, "Day");
+    // One that fits stays, and Night is a button.
+    s.say("use the pine look");
+    let reply = s.say("turn on dark mode");
+    assert_eq!(Theme::load().name, "Pine");
+    assert!(reply.choices.iter().any(|c| c.say == "use the night look"));
+    // Colors of their own stay too.
+    s.say("use the day look");
+    s.say("make your background yellow");
+    s.say("turn on light mode");
+    s.say("turn on dark mode");
+    assert_eq!(Theme::load().name, "Mine");
+    // And whoever doesn't want it says so.
+    s.say("use the day look");
+    s.say("don't follow dark and light mode");
+    s.say("turn on dark mode");
+    assert_eq!(Theme::load().name, "Day");
+}
+
 /// "Make it 8" after a step was shown is about that step, and no other order.
 #[test]
 fn a_detail_changes_the_step_that_waits() {
@@ -2768,6 +2798,18 @@ fn what_was_taught_is_added_to_and_changed_in_passing() {
     assert!(reply.text.contains("I'll do this: make your"), "{reply:?}");
     let reply = s.say("what does painting do");
     assert!(reply.text.contains("then what time is it"), "{reply:?}");
+    // "Tea" is no setup of theirs, so nothing is covered up.
+    let reply = s.say("when i say tea time i mean mute");
+    assert!(!reply.text.contains("covers up"), "{reply:?}");
+    // His name in two words, and his looks by name, whatever the model makes
+    // of them.
+    s.reads(&["do: make everything dark"]);
+    let reply = s.say("switch talk os to the cake look");
+    assert!(reply.ok && !reply.asks, "{reply:?}");
+    assert!(
+        talkos_core::core::theme::Theme::load().name == "Cake",
+        "{reply:?}"
+    );
     // The words alone, in a sentence that teaches nothing.
     s.reads(&["none", "talk:"]);
     s.model.answers.lock().unwrap().push("What a week!".into());

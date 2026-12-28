@@ -474,7 +474,12 @@ impl Assistant {
     pub(super) fn does_that_in_so_many_words(&self, text: &str) -> bool {
         let apps = (self.parts.apps)();
         let bash = matches!(bash_or_talk::read_here(text, &apps), Read::Bash { .. });
-        let reading = super::reading::of(text);
+        // "Tea time" opens a setup of that name, and there may be none.
+        let no_such_setup = super::setups::understand(text).is_some_and(|(name, wish)| {
+            matches!(wish, super::setups::Wish::Open { sure: false })
+                && !self.parts.setups.all().contains_key(&name)
+        });
+        let reading = super::reading::of(text).filter(|_| !no_such_setup);
         bash || reading.is_some_and(|r| super::reading::left_anywhere(text, &r).is_empty())
     }
 

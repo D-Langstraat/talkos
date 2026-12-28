@@ -22,6 +22,8 @@ pub(super) enum Wish {
     /// Around what they say, around what Paco says, or both.
     Bubbles(Whose, bool),
     Font(String),
+    /// Whether dark mode and light mode take him along.
+    Follows(bool),
     /// As it was made.
     Normal,
     Which,
@@ -42,6 +44,9 @@ pub(super) enum Whose {
     Pacos,
     Both,
 }
+
+pub(super) const FOLLOW: &str = "follow dark and light mode";
+pub(super) const DONT_FOLLOW: &str = "don't follow dark and light mode";
 
 /// What people call a look, in their own words.
 const CALLED: &[(&str, &[&str])] = &[
@@ -93,6 +98,16 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     let here = low.contains("smart terminal")
         || low.contains("this window")
         || has(&["talkos", "paco", "paco's", "bubble", "bubbles", "debubble"]);
+    // "Don't follow dark mode", "stay as you are when it gets dark".
+    let modes =
+        low.contains("dark mode") || low.contains("light mode") || low.contains("dark and light");
+    if modes && words.len() <= 14 && has(&["follow", "follows", "following"]) && !low.ends_with('?')
+    {
+        let not = has(&[
+            "don't", "dont", "not", "stop", "never", "without", "quit", "no",
+        ]);
+        return Some(Wish::Follows(!not));
+    }
     let look = has(&[
         "look", "looks", "theme", "themes", "skin", "colors", "colours",
     ]);
@@ -231,6 +246,14 @@ impl Assistant {
                 }
                 return reply.for_anyone();
             }
+            Wish::Follows(on) => {
+                look.follows = on;
+                match on {
+                    true => t!("dress.follows"),
+                    false => t!("dress.follows_no_more"),
+                }
+                .to_string()
+            }
             Wish::Normal => {
                 look = Theme::default();
                 t!("dress.it_looks_as_it_was_made").to_string()
@@ -367,6 +390,10 @@ mod tests {
             ("make paco's text bigger", Some(Wish::Bigger(1.15))),
             ("smart terminal text size 130%", Some(Wish::Size(1.3))),
             ("back to the normal look", Some(Wish::Normal)),
+            (FOLLOW, Some(Wish::Follows(true))),
+            (DONT_FOLLOW, Some(Wish::Follows(false))),
+            ("stop following light mode", Some(Wish::Follows(false))),
+            ("turn on dark mode", None),
             ("which looks do you have?", Some(Wish::Which)),
             (
                 "make my bubble green",

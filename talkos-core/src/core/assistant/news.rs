@@ -146,6 +146,7 @@ fn all() -> [(&'static str, Vec<&'static str>); 13] {
         t!("news.bubbles"),
         t!("news.teaching"),
         t!("news.cloud_thinks"),
+        t!("news.follows"),
         t!("news.frustrated"),
         t!("news.real_desktops"),
         t!("news.loose_menu"),

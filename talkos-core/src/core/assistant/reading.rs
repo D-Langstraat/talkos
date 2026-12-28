@@ -591,6 +591,25 @@ mod tests {
     /// There are two lists of rules: this one, and the one that says whether an
     /// order is known at all. What stood only in one of them was read right by
     /// the model and then turned down.
+    /// One of his looks is read by its name, with every word of it used.
+    #[test]
+    fn a_look_by_its_name() {
+        for (text, look) in [
+            ("change talkos to night mode", "Night"),
+            ("put paco in pine mode", "Pine"),
+            ("switch talkos to the cake look", "Cake"),
+            ("i want your day look", "Day"),
+            ("give yourself a christmas look", "Pine"),
+        ] {
+            let reading = of(text).expect(text);
+            assert!(
+                reading.took.ends_with(&format!("Ready({look:?})")),
+                "{reading:?}"
+            );
+            assert!(left_anywhere(text, &reading).is_empty(), "{text}");
+        }
+    }
+
     #[test]
     fn what_is_read_here_is_known_as_an_order() {
         let here = include_str!("reading.rs");

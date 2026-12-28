@@ -321,10 +321,13 @@ impl Assistant {
                 let before = words[..at].iter().rev().take(2);
                 let inside = before.clone().any(|w| ["in", "into", "inside"].contains(w));
                 let is_one = words.get(at + 1) == Some(&"folder");
-                (inside && !words[at..].contains(&"chat") || is_one).then_some(folder)
+                // "In a private window" is about a window.
+                let ends = at + 1 == words.len();
+                (inside && ends || is_one).then_some(folder)
             })?;
         let mut reply = self.shut_out(&folder, true)?;
-        reply.ok = true;
+        // A question got its answer. "Read it" is an order that isn't done.
+        reply.ok = words[0].starts_with("what");
         let name = folder.file_name()?.to_string_lossy().into_owned();
         Some(reply.choice(
             t!("folder_levels.open_it", name = name),

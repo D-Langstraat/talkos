@@ -162,6 +162,10 @@ impl Assistant {
         if self.in_a_shortcut || self.settled || session.pending.is_some() || text.contains('\n') {
             return None;
         }
+        // Keys that are pressed together are no words.
+        if super::hot_keys::understand(text).is_some() {
+            return None;
+        }
         let all = words(text);
         if !(2..=60).contains(&all.len()) {
             return None;
@@ -372,6 +376,8 @@ impl Assistant {
 
     /// One step as he does it: known as it is, or read out of loose words.
     fn as_orders(&mut self, step: &str) -> Option<Vec<String>> {
+        let in_one_word = self.with_my_name_in_one_word(step);
+        let step = in_one_word.as_deref().unwrap_or(step);
         if self.does_that_in_so_many_words(step) {
             return Some(vec![step.to_string()]);
         }
