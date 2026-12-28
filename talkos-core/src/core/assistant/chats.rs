@@ -25,7 +25,8 @@ const LISTED: usize = 40;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Wish {
-    List,
+    /// All of them, without so many of the newest.
+    List(usize),
     /// All of one, in order.
     Show(Which),
     Open(Which),
@@ -228,7 +229,21 @@ fn understand_on(text: &str, today: NaiveDate) -> Option<Wish> {
         "previous chats",
     ];
     if lists.contains(&said.as_str()) {
-        return Some(Wish::List);
+        return Some(Wish::List(0));
+    }
+    // "Older" is from where the list ends that they see.
+    let bare = said.strip_prefix("show ").unwrap_or(&said);
+    let older = [
+        "older chats",
+        "my older chats",
+        "our older chats",
+        "even older chats",
+    ];
+    if older.contains(&bare) {
+        return Some(Wish::List(LISTED));
+    }
+    if let Some(after) = bare.strip_prefix("chats after ") {
+        return after.parse().ok().map(Wish::List);
     }
 
     let two = |a: &str, b: &str| words.first() == Some(&a) && words.get(1) == Some(&b);
@@ -322,7 +337,7 @@ fn understand_on(text: &str, today: NaiveDate) -> Option<Wish> {
     Some(match (verb, one) {
         (Verb::Clear, Which::This) => Wish::Clear,
         (Verb::Delete | Verb::Clear, which) => Wish::Delete(which),
-        (Verb::Show | Verb::Open, Which::All) => Wish::List,
+        (Verb::Show | Verb::Open, Which::All) => Wish::List(0),
         (Verb::Show, which) => Wish::Show(which),
         (Verb::Open, Which::This) => return None,
         (Verb::Open, which) => Wish::Open(which),
@@ -333,7 +348,7 @@ impl Assistant {
     pub(super) fn chats(&mut self, session: &mut Session, wish: Wish) -> Reply {
         self.from_another_chat = true;
         match wish {
-            Wish::List => self.list_chats(),
+            Wish::List(after) => self.list_chats(after),
             Wish::Show(which) => self.show_chat(&which),
             Wish::Open(which) => match self.which_chats(&which) {
                 Ok(found) if found.len() == 1 => self.open_chat(&found[0]),
@@ -410,9 +425,22 @@ impl Assistant {
         all.iter().take(most).map(|chat| self.line(chat)).collect()
     }
 
-    fn list_chats(&self) -> Reply {
+    /// How many there are.
+    pub(super) fn count_chats(&self) -> usize {
+        self.all_chats().len()
+    }
+
+    fn list_chats(&self, after: usize) -> Reply {
         let all = self.all_chats();
+        let to = all.len().min(after + LISTED);
         let mut reply = Reply::say(match all.len() {
+            n if after > 0 && after >= n => t!("chats.no_older_ones").to_string(),
+            n if after > 0 => t!(
+                "chats.these_are_older",
+                from = after + 1,
+                to = to,
+                count = n
+            ),
             0 => t!("chats.we_havent_talked_yet").to_string(),
             1 => t!("chats.this_is_the_only_one").to_string(),
             n if n > LISTED => t!(
@@ -422,7 +450,11 @@ impl Assistant {
             ),
             n => t!("chats.we_have_chats_the_newest_first", count = n),
         });
-        reply.chats = all.iter().take(LISTED).map(|c| self.line(c)).collect();
+        let shown = all.iter().skip(after).take(LISTED);
+        reply.chats = shown.map(|c| self.line(c)).collect();
+        if to < all.len() {
+            reply = reply.choice(t!("chats.older"), format!("show chats after {to}"));
+        }
         reply
             .choice(t!("chats.new_chat"), "new chat")
             .choice(t!("chats.delete_all"), "delete all chats")
@@ -892,11 +924,14 @@ mod tests {
             ),
             ("clear the chat", Some(Wish::Clear)),
             ("clear chat", Some(Wish::Clear)),
-            ("show my chats", Some(Wish::List)),
-            ("show me all our chats", Some(Wish::List)),
-            ("list conversations", Some(Wish::List)),
-            ("see all chats", Some(Wish::List)),
-            ("show me our chat history", Some(Wish::List)),
+            ("show my chats", Some(Wish::List(0))),
+            ("show me all our chats", Some(Wish::List(0))),
+            ("list conversations", Some(Wish::List(0))),
+            ("show older chats", Some(Wish::List(LISTED))),
+            ("show my older chats", Some(Wish::List(LISTED))),
+            ("show chats after 80", Some(Wish::List(80))),
+            ("see all chats", Some(Wish::List(0))),
+            ("show me our chat history", Some(Wish::List(0))),
             ("show our full chat", Some(Wish::Show(Which::This))),
             ("show the whole conversation", Some(Wish::Show(Which::This))),
             ("show our chat", Some(Wish::Show(Which::This))),

@@ -929,7 +929,7 @@ impl Assistant {
             ],
             None,
         );
-        let before: Vec<Row> = self
+        let mut before: Vec<Row> = self
             .chat_lines(CHATS)
             .into_iter()
             .map(|chat| {
@@ -942,6 +942,11 @@ impl Assistant {
                 row(&chat.title, Kind::Chat, &choices, None)
             })
             .collect();
+        if self.count_chats() > CHATS {
+            let more = format!("show chats after {CHATS}");
+            let older = [(t!("chats.older"), more.as_str())];
+            before.push(row("", Kind::Deeds, &older, None));
+        }
         vec![section("", vec![start]), section("", before)]
     }
 
