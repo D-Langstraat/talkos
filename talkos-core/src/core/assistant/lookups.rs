@@ -222,6 +222,30 @@ fn gives_up(answer: &str) -> bool {
 
 /// The answer without the sentences that have one of these figures in them.
 fn without_figures(answer: &str, wrong: &[f64]) -> String {
+    without(answer, &|one| {
+        figures(one).iter().any(|figure| wrong.contains(figure))
+    })
+}
+
+/// "Use k3b, it is already here."
+fn says_its_here(said: &str) -> bool {
+    let low = said.to_lowercase().replace('\u{2019}', "'");
+    ["already", "built-in", "you have", "it is here", "it's here"]
+        .iter()
+        .any(|says| low.contains(says))
+}
+
+/// "Let's check your list: calc 0 / 1" is how it asks for a sum, and no words
+/// for anybody.
+fn shows_a_sum(line: &str) -> bool {
+    line.match_indices("calc ").any(|(at, asks)| {
+        let next = line[at + asks.len()..].chars().next();
+        next.is_some_and(|c| c.is_ascii_digit())
+    })
+}
+
+/// The answer without the sentences that are like this.
+fn without(answer: &str, wrong: &dyn Fn(&str) -> bool) -> String {
     let mut kept = String::new();
     let mut from = 0;
     let ends: Vec<usize> = answer
@@ -233,7 +257,7 @@ fn without_figures(answer: &str, wrong: &[f64]) -> String {
         .collect();
     for end in ends {
         let one = &answer[from..end.max(from)];
-        if !figures(one).iter().any(|figure| wrong.contains(figure)) {
+        if !wrong(one) {
             kept.push_str(one);
         }
         from = end.max(from);
@@ -596,18 +620,21 @@ impl Assistant {
                 _ => clean,
             };
             let said = clean.as_str();
-            // "You already have it", and it isn't here.
-            let low = said.to_lowercase();
-            let says_its_here = ["already", "built-in", "you have"]
-                .iter()
-                .any(|says| low.contains(says));
+            // "You already have it", and it isn't here, or nobody found one of
+            // that name. The model says the same again when it is told, so what
+            // is known here is said in place of that.
+            let named = looked_up.here.iter().any(|name| names(said, name));
             let not_here = looked_up.to_be_had.iter().find(|name| names(said, name));
-            if let (true, Some(name), false) = (says_its_here, not_here, told_off) {
-                let isnt = t!("lookups.isnt_here", name = name);
-                looked_up.facts.push(isnt);
-                told_off = true;
-                continue;
-            }
+            let not_here = not_here.or(looked_up.to_be_had.first());
+            let righted = not_here
+                .filter(|_| for_a_program && !named && says_its_here(said))
+                .map(|name| {
+                    let rest = without(said, &says_its_here);
+                    let isnt = t!("lookups.isnt_here", name = name);
+                    // First, or it would stand behind "do:" and be no word of his.
+                    [&isnt, rest.trim()].join(" ").trim().to_string()
+                });
+            let said = righted.as_deref().unwrap_or(said);
             // "Yes, you can do that", and not with what: then the one that people
             // know best is named. To ask the model again takes as long as the
             // whole answer did.
@@ -618,7 +645,10 @@ impl Assistant {
                         && !gives_up(said)
                         && !self.says_with_what(said, &looked_up) =>
                 {
-                    [said, " ", &t!("lookups.try_this", name = name)].concat()
+                    let at = said.find("do: ").unwrap_or(said.len());
+                    let (words, orders) = said.split_at(at);
+                    let try_this = t!("lookups.try_this", name = name);
+                    [words.trim_end(), " ", &try_this, "\n", orders].concat()
                 }
                 _ => said.to_string(),
             };
@@ -687,7 +717,7 @@ impl Assistant {
                         orders.push(order);
                     }
                 }
-                None if low.to_lowercase().starts_with(SUM) => {}
+                None if low.to_lowercase().starts_with(SUM) || shows_a_sum(low) => {}
                 None => words.push(line),
             }
         }
@@ -753,6 +783,14 @@ impl Assistant {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_not_here_is_not_said_to_be_here() {
+        let said = "To burn a CD, use k3b since it is already here. Put a blank one in first.";
+        assert_eq!(without(said, &says_its_here), "Put a blank one in first.");
+        assert!(shows_a_sum("Let's check that: calc 0 / 1"));
+        assert!(!shows_a_sum("LibreOffice calc is good for that"));
+    }
 
     #[test]
     fn what_to_look_up_is_read_from_a_line() {

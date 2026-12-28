@@ -40,7 +40,7 @@ use talkos_core::core::exec::situation::Holder;
 use talkos_core::core::exec::situation::{Admin, Place as RunsIn, Situation};
 use talkos_core::core::files::index::FileIndex;
 use talkos_core::core::memory::MemoryCache;
-use talkos_core::core::settings::{AiMode, Settings};
+use talkos_core::core::settings::{AiMode, BringsUp, Settings};
 use talkos_core::core::todos::Todos;
 use talkos_core::core::tts::openai_backend::Trouble;
 use talkos_core::core::undo::UndoLog;
@@ -1452,6 +1452,88 @@ fn a_formula_is_shown_as_one_types_it() {
     s.model.answers.lock().unwrap().push(says.into());
     let reply = s.say("can you explain how one finds the roots of a parabola");
     assert_eq!(reply.text, "Use x = (-b ± √(b² - 4ac)) / (2a), and a ≠ 0.");
+}
+
+#[test]
+fn whatever_the_menu_can_do_works_in_loose_words_too() {
+    let mut s = setup(&[]);
+    s.say("hello");
+    let menu = s.assistant.menu();
+    let mut unknown = Vec::new();
+    let rows = menu.tabs.iter().skip(1).flat_map(|tab| &tab.sections);
+    for row in rows.flat_map(|section| &section.rows) {
+        if row.kind == Kind::Opens {
+            continue;
+        }
+        for choice in &row.choices {
+            if choice.say == talkos_core::core::assistant::save_it::CHOOSE {
+                continue;
+            }
+            // The model read it right, and then it has to be an order here.
+            if !s.assistant.knows_the_order(&choice.say) {
+                unknown.push((row.label.clone(), choice.say.clone()));
+            }
+        }
+    }
+    assert!(unknown.is_empty(), "{unknown:#?}");
+}
+
+#[test]
+fn an_order_that_was_taken_for_talk_becomes_a_question() {
+    let mut s = setup(&[]);
+    s.reads(&["talk: only bring things up when I ask"]);
+    let reply = s.say("you really bug me with all your little hints");
+    assert!(
+        reply.asks && reply.text.contains("bring things up when"),
+        "{reply:?}"
+    );
+    assert_ne!(
+        Settings::load().unwrap().paco.brings_up,
+        BringsUp::WhenAsked
+    );
+    s.say("yes");
+    assert_eq!(
+        Settings::load().unwrap().paco.brings_up,
+        BringsUp::WhenAsked
+    );
+}
+
+#[test]
+fn a_wish_that_a_program_fulfills_gets_a_program() {
+    let mut s = people::person_with(&["Foliate=Office;Viewer;ebook;epub;book"]);
+    s.reads(&["talk:", "ebook reader", "foliate"]);
+    let told = "Foliate is good for that.".to_string();
+    s.model.answers.lock().unwrap().push(told);
+    let reply = s.say("i would love to read my novels on here");
+    assert!(
+        reply.choices.iter().any(|c| c.say == "open Foliate"),
+        "{reply:?}"
+    );
+    // Where none is of any use, it stays a talk, and nothing is offered.
+    s.reads(&["talk:", "none"]);
+    let told = "Warm milk, and no phone in bed.".to_string();
+    s.model.answers.lock().unwrap().push(told);
+    let reply = s.say("i would love to sleep better");
+    assert!(
+        reply.text.contains("milk") && reply.choices.is_empty(),
+        "{reply:?}"
+    );
+}
+
+#[test]
+fn a_program_that_is_not_here_is_never_said_to_be_here() {
+    let mut s = people::person_with(&["Firefox=WebBrowser"]);
+    s.reads(&["cannot:", "photo editor", "gimp"]);
+    let told = "Use gimp, it is already here. Keep a copy of the old one.\ndo: open gimp";
+    s.model.answers.lock().unwrap().push(told.to_string());
+    let reply = s.say("i want to take the red eyes out of a photo");
+    assert!(
+        reply.text.contains("isn't here yet") && reply.text.contains("Keep a copy"),
+        "{reply:?}"
+    );
+    assert!(!reply.text.contains("already"), "{reply:?}");
+    let says: Vec<_> = reply.choices.iter().map(|c| c.say.as_str()).collect();
+    assert_eq!(says, ["install gimp"], "{reply:?}");
 }
 
 #[test]

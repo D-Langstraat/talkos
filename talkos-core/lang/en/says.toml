@@ -3994,6 +3994,8 @@ learns = "I learn how you talk. When I'm not sure I ask, once, and the next time
 bubbles = "My answers stand in a bubble too now, in a color of its own. \"Take the bubble off your answers\" or \"off my messages\" changes that, and the menu has a switch for each"
 frustrated = "When I get something wrong I write down what I did wrong, only on this computer. \"What frustrated me lately?\" shows it, and each line can be forgotten"
 real_desktops = "With my own desktop there are only the desktops you use, no empty one behind them. \"Keep an empty desktop ready\" brings it back"
+loose_menu = "Everything in my menu can be asked for in your own words now, not only with a click. When I'm not sure what you mean, I ask instead of only talking about it"
+with_what = "Say what you want to do, like \"I want to read my ebooks here\", and I name a program for it, with a button that opens or installs it"
 goes_on = "One ask can go on from the last: a sum and then \"minus 100\", the weather and then \"what about next week?\""
 same_buttons = "Every desktop has the same bar at the top now, in my colors. At its ends are the ways to the desktops beside it, always in the same spot, and they go round in a circle. The time in the middle opens my settings. \"Turn off the same bar on every desktop\" brings back what was there"
 only_shown = "A picture from the web is only shown. It's on your computer when you press \"Save as...\" or \"Save to Desktop\", or say so. \"Make it my background\" works too"
@@ -4469,6 +4471,8 @@ no_such_picture = "I find no picture called {name}. Shall I look for one on the 
 look_for_one = "Look for one"
 
 [front]
+what_program = "Someone says something to their computer. If what they want is done with a program on a computer, write the kind of program in two or three plain words, like photo editor or disk usage. If no program does it, or they only talk, ask about the world or want words written, write only: none"
+they_say = "They say: {text}"
 few_words = """
 You are Paco, a man who lives in this person's Ubuntu computer and helps them. You talk like a warm, clever friend: plain words, one to three sentences, more only when they ask for it.
 What they write last is what you answer. When it is short, it goes on from what was said just before: do what it says with that.
@@ -4643,7 +4647,7 @@ gone = "Gone from the list."
 looking = "Looking that up"
 nothing_to_be_had = "nothing by these words"
 none_here = "none"
-isnt_here = "{name} is not on this computer yet. It can be installed."
+isnt_here = "I'd try {name}. It isn't here yet, and I can install it."
 programs = """
 Programs on this computer that are made for this: {here}
 Programs that are not here yet and can be installed for free, with the name to install them by:

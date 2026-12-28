@@ -273,6 +273,29 @@ fn leaves_out_the_limit(text: &str, request: &str) -> bool {
     after.iter().take(4).any(|word| missing(&word))
 }
 
+/// Whether somebody says that they want something, or asks how they could.
+fn wants_something(text: &str) -> bool {
+    const WISH: &[&str] = &[
+        "want",
+        "wanna",
+        "need",
+        "like",
+        "love",
+        "wish",
+        "trying",
+        "looking",
+        "something",
+        "anything",
+    ];
+    let low = text.to_lowercase();
+    let words: Vec<&str> = low
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .collect();
+    let has = |any: &[&str]| words.iter().any(|word| any.contains(word));
+    words.len() > 3 && (has(WISH) || has(&["i", "we"]) && (only_asks(text) || has(&["can"])))
+}
+
 fn has_a_limit(text: &str) -> bool {
     text.to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
@@ -484,15 +507,27 @@ impl Assistant {
             return Some(self.what_should_i_do(session, text, &request));
         }
         match wants {
+            // "I don't like the bubble around that" is no order, and what would
+            // help is one: a question, before a talk that knows of nothing.
+            Wants::Talk
+                if !only_asks_all_along(text)
+                    && !asks_for_advice(text)
+                    && !request.is_empty()
+                    && self.knows(&request)
+                    && !looks(&request) =>
+            {
+                return Some(self.ask_whether(text, request))
+            }
             Wants::Talk | Wants::Plan if !lookups::read(&request).is_empty() => {
                 let all = lookups::read(&request);
                 let helping = wants == Wants::Plan;
                 let told = self.with_what_was_looked_up(session, text, &all, helping, progress);
                 return Some(told.unwrap_or_else(|| self.talk(session, text, helping, progress)));
             }
-            Wants::Talk => return Some(self.talk(session, text, false, progress)),
-            Wants::Plan => {
-                return Some(self.talk(session, text, true, progress));
+            Wants::Talk | Wants::Plan => {
+                let helping = wants == Wants::Plan;
+                let told = self.a_program_for(session, text, helping, progress);
+                return Some(told.unwrap_or_else(|| self.talk(session, text, helping, progress)));
             }
             Wants::Look if request.is_empty() || !self.knows(&request) || !looks(&request) => {
                 // Whether something is on is known here without a look around.
@@ -507,7 +542,11 @@ impl Assistant {
             }
             // A rule may know the whole of it all the same.
             Wants::Cannot if exactly(text).is_some() && self.knows(text) => return None,
-            Wants::Cannot => return Some(self.not_yet(&request)),
+            Wants::Cannot => {
+                let told = self.a_program_for(session, text, false, progress);
+                let told = told.filter(|told| !told.choices.is_empty());
+                return Some(told.unwrap_or_else(|| self.not_yet(&request)));
+            }
             Wants::Part if self.knows(&request) => {
                 return Some(
                     Reply::ask_back(t!("front.only_all_of_it", request = request))
@@ -578,6 +617,10 @@ impl Assistant {
             let of_before = takes_from_before(&request, text, &before_it, 1);
             let gives_work = of_before || self.gives_work(text) || self.gives_work(&request);
             if orders.len() == 1 && !gives_work {
+                let told = self.a_program_for(session, text, false, progress);
+                if told.as_ref().is_some_and(|told| !told.choices.is_empty()) {
+                    return told;
+                }
                 return Some(self.what_should_i_do(session, text, &request));
             }
             // "Make it 4 gigs" alone doesn't say what "it" is.
@@ -637,6 +680,43 @@ impl Assistant {
                 || takes_from_before(orders[0], text, &before_it, 0);
         }
         whole
+    }
+
+    /// "I want to read my ebooks here" asks for no program, and one is what
+    /// would help. A small model that reads the whole sentence misses that,
+    /// and asked about it alone it hardly ever does.
+    fn kind_of_program_for(&mut self, text: &str) -> Option<String> {
+        if !wants_something(text) {
+            return None;
+        }
+        let question = Question {
+            task: Task::Understand,
+            messages: vec![
+                LlmChatMessage::new("system", t!("front.what_program")),
+                LlmChatMessage::new("user", t!("front.they_say", text = text)),
+            ],
+            max_tokens: Some(12),
+            one_line: true,
+            ..Question::with(Carries::OnlyTheirWords)
+        };
+        let answer = self.brain.ask_once(&question, false, &mut |_| {}).ok()?;
+        let kind = answer.text.trim().trim_end_matches('.').to_lowercase();
+        let some = (1..=4).contains(&kind.split_whitespace().count());
+        let kind = Some(kind).filter(|kind| some && kind != "none" && !kind.contains(':'))?;
+        self.log("INFO", &format!("a program could help: {kind}"));
+        Some(kind)
+    }
+
+    /// What comes of it, when a program is what would help.
+    fn a_program_for(
+        &mut self,
+        session: &mut Session,
+        text: &str,
+        helping: bool,
+        progress: OnProgress,
+    ) -> Option<Reply> {
+        let look = [lookups::Lookup::Programs(self.kind_of_program_for(text)?)];
+        self.with_what_was_looked_up(session, text, &look, helping, progress)
     }
 
     /// What they said these words mean, when that is something to do. A word
