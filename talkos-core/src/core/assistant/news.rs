@@ -47,7 +47,7 @@ pub(super) fn understand(text: &str) -> bool {
 }
 
 /// What each version brought, the newest first and the most useful on top.
-fn all() -> [(&'static str, Vec<&'static str>); 12] {
+fn all() -> [(&'static str, Vec<&'static str>); 13] {
     let long = vec![
         t!("news.long_pages"),
         t!("news.where_from"),
@@ -142,7 +142,13 @@ fn all() -> [(&'static str, Vec<&'static str>); 12] {
         t!("news.dock_follows"),
         t!("news.parts_of_the_time"),
     ];
+    let both_sides = vec![
+        t!("news.bubbles"),
+        t!("news.frustrated"),
+        t!("news.real_desktops"),
+    ];
     [
+        ("0.5.20", both_sides),
         ("0.5.19", understood),
         ("0.5.18", updates),
         ("0.5.17", three),
