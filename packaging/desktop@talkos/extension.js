@@ -1488,6 +1488,13 @@ export default class TalkosDesktop extends Extension {
                 Main.activateWindow(menu);
             return !!menu;
         }
+        if (how === 'calendar') {
+            const {menu} = Main.panel.statusArea.dateMenu ?? {};
+            if (!menu || !Main.panel.visible)
+                return false;
+            menu.open();
+            return true;
+        }
         if (how === 'overview') {
             Main.overview.show();
             return true;

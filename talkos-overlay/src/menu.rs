@@ -898,9 +898,11 @@ impl Open {
 
     /// Right under the time: the date, and how the computer is.
     fn head(&self, date: String, no_x: bool) -> Element<'_, Message> {
-        let date = container(text(date).size(13).color(look::faint()))
-            .center_x(Fill)
-            .center_y(Fill);
+        let date = button(text(date).size(13))
+            .padding(Padding::from([3, 10]))
+            .on_press(Message::Calendar)
+            .style(|_, status| lit_line(false, status));
+        let date = container(date).center_x(Fill).center_y(Fill);
         let icons = self.menu.icons.iter().enumerate();
         let icons = icons.map(|(number, icon)| self.icon(number, icon));
         let icons = container(Row::with_children(icons).spacing(2))

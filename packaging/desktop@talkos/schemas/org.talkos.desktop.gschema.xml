@@ -161,6 +161,18 @@
       <default>''</default>
       <summary>A color of their own, like #5b8ec9. Empty: the color of the time, and of the letters where they have names</summary>
     </key>
+    <key name="time-opens" type="s">
+      <choices>
+        <choice value="settings"/>
+        <choice value="calendar"/>
+      </choices>
+      <default>'settings'</default>
+      <summary>What a click on the time opens. With the calendar, the settings get a button of their own beside the sound</summary>
+    </key>
+    <key name="time-twice" type="b">
+      <default>false</default>
+      <summary>Two quick clicks on the time open the other one of the two</summary>
+    </key>
     <key name="dock-before" type="as">
       <default>[]</default>
       <summary>The apps on the dock before they were put in the order of the desktops</summary>

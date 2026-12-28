@@ -14,6 +14,8 @@ use crate::t;
 pub(super) enum Place {
     /// All windows at once, the way Ubuntu shows them.
     Overview,
+    /// Ubuntu's own calendar, under the time.
+    Calendar,
     /// Only asks what there is.
     Options,
     To(&'static str),
@@ -144,6 +146,11 @@ pub(super) fn understand(text: &str) -> Option<Place> {
         | "show activities"
         | "open activities"
         | "show me all my windows" => return Some(Place::Overview),
+        // Without the little words, see above.
+        "show calendar under time"
+        | "show calendar top"
+        | "open calendar top"
+        | "drop down calendar" => return Some(Place::Calendar),
         "window options" | "window" | "window settings" | "move window" | "move this window"
         | "move yourself" | "where can you be" => return Some(Place::Options),
         "stay on top"
@@ -1286,6 +1293,14 @@ impl Assistant {
                     .choice(t!("place.always_on_top"), "stay on top")
                     .choice(t!("place.not_always_on_top"), "don't stay on top")
             }
+            Place::Calendar => {
+                return match self.run_quietly(&call("Place", " calendar")).success() {
+                    true => Reply::say(t!("place.the_calendar")).stepping_aside(),
+                    // Without a bar there is still the program.
+                    false => Reply::say(t!("place.no_bar_for_it"))
+                        .choice(t!("place.open_the_program"), "open calendar"),
+                };
+            }
             Place::Overview => {
                 return match self.run_quietly(&call("Place", " overview")).success() {
                     true => Reply::say(t!("place.all_your_windows")).stepping_aside(),
@@ -1480,6 +1495,19 @@ mod tests {
             "minimize firefox",
         ] {
             assert_ne!(understand(said), Some(Place::To("down")), "{said}");
+        }
+    }
+
+    /// What the date in the menu says when it is pressed.
+    #[test]
+    fn the_calendar_comes_down() {
+        for said in [
+            "show the calendar under the time",
+            "show the calendar at the top",
+            "open the calendar at the top",
+            "drop down the calendar",
+        ] {
+            assert_eq!(understand(said), Some(Place::Calendar), "{said}");
         }
     }
 

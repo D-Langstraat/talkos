@@ -387,6 +387,35 @@ const SETTINGS: &[Setting] = &[
         kind: Kind::Switch("true", "false"),
     },
     Setting {
+        name: "what the time opens",
+        said: &[
+            "what the time opens",
+            "what a click on the time opens",
+            "what clicking the time opens",
+            "clicking the time",
+            "click on the time",
+            "clicking the clock",
+            "click on the clock",
+        ],
+        places: &[(OURS, "time-opens")],
+        kind: Kind::Choice(&[
+            ("settings", "'settings'"),
+            ("the settings", "'settings'"),
+            ("calendar", "'calendar'"),
+            ("the calendar", "'calendar'"),
+        ]),
+    },
+    Setting {
+        name: "double click on the time",
+        said: &[
+            "double click on the time",
+            "double clicking the time",
+            "double click on the clock",
+        ],
+        places: &[(OURS, "time-twice")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
         name: "look of the desktop buttons",
         said: &[
             "look of the desktop buttons",
@@ -1519,7 +1548,33 @@ pub fn called(ask: &Ask) -> Option<String> {
     setting.said.first().map(|said| format!("the {said}"))
 }
 
-/// The names a model may use.
+/// The setting that these words speak of, somewhere among them. The longest
+/// name wins: "text size" is more than "text".
+pub fn asked_about(words: &[String]) -> Option<&'static str> {
+    let names = SETTINGS.iter().flat_map(|s| {
+        s.said
+            .iter()
+            .chain([&s.name])
+            .map(move |said| (said, s.name))
+    });
+    names
+        .filter(|(said, _)| find(words, said).is_some())
+        .max_by_key(|(said, _)| said.len())
+        .map(|(_, name)| name)
+}
+
+/// Where the setting with this name lives. The first place, when it has more.
+pub fn place_of(name: &str) -> Option<(&'static str, &'static str)> {
+    let setting = SETTINGS.iter().find(|s| s.name == name)?;
+    setting.places.first().copied()
+}
+
+/// "125%" for "1.25", when it is a setting of the list.
+pub fn value_in_words(name: &str, value: &str) -> Option<String> {
+    let setting = SETTINGS.iter().find(|s| s.name == name)?;
+    Some(setting.kind.in_words(value))
+}
+
 /// What people call the setting in this place.
 pub fn name_of(schema: &str, key: &str) -> Option<&'static str> {
     SETTINGS
@@ -1528,6 +1583,7 @@ pub fn name_of(schema: &str, key: &str) -> Option<&'static str> {
         .map(|s| s.name)
 }
 
+/// The names a model may use.
 pub fn names() -> String {
     let names: Vec<&str> = SETTINGS.iter().map(|s| s.name).collect();
     names.join(", ")
@@ -1838,6 +1894,20 @@ impl Hand<'_> {
         }
     }
 
+    /// Give each place the value beside it.
+    pub fn set_all(&self, all: &[(String, Place, String)]) -> Outcome {
+        let mut done = Outcome::default();
+        for (what, place, after) in all {
+            if self.read(place).is_none() {
+                let why = t!("back_then.is_not_there");
+                done.failed.push([what, why].join(": "));
+                continue;
+            }
+            self.set(what, place.clone(), after.clone(), &mut done);
+        }
+        done
+    }
+
     /// Change one setting from the list.
     pub fn change(&self, ask: &Ask) -> Result<Outcome, String> {
         let setting = SETTINGS
@@ -1874,11 +1944,15 @@ impl Hand<'_> {
             if !done.failed.is_empty() {
                 return Err(t!("preferences.the_didnt_change", name = setting.name));
             }
-            done.says = t!(
-                "preferences.the_is_already",
-                name = setting.name,
-                now = setting.kind.in_words(&now)
-            );
+            done.says = if setting.name == "what the time opens" {
+                t!("preferences.the_time_opens_that_already").into()
+            } else {
+                t!(
+                    "preferences.the_is_already",
+                    name = setting.name,
+                    now = setting.kind.in_words(&now)
+                )
+            };
         } else {
             done.says = say(setting, &now);
         }
@@ -2043,6 +2117,12 @@ fn say(setting: &Setting, value: &str) -> String {
             )
         }
         ("dock", side) => t!("preferences.the_dock_is_at_the_now", side = side),
+        ("what the time opens", what) if what.contains("calendar") => {
+            t!("preferences.the_time_opens_the_calendar").into()
+        }
+        ("what the time opens", _) => t!("preferences.the_time_opens_my_settings").into(),
+        ("double click on the time", "on") => t!("preferences.two_clicks_open_the_other").into(),
+        ("double click on the time", _) => t!("preferences.two_clicks_are_one_again").into(),
         ("window buttons", side) => t!("preferences.the_window_buttons_are_on_the", side = side),
         ("automatic sleep", "off") => t!("preferences.the_computer_stays_awake_now_also").into(),
         ("automatic sleep", _) => t!("preferences.the_computer_goes_to_sleep_by").into(),

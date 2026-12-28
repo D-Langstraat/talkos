@@ -13,6 +13,9 @@ import St from 'gi://St';
 import {InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+// Two clicks within this many milliseconds are one double click.
+const TWICE = 400;
+
 const COLOR = /^#[0-9a-f]{6}$/i;
 
 // Whether dark letters are what can be read on it.
@@ -60,6 +63,16 @@ export class Ways {
             one.connect('key-focus-in', () => this._nameIt(one));
             one.connect('key-focus-out', () => this._nameIt(one));
         });
+        // Where the time opens the calendar, the settings are beside the sound.
+        this._gear = new St.Button({
+            style_class: 'panel-button talkos-gear',
+            can_focus: true,
+            visible: false,
+            accessible_name: 'TalkOS',
+            child: new St.Icon({
+                icon_name: 'emblem-system-symbolic', style_class: 'system-status-icon'}),
+        });
+        this._gear.connect('clicked', () => this._openSettings());
         // Another program that comes later would push it out of its corner.
         const {_rightBox: right} = Main.panel;
         right.connectObject('child-added', (_, child) => {
@@ -69,11 +82,43 @@ export class Ways {
         this._stand();
         settings.connectObject(
             'changed::bar-look', () => this._dress(),
+            'changed::time-opens', () => this._placeGear(),
             'changed::way-color', () => this._color(),
             'changed::way-look', () => {
                 this._stand();
                 this.look(this._own);
             }, this);
+    }
+
+    get _opensCalendar() {
+        return this._settings.get_string('time-opens') === 'calendar';
+    }
+
+    _placeGear() {
+        const system = Main.panel.statusArea.quickSettings?.container;
+        const box = system?.get_parent();
+        this._gear.visible = !!(this._ours && box && this._opensCalendar);
+        if (!this._gear.visible)
+            return;
+        this._gear.get_parent()?.remove_child(this._gear);
+        box.insert_child_below(this._gear, system);
+    }
+
+    // One click opens what they chose, and two of them the other one, where
+    // they want that.
+    _pressedTime(menu, usual) {
+        const now = Date.now();
+        const twice = this._settings.get_boolean('time-twice') && now - (this._last ?? 0) < TWICE;
+        this._last = twice ? 0 : now;
+        const calendar = this._opensCalendar !== twice;
+        if (twice && calendar)
+            this._openSettings();
+        if (twice && !calendar && menu.isOpen)
+            menu.close();
+        if (calendar)
+            usual.call(menu);
+        else
+            this._openSettings();
     }
 
     // 'names', 'arrows' or 'dots'.
@@ -147,6 +192,7 @@ export class Ways {
         this._takeOver(false);
         this._buttons.forEach(one => one.destroy());
         this._buttons = [];
+        this._gear.destroy();
     }
 
     // The bar is there on every desktop, and it is ours to dress.
@@ -224,10 +270,10 @@ export class Ways {
             });
             if (clock?.menu) {
                 this._injected.overrideMethod(clock.menu, 'toggle', usual => function () {
-                    if (ours._calendar || this.isOpen)
+                    if (ours._calendar || this.isOpen && !ours._settings.get_boolean('time-twice'))
                         usual.call(this);
                     else
-                        ours._openSettings();
+                        ours._pressedTime(this, usual);
                 });
             }
             clock?._clockDisplay?.connectObject('notify::text', () => this._dress(), this);
@@ -237,6 +283,7 @@ export class Ways {
             clock?._clockDisplay?.disconnectObject(this);
             Main.panel.remove_style_class_name('talkos-bar');
         }
+        this._placeGear();
         this._dress();
     }
 

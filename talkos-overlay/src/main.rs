@@ -325,6 +325,8 @@ enum Message {
     Show(String),
     /// Said in the chat, so the menu gets out of its way.
     FromMenu(String),
+    /// The date was pressed: Ubuntu's own calendar, and not a word about it.
+    Calendar,
     /// A box in the menu, by its word.
     TickBox(String),
     /// A page behind one of its tabs.
@@ -1991,6 +1993,11 @@ impl App {
                 ])
             }
             Message::FromMenu(say) => self.does(menu::Does::Leave(say)),
+            Message::Calendar => {
+                let hide = self.hide_the_menu();
+                let say = "show the calendar under the time".to_string();
+                Task::batch([hide, self.pick(say, false)])
+            }
             Message::TickBox(word) => {
                 if let Some(open) = &mut self.settings {
                     open.tick(&word);

@@ -511,6 +511,9 @@ struct Window {
     ways: bool,
     /// Which of [`WAY_LOOKS`] they have. `None` where there is no choice yet.
     way_look: Option<usize>,
+    /// Whether a click on the time opens the calendar, and two the other one.
+    time_opens: Option<bool>,
+    twice: bool,
 }
 
 const SIDES: &[(&str, &str, &str)] = &[
@@ -589,6 +592,8 @@ impl Window {
             web_apart: value("web-apart").as_deref() != Some("false"),
             spare: value("spare-desktop").as_deref() == Some("true"),
             ways: value("way-buttons").as_deref() != Some("false"),
+            time_opens: value("time-opens").map(|what| what == "calendar"),
+            twice: value("time-twice").as_deref() == Some("true"),
             way_look: value("way-look")
                 .map(|look| WAY_LOOKS.iter().position(|w| w.0 == look).unwrap_or(0)),
         }
@@ -666,7 +671,35 @@ impl Window {
                 let looks = WAY_LOOKS.map(|(_, name, say)| (lang::text(name), say));
                 pick(t!("own_desktop.way_look"), &looks, Some(now)).more(t!("menu_more.way_look"))
             });
+            let time = self.time_opens.filter(|_| self.ways).map(|calendar| {
+                let opens = [
+                    (
+                        t!("own_desktop.settings"),
+                        "set what the time opens to settings",
+                    ),
+                    (
+                        t!("own_desktop.calendar"),
+                        "set what the time opens to calendar",
+                    ),
+                ];
+                let opens = pick(
+                    t!("own_desktop.time_opens"),
+                    &opens,
+                    Some(usize::from(calendar)),
+                );
+                let twice = switch(
+                    t!("own_desktop.twice"),
+                    "turn off double click on the time",
+                    "turn on double click on the time",
+                    self.twice,
+                );
+                [
+                    opens.more(t!("menu_more.time_opens")),
+                    twice.more(t!("menu_more.twice")),
+                ]
+            });
             let rows = own.into_iter().chain([web, along, ways]).chain(look);
+            let rows = rows.chain(time.into_iter().flatten());
             let rows = rows.chain(bar).chain([spare]);
             return section(t!("menu.where_things_sit"), rows.collect());
         }
@@ -910,6 +943,38 @@ impl Assistant {
             })
             .collect();
         vec![section("", vec![start]), section("", before)]
+    }
+
+    /// Formulas in words or in signs, several things as a list or in
+    /// sentences.
+    fn how_answers_look(&self) -> Vec<Row> {
+        let paco = &self.settings.paco;
+        let math = pick(
+            t!("shape.math"),
+            &[
+                (t!("shape.with_words"), "show math in words"),
+                (t!("shape.with_signs"), "show math in signs"),
+            ],
+            Some(usize::from(!paco.math_in_words)),
+        );
+        let lists = pick(
+            t!("shape.lists"),
+            &[
+                (t!("shape.as_a_list"), "use bullet points again"),
+                (t!("shape.as_sentences"), "no bullet points"),
+            ],
+            Some(usize::from(!paco.makes_lists)),
+        );
+        let counts = pick(
+            t!("shape.statistics"),
+            &[
+                (t!("shape.like_excel"), "count statistics like excel"),
+                (t!("shape.like_books"), "count statistics like a textbook"),
+            ],
+            Some(usize::from(!paco.counts_like_excel)),
+        );
+        let counts = counts.more(t!("menu_more.statistics"));
+        vec![math.more(t!("menu_more.math")), lists, counts]
     }
 
     /// Where he thinks and where he speaks are two things that look alike, so
@@ -1522,7 +1587,10 @@ impl Assistant {
             tab(
                 "paco",
                 t!("menu.paco"),
-                vec![section("", self.about_paco())],
+                vec![
+                    section("", self.about_paco()),
+                    section(t!("shape.how_answers_look"), self.how_answers_look()),
+                ],
             ),
             tab("look", t!("menu.look"), vec![section("", looks), sits]),
             tab(
