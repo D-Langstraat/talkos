@@ -84,6 +84,9 @@ Tap **Super**, or type `talkos` in any terminal:
 | `save a blank doc called ideas in Documents` | Made, opened, and `undo` takes it back. |
 | `make 5 folders for the last 5 years, each with q1 to q4` | One yes for all of them. |
 | `make everything dark` | The system and the apps. [All settings](docs/SETTINGS.md). |
+| `the scroll bars keep disappearing on me` | He finds the setting behind it, says which one it is, and asks before he changes it. |
+| `how do I format a USB stick?` | Told from Ubuntu's own help, with the page named. |
+| `play the sound through the headphones` | Done. So are `connect my VPN`, `switch to power saver mode` and `limit my screen time to 3 hours a day`. |
 | `change the background to all black` | Done, and `undo` brings your picture back. |
 | `will it snow this week?` | The weather, day by day. |
 | `who wrote Don Quixote?` | An answer from the AI on your computer when it knows for certain. When it doesn't, it says so and offers to look on Wikipedia, with the search words in sight. |
