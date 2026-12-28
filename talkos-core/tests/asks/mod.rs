@@ -11,6 +11,7 @@
 
 mod advice;
 mod back_then;
+mod manual;
 mod numbers;
 mod teaching;
 mod ubuntus;

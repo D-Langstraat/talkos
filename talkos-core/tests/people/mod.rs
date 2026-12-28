@@ -254,7 +254,7 @@ pub fn look_around(s: &Setup, from: usize, reply: Option<&Reply>) -> Came {
         // Looking first is no difference.
         ran: s.pretended()[from..]
             .iter()
-            .filter(|c| !c.starts_with("gsettings get"))
+            .filter(|c| !c.starts_with("gsettings get") && *c != "wpctl status")
             .map(|c| plain(c))
             .collect(),
         settings: settings.clone().into_iter().collect(),

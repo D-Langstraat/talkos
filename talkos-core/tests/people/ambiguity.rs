@@ -29,11 +29,16 @@ enum Came {
 
 fn a_day(s: &mut Setup, said: &str, reads: &str) -> (Came, Reply) {
     s.reads(&[&format!("do: {reads}")]);
-    let from = s.pretended().len();
+    // To look how a setting is now does nothing yet.
+    let did = |s: &Setup| {
+        let all = s.pretended().into_iter();
+        all.filter(|c| !c.starts_with("gsettings get")).count()
+    };
+    let from = did(s);
     let reply = s.say(said);
     let own_question = reply.by_key || reply.text.starts_with("I don't know that one yet");
     let came = if own_question {
-        assert_eq!(s.pretended().len(), from, "{said}: done before the yes");
+        assert_eq!(did(s), from, "{said}: done before the yes");
         Came::Asks
     } else if reply.asks {
         Came::Always

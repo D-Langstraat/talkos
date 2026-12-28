@@ -1,0 +1,98 @@
+# What people say who don't know the name of a setting: what would help them,
+# and the sentence. A switch is the other way round before.
+dimming the screen = off | screen timeout = longer | screen timeout = never	my display goes dark every time i read something long, stop that
+time until it sleeps on battery = 15 minutes	when im on battery have it nap after a quarter hour
+time until it sleeps when plugged in = never | automatic sleep = off	it keeps falling asleep while its plugged in, dont want that
+power button = nothing	if someone hits the power button just ignore it
+time until the lock = 10 minutes	give me 10 minutes before it asks for the password again
+lock on suspend = off	why should i type my password after closing the lid, turn that off
+list of recent files = off	i dont want ubuntu keeping a list of the documents i look at
+warmth of night light = cooler | night light = off	the evening screen tint is too orange
+speed of repeating keys = faster	when i hold a letter down it types way too slow
+time for a double click = longer	i cant double click fast enough
+clicking by hovering = on	i want it to click for me when i just hold the mouse still
+beep for caps lock = on	let me hear it when caps lock is on
+flash in place of a sound = on	im deaf, can it blink instead of dinging
+scrollbars in sight = on	the scroll bars keep disappearing on me
+shapes on switches = on	i cant tell if a switch is on, show the little symbols
+windows that follow the mouse = on	i want the window under my mouse to be the active one
+keyboard layout for each window = on	keep the keyboard language separate for every window
+touchpad off while typing = on	my palm moves the pointer while im writing
+right click on the touchpad = two fingers	let me right click by tapping with 2 fingers
+hot corner = off	when i shove the mouse in the top left all my windows show up, make that stop
+window snapping = off	windows keep going half screen when i drag them to the side, i hate that
+suggestions while snapping = off	when i put a window on one half it offers me others for the other half, no thanks
+switching within this desktop only = on	alt tab shows stuff from my other desktops, just this one please
+drives in the dock = off	get my usb sticks off the dock
+trash in the dock = off	i dont need the trash can down there in the dock
+error reports = off	dont let it phone home when something crashes
+week numbers = on	i need to see what week of the year it is in the calendar
+date in the clock = on | weekday on the clock = on	put the date next to the time up top
+weekday on the clock = on | date in the clock = on	i never know what day it is, put it by the clock
+seconds on the clock = on	i want the clock to tick
+clock = 24	18:00 instead of 6 pm please
+accent color = purple	everything orange is ugly, make it purple
+automatic brightness = off	quit changing the brightness on me
+power saver when the battery is low = on	when the battery is almost dead slow things down
+location services = off	apps shouldnt know where i am
+new USB devices while locked = off	nobody should be able to stick a usb in while its locked
+event sounds = off	i dont want beeps and dings from the system
+text size = bigger | magnifier = on	my eyes are getting old, i can hardly read these letters
+pointer size = bigger	i keep losing the little arrow, it's tiny
+dock hiding = on	that strip of icons takes up room, only show it when i go there
+dock icon size = smaller	the pictures on the dock are huge
+screen timeout = longer | screen timeout = never	the monitor shuts off way too soon
+automatic sleep = off | time until it sleeps when plugged in = never	i want this machine to stay awake all night
+automatic screen lock = off | time until the lock = longer	quit locking me out every time i get coffee
+location services = off	no program needs to know my whereabouts
+notifications on the lock screen = off	other people can read my messages while its locked
+cursor blinking = off	that flashing line where i type drives me nuts
+animations = off	all that sliding and fading makes me dizzy
+high contrast = on	the colors are too close together for me to tell things apart
+mouse acceleration = off	the pointer goes further when i move fast, i want it the same always
+scroll direction = on	the page goes up when i want it down
+touchpad = off	im using a mouse now, kill the pad on the laptop
+tap to click = on	i want to touch the pad lightly in place of pressing it
+trash in the dock = on	put the garbage bin down with the other icons
+seconds on the clock = on	i need to time things, minutes arent enough on the clock
+battery percentage = on	how full it is should be a number, not only a picture
+hot corner = off	stop everything flying apart when i touch the corner
+super key = off	pressing the windows key by accident keeps throwing me out of my game
+middle-click paste = off	pushing the wheel drops text in my documents, i dont want that
+deleting temporary files by itself = on	get rid of old temp stuff without me asking
+emptying the trash after 30 days = on	what i throw away should be gone after a month
+volume above 100% = on	its still too quiet at full blast, let me go louder than the max
+night light = on | warmth of night light = warmer	the screen keeps me awake in the evening, make it warmer then
+home icon = on	i'd like my own folder sitting on the desktop
+left-handed mouse = on	i hold the mouse in my left, the buttons are the wrong way round
+sticky keys = on	i can only press one key at a time, not ctrl and c together
+pointer speed = faster	i have to push my mouse across the whole desk to get anywhere
+weekday on the clock = on | date in the clock = on	is it tuesday or wednesday? id like to see that up there all the time
+accent color = green	i'd rather have green buttons and stuff
+dock = right	move the row of apps over to the right side
+dock hiding = off | dock in sight = on	the app bar vanishes all the time, leave it there
+do not disturb = on	im giving a talk, nothing should pop up
+magnifier = on	i need a looking glass for my screen
+on-screen keyboard = on	my keyboard broke, let me type with the mouse
+app icon size = bigger	where all the apps are listed the pictures are tiny
+dock on every screen = on	my second monitor has no app bar
+drives in the dock = off	every time i plug something in it clutters the bar with the apps
+window buttons = left	the x to close is on the wrong side, im used to it being left
+key repeat = off	when i lean on a key it goes aaaaaa, stop that
+slow keys = on | bounce keys = on	i brush against keys by mistake and letters appear
+screen rotation = off	i tilt the tablet and the picture flips, annoying
+automatic brightness = off	it gets darker when a cloud comes by, leave it alone
+time until it sleeps on battery = longer	it naps way too quickly without the cord
+power button = ask	pressing the button on the case should turn it all the way off
+list of recent files = off	my kids can see which documents i had open
+window snapping = off	i cant move a window to the edge without it getting huge
+switching within this desktop only = on	alt tab is full of windows i left on another desktop
+dimming the screen = off | screen timeout = longer | screen timeout = never	the picture fades while im still reading
+shapes on switches = on	im colorblind and the switches look the same on or off
+flash in place of a sound = on	i wear headphones off the computer, show me something when it beeps
+time for a double click = longer	my hands are slow, two clicks count as single ones
+camera for apps = off	no app gets to film me
+week numbers = on	at work we plan by week, the calendar should say which one
+date in the clock = on | weekday on the clock = on	i keep forgetting todays date
+touchpad off while typing = on	the cursor jumps around when my thumb touches the pad during writing
+warmth of night light = cooler | night light = off	at night everything is so yellow its hard to read, less of that

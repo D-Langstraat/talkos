@@ -58,7 +58,6 @@ rotate the screen	page	display
 don't sleep when i close the lid	nothing
 log me in automatically	page	system users
 change my password	page	system users
-change the computer name to taco	page	system about
 turn on remote desktop	page	system remote-desktop
 share my screen with another computer	page	system remote-desktop
 use a proxy	page	network
@@ -68,7 +67,7 @@ change the language to spanish	page	system region
 add a second keyboard layout	page	keyboard
 swap caps lock and control	nothing
 change the shortcut for screenshots	page	keyboard
-turn off notifications from firefox	page	notifications
+turn off notifications from firefox	org.gnome.desktop.notifications.application:/org/gnome/desktop/notifications/application/firefox/ enable	true	false
 empty the trash automatically	org.gnome.desktop.privacy remove-old-trash-files	false	true
 clean out my trash by itself every month	org.gnome.desktop.privacy remove-old-trash-files	false	true
 stop emptying the trash automatically	org.gnome.desktop.privacy remove-old-trash-files	true	false

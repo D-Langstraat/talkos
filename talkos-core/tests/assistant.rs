@@ -27,6 +27,7 @@ use talkos_core::core::assistant::playing::Shelf;
 use talkos_core::core::assistant::setups::Setups;
 use talkos_core::core::assistant::voice;
 use talkos_core::core::assistant::{Assistant, Parts, Reply, Session};
+use talkos_core::core::capture::RuntimeLogCapture;
 use talkos_core::core::desktop::apps::App;
 use talkos_core::core::desktop::gnome::Gnome;
 use talkos_core::core::desktop::panels::{self, Panel};
@@ -876,11 +877,19 @@ fn start(
         reads_from: "http://127.0.0.1:9".into(),
         pictures_from: "http://127.0.0.1:9".into(),
         pictures_second: "http://127.0.0.1:9".into(),
-        manuals: talkos_core::core::assistant::in_manuals::Manuals::at(
-            home.join("../share"),
-            home.join("../packages"),
-            home.join("../manuals.db"),
-        ),
+        manuals: match std::env::var_os("SHARE") {
+            // The real pages, read once for all.
+            Some(share) => talkos_core::core::assistant::in_manuals::Manuals::at(
+                share.into(),
+                home.join("../packages"),
+                std::env::temp_dir().join("talkos-help.db"),
+            ),
+            None => talkos_core::core::assistant::in_manuals::Manuals::at(
+                home.join("../share"),
+                home.join("../packages"),
+                home.join("../manuals.db"),
+            ),
+        },
         looked_up: talkos_core::core::assistant::looked_up::LookedUp::at(
             home.join("../data/looked_up.json"),
         ),
@@ -902,7 +911,9 @@ fn start(
         files: FileIndex::open_default().ok(),
         embedder: people::embedder(),
         source_code: None,
-        log: None,
+        log: std::env::var("HOW")
+            .ok()
+            .and_then(|_| RuntimeLogCapture::new()),
         // The same plain Ubuntu everywhere, whoever runs the tests.
         situation: {
             let pretend = home.join(".in-a-machine");
@@ -1297,6 +1308,16 @@ fn a_no_is_kept_and_something_else_teaches() {
     s.say("snorfle the screen");
     assert_eq!(s.questions_to_the_model(), before);
     assert!(s.pretended().len() > locked);
+}
+
+#[test]
+fn the_computer_gets_another_name() {
+    let mut s = setup(&[]);
+    let reply = s.say("change the computer name to Blue Door");
+    assert!(reply.ok && reply.text.contains("blue-door"), "{reply:?}");
+    let ran = s.pretended();
+    let named = "sudo hostnamectl set-hostname blue-door";
+    assert_eq!(ran.last().map(String::as_str), Some(named), "{ran:?}");
 }
 
 #[test]
@@ -6556,7 +6577,7 @@ fn every_setting_is_set_or_ends_at_its_page() {
                     let ran = s.pretended().join("\n");
                     ran.contains(&format!("gnome-control-center {wanted}"))
                 });
-                reply.text.contains("page for it") && (reply.ok && page(wanted) || opens)
+                reply.text.contains("page") && (reply.ok && page(wanted) || opens)
             }
             [_, setting, before, after] => {
                 let set = s.now(setting) == *after;

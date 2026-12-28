@@ -1,0 +1,37 @@
+# What people ask that stands in Ubuntu's own help, and the pages that say it.
+how do i print on both sides of the paper	printing-2sided
+my prints come out with streaks on them	printing-streaks
+theres paper stuck in the printer, now what	printing-paperjam
+how do i stop a print job	printing-cancel-job
+can i save a page as a pdf instead of printing it	printing-to-file
+why does my screen go dim after a while	power-whydim display-blank
+why is my battery life worse than it was	power-batterylife power-batteryestimate power-batteryoptimal
+my laptop gets really hot	power-hotcomputer
+my computer wont wake up again after sleeping	power-suspendfail power-willnotturnon
+how do i get back a file i deleted	files-recover files-lost files-delete
+i cant find a file i saved yesterday	files-lost files-search
+how do i rename a bunch of photos at once	files-rename-multiple
+how do i see hidden files	files-hidden
+whats the squiggle at the end of some file names	files-tilde
+how do i connect to a server in the file manager	nautilus-connect
+my wifi keeps dropping	net-wireless-disconnecting net-wireless-troubleshooting net-wireless-troubleshooting-initial-check
+how do i connect to a hidden wifi network	net-wireless-hidden
+do i need an antivirus on here	net-antivirus
+how do i type an e with an accent	tips-specialchars
+theres no sound from my speakers	sound-nosound sound-broken sound-usespeakers
+the sound crackles	sound-crackle
+how do i record my screen	screen-shot-record
+how do i take a screenshot	screen-shot-record
+a window opened off the screen and i lost it	shell-windows-lost
+how do i put two windows side by side	shell-windows-tiled
+how do i set up my fingerprint	session-fingerprint
+how do i pair my headphones	bluetooth-connect-device sound-usespeakers
+my bluetooth mouse wont connect	bluetooth-problem-connecting
+how often should i back up my files	backup-frequency
+whats a good password	user-goodpassword
+how do i check if my disk is dying	disk-check
+how do i format a usb stick	disk-format
+whats the super key	keyboard-key-super
+how do i use a second monitor	display-dual-monitors
+what does airplane mode do	net-wireless-airplane
+everything on my screen looks blurry	look-display-fuzzy look-resolution
