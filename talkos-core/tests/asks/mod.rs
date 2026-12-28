@@ -11,6 +11,7 @@
 
 mod advice;
 mod back_then;
+pub mod looking;
 mod manual;
 mod numbers;
 mod teaching;

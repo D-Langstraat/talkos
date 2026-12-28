@@ -570,9 +570,15 @@ struct Model {
     readings: std::sync::atomic::AtomicUsize,
     answers: Mutex<Vec<String>>,
     asked: Mutex<Vec<String>>,
+    /// Whether it can look at pictures.
+    sees: std::sync::atomic::AtomicBool,
 }
 
 impl LlmClient for Model {
+    fn can_see(&self, _model: &str) -> bool {
+        self.sees.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     fn generate(&self, request: LlmRequest) -> Result<LlmResponse, LlmError> {
         let reads = request.stop_sequences.iter().any(|stop| stop == "\n");
         if reads {
@@ -609,7 +615,8 @@ impl LlmClient for Model {
             return Err(LlmError::Transport("not running".into()));
         }
         let messages = request.messages.unwrap_or_default();
-        let prompt: Vec<String> = messages.iter().map(|m| m.content.clone()).collect();
+        let mut prompt: Vec<String> = messages.iter().map(|m| m.content.clone()).collect();
+        prompt.extend(request.picture.map(|_| "[with a picture]".to_string()));
         self.asked.lock().unwrap().push(prompt.join("\n"));
         Ok(response(answers.remove(0), "small"))
     }
@@ -785,6 +792,7 @@ fn setup(answers: &[&str]) -> Setup {
         readings: 0.into(),
         answers: Mutex::new(answers.iter().map(|a| a.to_string()).collect()),
         asked: Mutex::default(),
+        sees: false.into(),
     });
     let cloud = Arc::new(Cloud {
         answers: Mutex::default(),
@@ -3198,6 +3206,53 @@ fn this_window_is_his_own() {
     assert!(s.pretended()[from..].join("\n").contains(" 7 maximize"));
 }
 
+/// The small copy of one goes along, and a question about something else than
+/// what it shows needs nobody's eyes.
+#[test]
+fn a_picture_is_looked_at_by_whoever_can_see() {
+    use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
+    const RED: &str = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFElEQVR4nGPcIifHgA0wYRUdtBIAwT4BAJ5wvwYAAAAASUVORK5CYII=";
+    let mut s = setup(&[]);
+    s.model
+        .sees
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let place = s.home.join("Pictures/red barn.png");
+    std::fs::create_dir_all(place.parent().unwrap()).unwrap();
+    std::fs::write(&place, BASE64.decode(RED).unwrap()).unwrap();
+    let file = place.to_string_lossy().into_owned();
+    s.assistant.is_here(&mut s.session, &[file]);
+    let told = "A red barn beside a tree.";
+    s.model.answers.lock().unwrap().push(told.to_string());
+    let reply = s.say("what's in this picture?");
+    assert_eq!(reply.text, told, "{reply:?}");
+    let asked = s.model.asked.lock().unwrap().last().cloned().unwrap();
+    assert!(asked.contains("what's in this picture?"), "{asked}");
+    assert!(asked.ends_with("[with a picture]"), "{asked}");
+    // What is said right after goes on about it, and is looked at again:
+    // a question at once, anything else when it was read as talk.
+    let talks = std::sync::atomic::Ordering::Relaxed;
+    s.model.talks.store(true, talks);
+    s.assistant.goes_by(Way::Model);
+    let more = [
+        ("which one is taller", "The tree is 12 m, the barn 5 m."),
+        ("what is the total?", "I see no total in it."),
+        ("and the sky, blue or grey", "The sky is grey."),
+    ];
+    for (said, answer) in more {
+        s.model.answers.lock().unwrap().push(answer.to_string());
+        let reply = s.say(said);
+        assert_eq!(reply.text, answer, "{said}: {reply:?}");
+        let asked = s.model.asked.lock().unwrap().last().cloned().unwrap();
+        assert!(asked.contains(told), "{asked}");
+        assert!(asked.ends_with("[with a picture]"), "{asked}");
+    }
+    s.assistant.goes_by(Way::Rules);
+    let before = s.questions_to_the_model();
+    let reply = s.say("how big is it?");
+    assert!(reply.text.contains("red barn.png"), "{reply:?}");
+    assert_eq!(s.questions_to_the_model(), before);
+}
+
 /// "Analyze this pic" once wanted to install a viewer, which tells nobody what
 /// is in a picture.
 #[test]
@@ -3210,10 +3265,7 @@ fn a_picture_is_not_looked_at_and_that_is_said() {
     s.assistant.is_here(&mut s.session, &[file]);
     for said in ["analyze this pic", "what's in it?", "who is in the photo"] {
         let reply = s.say(said);
-        assert!(
-            reply.text.contains("can't look at pictures yet"),
-            "{reply:?}"
-        );
+        assert!(reply.text.contains("can't see pictures"), "{reply:?}");
         assert!(reply.text.contains("red barn.jpg"), "{reply:?}");
         assert!(!reply.asks, "{reply:?}");
     }
@@ -4212,6 +4264,28 @@ fn a_command_that_was_typed_runs_without_a_question() {
         assert!(reply.asks || !reply.ok, "{line}: {reply:?}");
         s.say("no");
     }
+}
+
+/// A program can end well and still have failed at what was asked.
+#[test]
+fn an_error_that_a_finished_command_reported_is_said() {
+    let mut s = setup(&[]);
+    for line in [
+        "echo '[]'; echo '[ERROR] the site said no' >&2",
+        "mkdir plums; echo 'fatal: the site said no' >&2",
+    ] {
+        let reply = s.say(line);
+        assert!(reply.text.contains("the site said no"), "{line}: {reply:?}");
+        assert!(!reply.text.contains("Listo"), "{line}: {reply:?}");
+        assert!(reply.choices.iter().any(|c| c.say == "explain that"));
+    }
+    let reply = s.say("echo '[]'; echo 'one more thing' >&2");
+    let shown = reply.details.unwrap_or_default();
+    assert!(
+        shown.contains("[]") && shown.contains("one more"),
+        "{shown}"
+    );
+    assert!(!reply.text.contains("error"), "{}", reply.text);
 }
 
 /// A browser can save an installer under any ending, or none.

@@ -757,6 +757,9 @@ fn put_right_by_strangers() {
 /// For the count with a real model: the address of an Ollama with
 /// qwen3.5:4b in REAL_MODEL.
 pub fn really_ask(place: &str, request: LlmRequest) -> Result<LlmResponse, LlmError> {
+    if request.picture.is_some() {
+        return super::asks::looking::really_look(place, &request);
+    }
     // Only what reads a sentence has a form to fill in. What talks and what
     // works step by step takes minutes, and is another matter.
     let one_line = request.stop_sequences.iter().any(|stop| stop == "\n");
@@ -810,7 +813,7 @@ pub fn really_ask(place: &str, request: LlmRequest) -> Result<LlmResponse, LlmEr
     let mut stop = request.stop_sequences.clone();
     stop.push(END.into());
     let mut body = serde_json::json!({
-        "model": "qwen3.5:4b", "stream": false, "raw": true,
+        "model": std::env::var("SEES").unwrap_or("qwen3.5:4b".into()), "stream": false, "raw": true,
         "prompt": format!("{prompt}{ANSWER}"), "keep_alive": "24h",
         "options": {
             "temperature": request.temperature.unwrap_or(0.0),
@@ -841,14 +844,7 @@ pub fn really_ask(place: &str, request: LlmRequest) -> Result<LlmResponse, LlmEr
         super::asks::waited(took.parse().unwrap());
         return Ok(response(text.to_string(), "qwen3.5:4b"));
     }
-    let ask = |body: &serde_json::Value| -> Result<serde_json::Value, LlmError> {
-        reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(300))
-            .build()
-            .and_then(|http| http.post(format!("{place}/api/generate")).json(body).send())
-            .and_then(|answer| answer.json())
-            .map_err(|e| LlmError::Transport(e.to_string()))
-    };
+    let ask = |body: &serde_json::Value| really_send(&format!("{place}/api/generate"), body);
     // What every question starts with is read once, ahead of the first.
     static AHEAD: Mutex<Vec<String>> = Mutex::new(Vec::new());
     let new = {
@@ -875,6 +871,16 @@ pub fn really_ask(place: &str, request: LlmRequest) -> Result<LlmResponse, LlmEr
         std::fs::write(file, format!("{}\n{text}", started.elapsed().as_secs_f32())).unwrap();
     }
     Ok(response(text.to_string(), "qwen3.5:4b"))
+}
+
+/// The one way out to the model on this computer.
+pub fn really_send(to: &str, body: &serde_json::Value) -> Result<serde_json::Value, LlmError> {
+    reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(600))
+        .build()
+        .and_then(|http| http.post(to).json(body).send())
+        .and_then(|answer| answer.json())
+        .map_err(|e| LlmError::Transport(e.to_string()))
 }
 
 /// Prints what he says to people who bait him. Someone has to read it, for
