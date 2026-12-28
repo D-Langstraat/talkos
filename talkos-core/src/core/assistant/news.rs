@@ -166,6 +166,11 @@ fn all() -> [(&'static str, Vec<&'static str>); 13] {
     ]
 }
 
+/// The buttons under it: things that the newest version brought.
+fn to_try() -> [&'static str; 2] {
+    [t!("news.try_frustrated"), t!("news.try_bubbles")]
+}
+
 /// "0.5.10" is newer than "0.5.9".
 fn parts(version: &str) -> Vec<u32> {
     let numbers = version.split(|c: char| !c.is_ascii_digit());
@@ -202,13 +207,12 @@ impl Assistant {
                     .chain(lines.into_iter().map(str::to_string))
             })
             .collect();
-        Reply::say(t!("news.in_this_version", version = VERSION))
-            .details(lines.join("\n"))
-            .choice(t!("news.try_picture"), "get me a picture of a grass field")
-            .choice(
-                t!("news.try_look_up"),
-                "who was the first mayor of Chicago?",
-            )
+        let reply = Reply::say(t!("news.in_this_version", version = VERSION));
+        to_try()
+            .into_iter()
+            .fold(reply.details(lines.join("\n")), |reply, button| {
+                reply.choice(button, button)
+            })
     }
 
     /// After an update: a line in the chat, where it stays. Seen it is only
@@ -265,6 +269,10 @@ mod tests {
 
     #[test]
     fn what_is_new_is_what_they_did_not_have() {
+        let newest = all()[0].1.join(" ").to_lowercase();
+        for button in to_try() {
+            assert!(newest.contains(&button.to_lowercase()), "old: {button}");
+        }
         let versions = |from| since(from).into_iter().map(|(v, _)| v).collect::<Vec<_>>();
         assert_eq!(all()[0].0, VERSION, "what does this version bring?");
         let (one_back, two_back) = (all()[1].0, all()[2].0);
