@@ -15,7 +15,7 @@ import {InjectionManager} from 'resource:///org/gnome/shell/extensions/extension
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 // Two clicks within this many milliseconds are one double click, as in every
-// other window.
+// other window. By when they were made, since a busy computer hears them late.
 const twice = () => Clutter.Settings.get_default()?.double_click_time ?? 400;
 
 const COLOR = /^#[0-9a-f]{6}$/i;
@@ -111,7 +111,7 @@ export class Ways {
     _pressedTime(menu, usual) {
         const two = this._settings.get_boolean('time-twice');
         if (this._opensCalendar) {
-            this._opened = two ? Date.now() : 0;
+            this._opened = two ? global.get_current_time() : 0;
             usual.call(menu);
             return;
         }
@@ -134,7 +134,7 @@ export class Ways {
 
     // An open calendar closes at a second click, whoever hears that one.
     _closedAgain() {
-        const second = this._opened && Date.now() - this._opened < twice();
+        const second = this._opened && global.get_current_time() - this._opened < twice();
         this._opened = 0;
         if (second)
             this._openSettings();
