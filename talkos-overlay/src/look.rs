@@ -234,6 +234,23 @@ pub fn bubble_ink() -> Color {
     color(|look| look.colors.bubble_text)
 }
 
+/// Behind what Paco says, and what he says on it. None without a bubble.
+pub fn his_bubble() -> Option<Color> {
+    let on = with(|look| look.his_bubble);
+    on.then(|| color(|look| look.colors.answer()))
+}
+
+pub fn his_ink() -> Color {
+    color(|look| match look.his_bubble {
+        true => look.colors.answer_text(),
+        false => look.colors.text,
+    })
+}
+
+pub fn has_your_bubble() -> bool {
+    with(|look| look.your_bubble)
+}
+
 pub fn cloud() -> Color {
     color(|look| look.colors.cloud)
 }

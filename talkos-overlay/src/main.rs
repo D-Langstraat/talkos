@@ -4074,7 +4074,8 @@ impl App {
     /// Before anything is said: Paco, and a few things to say for whoever
     /// doesn't know where to start.
     fn hello(&self) -> Column<'_, Message> {
-        let mut body = column![text(&self.greeting).size(20), space().height(6)].spacing(12);
+        let hello = text(&self.greeting).size(20).color(look::his_ink());
+        let mut body = column![self.his_bubble(hello), space().height(6)].spacing(12);
         for idea in &self.suggestions {
             body = body.push(
                 button(text(idea).size(15))
@@ -4194,10 +4195,10 @@ impl App {
                     .color(look::faint())
                     .into(),
                 None if self.streaming.is_empty() => text("…").size(17).color(look::faint()).into(),
-                None => self
-                    .piece(&self.streaming, (place, ANSWER))
-                    .size(17.0)
-                    .into(),
+                None => {
+                    let words = self.piece(&self.streaming, (place, ANSWER)).size(17.0);
+                    self.his_bubble(words.color(look::his_ink()).shrunk())
+                }
             };
             body = body.push(line);
             if self.streaming.is_empty() {
@@ -4439,13 +4440,17 @@ impl App {
         bash: bool,
         file: bool,
     ) -> Element<'a, Message> {
+        let around = look::has_your_bubble();
+        let ink = match around {
+            true => look::bubble_ink(),
+            false => look::ink(),
+        };
         let words = self
             .piece(asked, (place, ASKED))
             .size(16.0)
-            .color(look::bubble_ink())
+            .color(ink)
             .shrunk();
-        let picture =
-            file.then(|| pictures::draw_at(pictures::SIZE, Which::Paper, look::bubble_ink()));
+        let picture = file.then(|| pictures::draw_at(pictures::SIZE, Which::Paper, ink));
         let words = row![]
             .push(picture)
             .push(words)
@@ -4453,8 +4458,8 @@ impl App {
             .align_y(iced::Center);
         let bubble = container(words)
             .padding(Padding::from([8, 14]))
-            .style(|_| container::Style {
-                background: Some(Background::Color(look::bubble())),
+            .style(move |_| container::Style {
+                background: around.then(|| Background::Color(look::bubble())),
                 border: border::rounded(14),
                 ..container::Style::default()
             });
@@ -4471,6 +4476,26 @@ impl App {
             .width(Fill)
             .align_right(Fill)
             .padding(Padding::ZERO.left(90))
+            .into()
+    }
+
+    /// Around what Paco said, on his side. Output, pictures and buttons stand
+    /// right below, where they have the whole width.
+    fn his_bubble<'a>(&self, says: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+        let Some(shade) = look::his_bubble() else {
+            return says.into();
+        };
+        let bubble = container(says)
+            .padding(Padding::from([10, 16]))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(shade)),
+                border: border::rounded(14),
+                ..container::Style::default()
+            });
+        // Room on the other side, to see whose it is.
+        container(bubble)
+            .width(Fill)
+            .padding(Padding::ZERO.right(60))
             .into()
     }
 
@@ -4545,12 +4570,15 @@ impl App {
         place: i64,
         size: f32,
     ) -> Element<'a, Message> {
-        let mut all = column![].spacing(10).width(Fill);
+        let mut all = column![].spacing(10);
         let parts = fences::parts(answer);
         for (piece, part) in (ANSWER..DETAILS).zip(&parts) {
             let piece = (place, piece);
             all = all.push(match part.code {
-                false => Element::from(self.piece(part.text, piece).size(size).links(links)),
+                false => {
+                    let words = self.piece(part.text, piece).size(size).links(links);
+                    Element::from(words.color(look::his_ink()).shrunk())
+                }
                 true => {
                     let words = self.piece(part.text, piece).size(14.0).font(look::code());
                     let run = part.runs.then(|| {
@@ -4572,7 +4600,10 @@ impl App {
                 }
             });
         }
-        all.into()
+        match answer.trim().is_empty() {
+            true => all.into(),
+            false => self.his_bubble(all),
+        }
     }
 
     /// An exchange from before: readable, without its buttons.

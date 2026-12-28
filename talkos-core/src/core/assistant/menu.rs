@@ -1429,6 +1429,18 @@ impl Assistant {
                 &sizes,
                 size,
             ),
+            switch(
+                t!("menu.his_bubble"),
+                "take the bubble off paco",
+                "put the bubble back around paco",
+                look.his_bubble,
+            ),
+            switch(
+                t!("menu.your_bubble"),
+                "take my bubble off",
+                "put my bubble back",
+                look.your_bubble,
+            ),
         ];
         let kept = self.look_up("gsettings list-recursively org.talkos.desktop 2>/dev/null");
         let desktop = pieces::now(&|c| self.look_up(c));

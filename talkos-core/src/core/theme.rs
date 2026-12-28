@@ -6,6 +6,7 @@
 //! that can be read.
 
 use crate::core::lang;
+use crate::t;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -94,6 +95,10 @@ pub struct Colors {
     /// Behind what the person said.
     pub bubble: Rgb,
     pub bubble_text: Rgb,
+    /// Behind what Paco says. None is a step off the background, whatever that
+    /// is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer: Option<Rgb>,
     /// Something goes to the cloud, or needs care.
     pub cloud: Rgb,
     pub private: Rgb,
@@ -111,6 +116,7 @@ impl Default for Colors {
             accent: Rgb(0x5e, 0xc8, 0xb4),
             bubble: Rgb(0x25, 0x3b, 0x48),
             bubble_text: Rgb(0xf5, 0xf8, 0xfb),
+            answer: None,
             cloud: Rgb(0xf0, 0xb4, 0x5b),
             private: Rgb(0xc3, 0xa1, 0xf5),
             danger: Rgb(0xe5, 0x7a, 0x7a),
@@ -129,6 +135,23 @@ impl Rgb {
 }
 
 impl Colors {
+    /// Behind what Paco says: quiet, and still easy to tell from the rest.
+    pub fn answer(&self) -> Rgb {
+        let quiet = self.background.mix(self.text, 0.09);
+        self.answer.unwrap_or(quiet)
+    }
+
+    /// The words in it, as easy to read there as on the background.
+    pub fn answer_text(&self) -> Rgb {
+        let under = self.answer();
+        let (black, white) = (Rgb(0, 0, 0), Rgb(255, 255, 255));
+        let far = match white.contrast(under) >= black.contrast(under) {
+            true => white,
+            false => black,
+        };
+        self.text.until(far, &[under], 7.0)
+    }
+
     /// The edge of what can be pressed: easy to see on whatever it stands.
     pub fn edge(&self) -> Rgb {
         let under = [self.background, self.panel];
@@ -139,7 +162,8 @@ impl Colors {
     /// it takes to read them.
     pub fn link(&self) -> Rgb {
         let blue = Rgb(0x4d, 0x9b, 0xf0);
-        blue.until(self.text, &[self.background, self.panel], 4.5)
+        let under = [self.background, self.panel, self.answer()];
+        blue.until(self.text, &under, 4.5)
     }
 
     /// The same look for someone who needs strong contrast: black and white,
@@ -160,6 +184,7 @@ impl Colors {
             accent: reads(self.accent),
             bubble: paper.mix(ink, 0.2),
             bubble_text: ink,
+            answer: None,
             cloud: reads(self.cloud),
             private: reads(self.private),
             danger: reads(self.danger),
@@ -290,9 +315,18 @@ pub struct Theme {
     /// What of the time has a color of its own.
     #[serde(skip_serializing_if = "TimeParts::none")]
     pub time_parts: TimeParts,
+    /// A bubble around what they say, and one around what Paco says.
+    #[serde(skip_serializing_if = "is_on")]
+    pub your_bubble: bool,
+    #[serde(skip_serializing_if = "is_on")]
+    pub his_bubble: bool,
     pub colors: Colors,
     /// Other words for a piece of the window, by its name. Empty takes it away.
     pub words: BTreeMap<String, String>,
+}
+
+fn is_on(on: &bool) -> bool {
+    *on
 }
 
 impl Theme {
@@ -386,6 +420,8 @@ impl Default for Theme {
             left_of_time: Vec::new(),
             right_of_time: Vec::new(),
             time_parts: TimeParts::default(),
+            your_bubble: true,
+            his_bubble: true,
             colors: Colors::default(),
             words: BTreeMap::new(),
         }
@@ -473,11 +509,13 @@ impl Theme {
         let mut all = toml::Table::try_from(made.colors).unwrap_or_default();
         for (key, value) in colors.into_iter().flatten() {
             let fine = value.as_str().and_then(Rgb::read).is_some();
-            if fine && all.contains_key(key) {
+            // Not every look has one behind the answers.
+            if fine && (all.contains_key(key) || key == "answer") {
                 all.insert(key.clone(), value.clone());
             }
         }
         let name = word("name");
+        let on = |key: &str| table.get(key).and_then(toml::Value::as_bool) != Some(false);
         // One that nobody knows is left out, and the rest stays.
         let side = |key: &str| -> Vec<Corner> {
             let all = table.get(key).and_then(toml::Value::as_array);
@@ -504,6 +542,8 @@ impl Theme {
             left_of_time: side("left_of_time"),
             right_of_time: side("right_of_time"),
             time_parts: TimeParts::read(table.get("time_parts")),
+            your_bubble: on("your_bubble"),
+            his_bubble: on("his_bubble"),
             colors: all.try_into().unwrap_or(made.colors),
             words: read_words(&table),
         }
@@ -630,9 +670,10 @@ impl Theme {
     pub fn hard_to_read(&self) -> Option<&'static str> {
         let c = &self.colors;
         [
-            (c.text, c.background, "The text"),
-            (c.text, c.panel, "What commands print"),
-            (c.bubble_text, c.bubble, "What you say"),
+            (c.text, c.background, t!("dress.part_text")),
+            (c.text, c.panel, t!("dress.part_output")),
+            (c.bubble_text, c.bubble, t!("dress.part_yours")),
+            (c.answer_text(), c.answer(), t!("dress.part_his")),
         ]
         .iter()
         .find(|(ink, under, _)| ink.contrast(*under) < 4.5)
@@ -864,6 +905,7 @@ pub fn ready(name: &str) -> Option<Colors> {
         accent,
         bubble,
         bubble_text,
+        answer: None,
         cloud: warn(usual.cloud),
         private: warn(usual.private),
         danger: warn(usual.danger),
@@ -912,6 +954,31 @@ mod tests {
         assert_eq!(now.right_of_time[0], Corner::Notifications);
         assert!(!was.put_next_to(Corner::Volume, Corner::Notifications, true));
         assert_eq!(was.right_of_time.len(), 3);
+    }
+
+    #[test]
+    fn his_bubble_can_be_told_apart_and_read_in_every_look() {
+        for name in names() {
+            let usual = ready(name).unwrap();
+            for c in [usual, usual.strong()] {
+                let apart = c.answer().contrast(c.background);
+                assert!((1.08..2.2).contains(&apart), "{name}: {apart}");
+                assert!(c.answer_text().contrast(c.answer()) >= 7.0, "{name}");
+                assert!(c.link().contrast(c.answer()) >= 4.5, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_bubble_that_is_off_stays_off() {
+        let mut look = Theme::default();
+        assert!(Theme::read("").his_bubble && Theme::read("").your_bubble);
+        look.his_bubble = false;
+        look.colors.answer = Some(Rgb(1, 2, 3));
+        let kept = toml::to_string(&look).unwrap();
+        assert_eq!(Theme::read(&kept), look);
+        let first = Theme::default();
+        assert_eq!(look.clone().went_back(&first.way_back(&look)), first);
     }
 
     /// With strong contrast everything that is read has 7 to 1, in every look

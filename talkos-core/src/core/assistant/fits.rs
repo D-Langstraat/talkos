@@ -322,6 +322,11 @@ impl Assistant {
         if session.pending.is_some() || !wants_it_back(text) {
             return None;
         }
+        // "Put both bubbles back" says itself what there should be, whatever
+        // was changed last.
+        if super::dress::is_about_bubbles(text) {
+            return None;
+        }
         let lately = chrono::Local::now() - chrono::Duration::minutes(30);
         let last: Vec<(String, String)> = self
             .parts

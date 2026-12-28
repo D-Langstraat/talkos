@@ -92,7 +92,6 @@
 1	talkos-core/src/core/skills/registry.rs
 2	talkos-core/src/core/stores.rs
 21	talkos-core/src/core/stt/whisper_backend.rs
-3	talkos-core/src/core/theme.rs
 5	talkos-core/src/core/todos.rs
 1	talkos-core/src/core/tts/espeak_backend.rs
 4	talkos-core/src/core/tts/mod.rs

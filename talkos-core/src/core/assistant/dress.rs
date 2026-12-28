@@ -19,6 +19,8 @@ pub(super) enum Wish {
     Bigger(f32),
     Size(f32),
     Color(Part, Rgb),
+    /// Around what they say, around what Paco says, or both.
+    Bubbles(Whose, bool),
     Font(String),
     /// As it was made.
     Normal,
@@ -30,7 +32,15 @@ pub(super) enum Part {
     Background,
     Text,
     Bubble,
+    HisBubble,
     Accent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Whose {
+    Theirs,
+    Pacos,
+    Both,
 }
 
 /// What people call a look, in their own words.
@@ -68,6 +78,10 @@ const COLORS: &[(&str, Rgb)] = &[
     ("cream", Rgb(250, 244, 226)),
 ];
 
+pub(super) fn is_about_bubbles(text: &str) -> bool {
+    matches!(understand(text), Some(Wish::Bubbles(..)))
+}
+
 pub(super) fn understand(text: &str) -> Option<Wish> {
     let low = text.to_lowercase().replace('\u{2019}', "'");
     let words: Vec<&str> = low
@@ -78,7 +92,7 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
     let here = low.contains("smart terminal")
         || low.contains("this window")
-        || has(&["talkos", "paco", "paco's", "bubble", "bubbles"]);
+        || has(&["talkos", "paco", "paco's", "bubble", "bubbles", "debubble"]);
     let look = has(&[
         "look", "looks", "theme", "themes", "skin", "colors", "colours",
     ]);
@@ -100,6 +114,21 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
             && has(&["themes", "looks", "colors", "colours", "theme"]))
         .then_some(Wish::Which);
     }
+    let whose = match (
+        has(&["my", "me", "mine", "myself", "i"]),
+        has(&[
+            "paco", "paco's", "your", "yours", "you", "his", "answers", "ai", "ai's",
+        ]),
+    ) {
+        _ if has(&["both"]) => Whose::Both,
+        (true, false) => Whose::Theirs,
+        (false, true) => Whose::Pacos,
+        // "My bubble", asked of him: "can you make my bubble green".
+        (true, true) if low.contains("my bubble") || low.contains("around me") => Whose::Theirs,
+        (true, true) => Whose::Pacos,
+        (false, false) => Whose::Both,
+    };
+    let bubble = has(&["bubble", "bubbles", "debubble"]);
     let sizes = has(&["text", "letters", "font", "size", "writing", "everything"]);
     // "Make this window bigger" is about how much of the screen it takes.
     if here && sizes {
@@ -149,6 +178,19 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     .iter()
     .find(|(_, called)| has(called))
     .map(|(part, _)| *part);
+    let part = match part {
+        Some(Part::Bubble) if whose == Whose::Pacos => Some(Part::HisBubble),
+        part => part,
+    };
+    if bubble && color.is_none() {
+        let off = has(&[
+            "off", "no", "without", "remove", "hide", "debubble", "away", "gone", "rid", "lose",
+        ]);
+        let on = has(&["on", "put", "add", "show", "back", "around", "give", "with"]);
+        if off || on {
+            return Some(Wish::Bubbles(whose, !off));
+        }
+    }
     if let (Some(part), Some(color)) = (part.filter(|_| here), color) {
         return Some(Wish::Color(part, color));
     }
@@ -216,6 +258,23 @@ impl Assistant {
                 look.font.clone_from(&name);
                 t!("dress.the_font_is_now", name = name)
             }
+            Wish::Bubbles(whose, on) => {
+                if whose != Whose::Pacos {
+                    look.your_bubble = on;
+                }
+                if whose != Whose::Theirs {
+                    look.his_bubble = on;
+                }
+                match (whose, on) {
+                    (Whose::Theirs, true) => t!("dress.your_bubble_on"),
+                    (Whose::Theirs, false) => t!("dress.your_bubble_off"),
+                    (Whose::Pacos, true) => t!("dress.his_bubble_on"),
+                    (Whose::Pacos, false) => t!("dress.his_bubble_off"),
+                    (Whose::Both, true) => t!("dress.bubbles_on"),
+                    (Whose::Both, false) => t!("dress.bubbles_off"),
+                }
+                .to_string()
+            }
             Wish::Color(part, color) => {
                 let all = &mut look.colors;
                 let what = match part {
@@ -243,6 +302,11 @@ impl Assistant {
                             false => dark,
                         };
                         "bubble with your words"
+                    }
+                    Part::HisBubble => {
+                        all.answer = Some(color);
+                        look.his_bubble = true;
+                        "bubble with my words"
                     }
                     Part::Accent => {
                         all.accent = color;
@@ -298,6 +362,23 @@ mod tests {
             (
                 "make my bubble green",
                 Some(Wish::Color(Part::Bubble, Rgb(38, 140, 80))),
+            ),
+            (
+                "make your bubble blue",
+                Some(Wish::Color(Part::HisBubble, Rgb(40, 100, 200))),
+            ),
+            (
+                "take the bubble off paco",
+                Some(Wish::Bubbles(Whose::Pacos, false)),
+            ),
+            (
+                "I don't want a bubble around me, turn it off",
+                Some(Wish::Bubbles(Whose::Theirs, false)),
+            ),
+            ("debubble the ai", Some(Wish::Bubbles(Whose::Pacos, false))),
+            (
+                "put the bubbles back",
+                Some(Wish::Bubbles(Whose::Both, true)),
             ),
             (
                 "smart terminal background #102030",
