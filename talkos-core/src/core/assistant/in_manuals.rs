@@ -122,7 +122,23 @@ pub(super) fn may_be_in_them(text: &str) -> bool {
     front::asks_for_advice(text) || how || what
 }
 
+/// As close as this, a page of the help is about what they said.
+const ABOUT_IT: f32 = 0.67;
+
 impl Assistant {
+    /// "My prints come out with streaks" is no question, and there is a page
+    /// about it all the same. Small talk lies further from every page.
+    pub(super) fn help_with(&mut self, text: &str, progress: OnProgress) -> Option<Reply> {
+        let shelf = self.parts.manuals.open(&|| true).ok()?;
+        let found = shelf.ask(text, self.parts.embedder.as_deref(), PAGES);
+        drop(shelf);
+        let close = |page: &Found| page.fits && page.kind == Kind::Help && page.alike >= ABOUT_IT;
+        if !found.iter().any(close) {
+            return None;
+        }
+        self.ask_the_manuals(text, progress)
+    }
+
     /// An answer out of the pages on this computer, or `None` when none of
     /// them says it.
     pub(super) fn ask_the_manuals(
@@ -226,6 +242,7 @@ mod tests {
             text: String::new(),
             far: 0.0,
             fits: true,
+            alike: 1.0,
         };
         for (path, kind, says) in [
             (

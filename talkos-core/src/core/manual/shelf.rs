@@ -37,6 +37,8 @@ pub struct Found {
     pub far: f64,
     /// It has the words of the question, and it is about the same.
     pub fits: bool,
+    /// How close the page is to it in meaning, up to 1.
+    pub alike: f32,
 }
 
 pub struct Shelf {
@@ -385,6 +387,10 @@ impl Shelf {
                 path: hit.path,
                 far: hit.far,
                 fits: hit.fits || near.is_empty() && in_the_title(title),
+                alike: near
+                    .iter()
+                    .find(|(page, _)| *page == hit.page)
+                    .map_or(0.0, |(_, alike)| *alike),
             });
         }
         Ok(found)
