@@ -356,6 +356,11 @@ impl Brain {
         self.mode == AiMode::Cloud && !self.private
     }
 
+    /// They chose the cloud, and it stays out of this chat all the same.
+    pub(super) fn stays_out_of_this_chat(&self) -> bool {
+        self.mode == AiMode::Cloud && self.private
+    }
+
     /// Whether what a question needs from this computer goes along with it.
     pub(super) fn shares(&self) -> bool {
         self.share_personal || self.thinks_there() && !self.asks_first

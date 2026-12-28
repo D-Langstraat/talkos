@@ -2577,6 +2577,7 @@ what_with_it = "I'm not sure what you want with {name}, so I left it alone. What
 open_it = "Just open it"
 
 [work]
+but_so = "{goal}\n(You wanted to run: {shown}\nThen they said: {said})"
 working_out_the_next_step = "Working out the next step"
 the_model_on_this_computer_isnt = "The AI on this computer doesn't answer. {host} could do it, and would see what you asked for and what the commands show. Okay?"
 sends_what_they_show = "For this, {host} would see what you asked for and what the commands show. Okay?"
@@ -3256,6 +3257,8 @@ listening = "Getting that right"
 does_now = "\"{words}\" does this: {does}."
 dont_know = "I don't know how to do this one: {what}."
 nothing = "nothing"
+which_goes = "These are steps that a computer does one after the other. The person says that one of them shouldn't happen any more. Write only the number of that step. If they don't say that about any of them, write only: 0"
+their_steps = "{steps}\nThey say: {text}"
 they_say = "Taught until now: {taught}\nThey write: {text}"
 how_to_teach = """
 A person teaches their computer what words of theirs stand for. Write one line: the words, then =>, then every step that those words do from now on, in order, with && between them. A step is a short order in the person's own words. What was taught until now stays, unless they say otherwise. If they teach nothing, write only: none
@@ -4032,6 +4035,8 @@ i_am_new = "I got an update, this is {version}.\n{best}.\n\"What's new?\" shows 
 in_this_version = "New in {version}. Say any of these the way you like:"
 learns = "I learn how you talk. When I'm not sure I ask, once, and the next time you say it I just do it. \"What have you learned about me?\" shows it all"
 bubbles = "My answers stand in a bubble too now, in a color of its own. \"Take the bubble off your answers\" or \"off my messages\" changes that, and the menu has a switch for each"
+teaching = "What you teach me goes on. After \"when I say story hour I mean dim the screen\" you can add \"story hour should also mute\", or take a step out again. My own look and settings count too"
+cloud_thinks = "With \"In the cloud\" the cloud does all the thinking and the AI on this computer rests. I don't ask before each job any more. The menu has a switch that brings the question back"
 frustrated = "When I get something wrong I write down what I did wrong, only on this computer. \"What frustrated me lately?\" shows it, and each line can be forgotten"
 real_desktops = "With my own desktop there are only the desktops you use, no empty one behind them. \"Keep an empty desktop ready\" brings it back"
 loose_menu = "Everything in my menu can be asked for in your own words now, not only with a click. When I'm not sure what you mean, I ask instead of only talking about it"
@@ -4513,6 +4518,11 @@ look_for_one = "Look for one"
 
 [front]
 what_program = "Someone says something to their computer. If what they want is done with a program on a computer, write the kind of program in two or three plain words, like photo editor or disk usage. If no program does it, or they only talk, ask about the world or want words written, write only: none"
+program_or_job = """
+Someone says something to their Linux computer. What helps them? Write one line, one of these:
+program: and its kind in two or three words, when people do that by hand in a program with a window, like editing a photo, cutting a video, writing a letter, playing or learning with an app
+job, when the computer itself can be set up for it with a setting or a command, like a new user, a schedule, a drive, the network, memory, a folder
+none, when they want to know or understand something, want words written, or it has nothing to do with a computer"""
 they_say = "They say: {text}"
 few_words = """
 You are Paco, a man who lives in this person's Ubuntu computer and helps them. You talk like a warm, clever friend: plain words, one to three sentences, more only when they ask for it.
@@ -4625,6 +4635,9 @@ They write: how old did he get
 """
 helping = """
 They want help with something bigger. Think it through with them like a friend who knows computers: two to four short points, one line each, what you would do and what it costs or could break for them. Keep to what worries them. Nothing is done yet, so don't say that it is. Every command goes in a block of its own, and so does the one that takes it back. What you picked yourself, like a size, a name or a place, you say, with why it fits this computer. End with one question: which of these to start with.
+"""
+a_job = """
+They want something done on this computer, and you can do it for them once they say so. In two to four short sentences: what it is good for, what gets done, and what it costs or could break for them. What you pick yourself, like a size, a name or a place, you say, with why it fits this computer. The commands go in one block. Nothing is done yet, so don't say that it is. Ask nothing, and offer nothing: a question whether to do it comes right after your words.
 """
 read_here = "[Read from this computer just now, so say \"you have\" and never \"if your system has\"]\n{facts}\n"
 said = "{before}They write: {text}"
@@ -4883,6 +4896,7 @@ asks = "I ask you each time before the cloud sees anything from this PC."
 just_goes = "I won't ask each time. With the cloud on, it sees what an answer needs, and never passwords, your Private folder or private chats."
 ask_me = "Ask me each time"
 looked_up = "what I looked up on this PC for it"
+here_as_its_private = "Answered on this computer: a private chat never goes to the cloud."
 
 [reads_at_once]
 trying = "Trying how much fits"

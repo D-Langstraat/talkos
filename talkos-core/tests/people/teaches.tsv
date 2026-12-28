@@ -13,7 +13,7 @@ when i say chill put on some jazz|chill should play blues instead	chill	blues	ja
 when i say be small make your window smaller	be small	small	
 when i say party change your look to cake and turn the volume up	party	cake,volume|louder	
 when i say read to me i mean speak out loud|also make your bubbles green	read to me	speak|loud,green	
-whenever i say desk open files and the calculator|desk also needs the text editor	desk	files,calculator,editor	
+whenever i say workbench open files and the calculator|workbench also needs the text editor	workbench	files,calculator,editor	
 when i say quiet be quiet and mute|quiet doesnt have to mute anymore	quiet	quiet	mute
 when i say wrap up empty the trash and lock the screen|dont empty the trash when i say wrap up	wrap up	lock	trash
 when i say sunny make everything light and change your look to day	sunny	light,day	

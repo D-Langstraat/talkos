@@ -1,5 +1,5 @@
-//! Teaching goes on. "When I say movie night, also dim the screen", "movie
-//! night shouldn't mute anything anymore", "and open the curtains first": what
+//! Teaching goes on. "When I say story hour, also dim the screen", "story
+//! hour shouldn't mute anything anymore", "and open the curtains first": what
 //! words of theirs stand for is added to, changed and shortened in passing.
 //!
 //! A shortcut holds its steps one below the other. A model writes the whole
@@ -60,6 +60,29 @@ const CHANGES: &[&str] = &[
 const GOES_ON: &[&str] = &[
     "also", "too", "well", "instead", "anymore", "longer", "plus",
 ];
+/// What says that something shouldn't happen any longer.
+const TAKES_OUT: &[&str] = &[
+    "shouldn't",
+    "shouldnt",
+    "don't",
+    "dont",
+    "doesn't",
+    "doesnt",
+    "not",
+    "no",
+    "never",
+    "anymore",
+    "longer",
+    "without",
+    "leave",
+    "remove",
+    "drop",
+    "skip",
+    "except",
+    "stop",
+    "out",
+    "less",
+];
 const ASKS: &[&str] = &[
     "what", "whats", "what's", "why", "how", "does", "did", "do", "is", "are", "who", "which",
     "where", "when's",
@@ -81,6 +104,19 @@ fn stands_in(all: &[String], some: &[String]) -> bool {
 fn only_asks(text: &str, all: &[String]) -> bool {
     let first = all.first().map_or("", String::as_str);
     ASKS.contains(&first) || text.trim_end().ends_with('?') && !["can", "could"].contains(&first)
+}
+
+/// Whether they say what a step does: all of its words, or one of them.
+fn names_the_step(all: &[String], step: &str, whole: bool) -> bool {
+    let start = |word: &str| word.chars().take(5).collect::<String>();
+    let said = |word: &String| all.iter().any(|one| start(one) == start(word));
+    let mut its = words(step).into_iter();
+    let small =
+        |word: &String| ["the", "a", "to", "on", "of", "my", "your", "and"].contains(&&**word);
+    match whole {
+        true => its.all(|word| small(&word) || said(&word)),
+        false => its.any(|word| !small(&word) && said(&word)),
+    }
 }
 
 /// "snack board => open the recipes folder && put on some jazz"
@@ -166,9 +202,28 @@ impl Assistant {
         let about = known.as_ref().map(|todo| words_of(todo).to_string());
         let about = about.or_else(|| last.filter(|_| goes_on));
         let line = self.ask_for_the_steps(text, about.as_deref());
-        let (words, steps) = match line {
-            Some(line) => read_line(&line)?,
-            // Nobody is there to read it, and one more step is easy to see.
+        let says_none = |line: &String| line.trim().to_lowercase().starts_with("none");
+        if line.as_ref().is_some_and(says_none) {
+            // It is easy to miss that something should stop.
+            let known = known.filter(|_| has(TAKES_OUT) && !has(&["forget"]))?;
+            let mut steps: Vec<String> = known.text.split('\n').map(str::to_string).collect();
+            let named: Vec<usize> = (0..steps.len())
+                .filter(|at| names_the_step(&all, &steps[*at], true))
+                .collect();
+            let goes = match named[..] {
+                [one] => Some(one),
+                _ => self.ask_which_step_goes(&steps, text),
+            };
+            steps.remove(goes?);
+            return Some(match steps.is_empty() {
+                true => self.drop_shortcuts(vec![known]),
+                false => self.make_a_shortcut(words_of(&known), &steps.join("\n")),
+            });
+        }
+        let (words, steps) = match line.as_deref().and_then(read_line) {
+            Some(both) => both,
+            // Nobody is there to read it, or it was no list. One more step is
+            // easy to see.
             None => {
                 let known = self.is_taught_as(about.as_deref()?)?;
                 (
@@ -205,6 +260,15 @@ impl Assistant {
                 true => self.drop_shortcuts(old.into_iter().collect()),
                 false => Reply::sorry(t!("taught.dont_know", what = unclear.join(", "))),
             });
+        }
+        // They took something out of it, and nothing is gone.
+        if does == before && has(TAKES_OUT) {
+            if let Some(at) = self.ask_which_step_goes(&before, text) {
+                does.remove(at);
+                if does.is_empty() {
+                    return Some(self.drop_shortcuts(old.into_iter().collect()));
+                }
+            }
         }
         let mut reply = match does == before {
             true => self.what_it_does_now(&old?),
@@ -247,7 +311,9 @@ impl Assistant {
         let super::shortcuts::Wish::Make(words, does) = self.wants_a_shortcut(text)? else {
             return None;
         };
-        (!does.is_empty() && self.does_that_in_so_many_words(&does)).then_some((words, does))
+        let several = [" and ", ", ", " then ", " plus "];
+        let one = !does.is_empty() && !several.iter().any(|joins| does.contains(joins));
+        (one && self.does_that_in_so_many_words(&does)).then_some((words, does))
     }
 
     fn ask_for_the_steps(&mut self, text: &str, about: Option<&str>) -> Option<String> {
@@ -275,6 +341,33 @@ impl Assistant {
         let answer = self.brain.ask_once(&question, false, &mut |_| {}).ok()?;
         self.log("INFO", &format!("taught: {}", answer.text));
         Some(answer.text)
+    }
+
+    /// One question with one answer, where the whole list was too much to write
+    /// anew.
+    fn ask_which_step_goes(&mut self, steps: &[String], text: &str) -> Option<usize> {
+        let listed = steps.iter().enumerate();
+        let listed: Vec<String> = listed
+            .map(|(at, step)| format!("{}. {step}", at + 1))
+            .collect();
+        let ask = t!("taught.their_steps", steps = listed.join("\n"), text = text);
+        let question = Question {
+            task: Task::Understand,
+            messages: vec![
+                LlmChatMessage::new("system", t!("taught.which_goes")),
+                LlmChatMessage::new("user", ask),
+            ],
+            max_tokens: Some(8),
+            one_line: true,
+            ..Question::with(Carries::StaysHere("what words of yours stand for"))
+        };
+        let answer = self.brain.ask_once(&question, false, &mut |_| {}).ok()?;
+        self.log("INFO", &format!("which step goes: {}", answer.text));
+        let digits = answer.text.trim().chars().take_while(char::is_ascii_digit);
+        let at: usize = digits.collect::<String>().parse().ok()?;
+        let at = (1..=steps.len()).contains(&at).then(|| at - 1)?;
+        // "My desk is not that big": a guess that has nothing of what they said.
+        names_the_step(&words(text), &steps[at], false).then_some(at)
     }
 
     /// One step as he does it: known as it is, or read out of loose words.
@@ -310,7 +403,9 @@ impl Assistant {
         {
             let more = more.trim();
             return self.does_that_in_so_many_words(more).then(|| {
-                steps.push(more.to_string());
+                if !steps.iter().any(|step| step.eq_ignore_ascii_case(more)) {
+                    steps.push(more.to_string());
+                }
                 steps
             });
         }
@@ -342,10 +437,23 @@ mod tests {
     }
 
     #[test]
+    fn a_step_that_they_name() {
+        let names = |text, step, whole| names_the_step(&words(text), step, whole);
+        assert!(names("lab shouldn't open gimp anymore", "open gimp", true));
+        assert!(!names(
+            "lab shouldn't open gimp anymore",
+            "open krita",
+            true
+        ));
+        assert!(names("take the windows out", "close all windows", false));
+        assert!(!names("my lab is not that big", "mute the sound", false));
+    }
+
+    #[test]
     fn words_stand_in_a_sentence_only_as_a_whole() {
-        let all = words("When I say movie night, also dim it");
-        assert!(stands_in(&all, &words("movie night")));
-        assert!(!stands_in(&all, &words("movie")) || all.contains(&"movie".to_string()));
-        assert!(!stands_in(&all, &words("vie nig")));
+        let all = words("When I say story hour, also dim it");
+        assert!(stands_in(&all, &words("story hour")));
+        assert!(!stands_in(&all, &words("story")) || all.contains(&"story".to_string()));
+        assert!(!stands_in(&all, &words("ory hou")));
     }
 }

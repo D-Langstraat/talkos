@@ -22,6 +22,7 @@ use super::intent::Intent;
 use super::lookups;
 use super::meant::{self, Correction};
 use super::nearest;
+use super::private_chat;
 use super::reading;
 use super::reply::{Choice, Progress, Reply};
 use super::slips;
@@ -317,6 +318,14 @@ pub(super) fn how_to_read() -> String {
     t!("front.how_to_read", known = abilities::sayings())
 }
 
+/// What gets something done that they want.
+#[derive(Clone, Copy, PartialEq)]
+enum DoneWith {
+    Program,
+    Job,
+    Nothing,
+}
+
 impl Assistant {
     pub fn talks_lean(&mut self, lean: bool) {
         self.lean = lean;
@@ -536,12 +545,19 @@ impl Assistant {
             Wants::Talk | Wants::Plan if !lookups::read(&request).is_empty() => {
                 let mut all = lookups::read(&request);
                 // Whoever wants something explained is told, and pushed no
-                // programs.
+                // programs. What a command does is no matter for one either.
                 let pushes = all
                     .iter()
                     .any(|l| matches!(l, lookups::Lookup::Programs(_)));
-                if pushes && !self.is_done_with_a_program(text) {
+                let done_with = match pushes {
+                    true => self.what_it_is_done_with(text),
+                    false => DoneWith::Program,
+                };
+                if done_with != DoneWith::Program {
                     all.retain(|l| !matches!(l, lookups::Lookup::Programs(_)));
+                }
+                if done_with == DoneWith::Job {
+                    return Some(self.tell_and_offer(session, text, progress));
                 }
                 let helping = wants == Wants::Plan;
                 let told = self.with_what_was_looked_up(session, text, &all, helping, progress);
@@ -709,8 +725,40 @@ impl Assistant {
         }
     }
 
-    fn is_done_with_a_program(&mut self, text: &str) -> bool {
-        self.done_with_what_program(text).is_some()
+    /// Whether it takes a program at all, or this computer can do it itself.
+    fn what_it_is_done_with(&mut self, text: &str) -> DoneWith {
+        let question = Question {
+            task: Task::Understand,
+            messages: vec![
+                LlmChatMessage::new("system", t!("front.program_or_job")),
+                LlmChatMessage::new("user", t!("front.they_say", text = text)),
+            ],
+            max_tokens: Some(12),
+            one_line: true,
+            ..Question::with(Carries::OnlyTheirWords)
+        };
+        let Ok(answer) = self.brain.ask_once(&question, false, &mut |_| {}) else {
+            return DoneWith::Program;
+        };
+        self.log("INFO", &format!("it is done with: {}", answer.text));
+        let said = answer.text.trim().to_lowercase();
+        match said.split(|c: char| !c.is_alphabetic()).next() {
+            Some("job") => DoneWith::Job,
+            Some("none") => DoneWith::Nothing,
+            _ => DoneWith::Program,
+        }
+    }
+
+    /// "Can you help me make a swap file": what has to be done is told, and a
+    /// yes is all it takes for him to do it.
+    fn tell_and_offer(&mut self, session: &mut Session, text: &str, progress: OnProgress) -> Reply {
+        self.about_a_job = true;
+        let told = self.talk(session, text, true, progress);
+        self.about_a_job = false;
+        match told.ok && !told.asks && session.pending.is_none() {
+            true => self.offer_to_work_on(session, text, Some(told)),
+            false => told,
+        }
     }
 
     fn done_with_what_program(&mut self, text: &str) -> Option<String> {

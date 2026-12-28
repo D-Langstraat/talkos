@@ -742,7 +742,7 @@ impl Assistant {
 
     /// No program that was found does it, and that is all the model knows. A
     /// command may, and those are tried out and not remembered.
-    fn offer_to_work_on(
+    pub(super) fn offer_to_work_on(
         &mut self,
         session: &mut Session,
         text: &str,

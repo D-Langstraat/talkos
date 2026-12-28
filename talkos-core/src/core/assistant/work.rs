@@ -363,6 +363,20 @@ impl Job {
         }
     }
 
+    /// The same, but as they said after they saw it. A yes to what was shown
+    /// was never given, so there is none.
+    pub(super) fn but(mut self, said: &str) -> Self {
+        let shown = self.next.take().map(|plan| plan.commands.join("\n"));
+        self.goal = t!(
+            "work.but_so",
+            goal = self.goal,
+            shown = shown.unwrap_or_default(),
+            said = said.trim()
+        );
+        self.turned_down = None;
+        self
+    }
+
     /// Something about this computer that looking around answers.
     pub fn question(asked: &str) -> Self {
         Self {

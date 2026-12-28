@@ -144,6 +144,8 @@ fn all() -> [(&'static str, Vec<&'static str>); 13] {
     ];
     let both_sides = vec![
         t!("news.bubbles"),
+        t!("news.teaching"),
+        t!("news.cloud_thinks"),
         t!("news.frustrated"),
         t!("news.real_desktops"),
         t!("news.loose_menu"),

@@ -96,11 +96,17 @@ Search by meaning uses a small embedding model and an HNSW index (`hnsw.rs`), jo
 
 ## The cloud
 
-`gate.rs` is the only way out. Sending needs a `Permit` that only the gate can make, so code that skips it doesn't compile. The gate asks before personal material leaves, removes secrets and names, writes down every word it is about to send, and sends nothing if it can't write it down.
+`gate.rs` is the only way out. Sending needs a `Permit` that only the gate can make, so code that skips it doesn't compile. The gate asks before personal material leaves, unless the person chose the cloud for all of it, removes secrets and names, writes down every word it is about to send, and sends nothing if it can't write it down.
 
 Looking something up is the last step, after the built-in answers, what is on this computer and the model here. `sure.rs` asks the model again before a name, a year or a number of its own is believed, because a small model makes those up, and what it made up comes out different each time. `looked_up.rs` then offers to look in an encyclopedia and shows the few words that would go out. Names, files, saved facts and anything else of the person are never among them. `encyclopedia.rs` is the only part that connects. What it reads is material for one answer and nothing else: it can't run, change, open or save anything.
 
-A question for the cloud is built twice. The version for the model here has what TalkOS knows about the person, their name, earlier chats and everything said so far. The one that leaves has none of that, only the question and what was said while the cloud was on. A question about their own life goes to the model here first.
+A question for the cloud is built twice. The version for the model here has what TalkOS knows about the person, their name, earlier chats and everything said so far. The one that leaves has none of that, only the question and what was said while the cloud was on.
+
+Who thinks is one choice (`brain.rs`). `cloud`: the cloud does all of it, and the model here isn't loaded, because nobody could tell otherwise who answered. What an answer needs goes along: this chat since the cloud is on, what commands show, a file they ask about (`goes_along.rs`). `cloud.ask_first` brings the question before each of these back. `auto`: the model here first, and a question with the reason before the cloud. `local`: nothing leaves. A private chat is always with the model here.
+
+## Taught words
+
+`shortcuts.rs` keeps what words of theirs stand for, one step below the other. `taught.rs` reads what they say about it later: the model writes the whole list anew, and each step has to be something TalkOS can do. A step that runs goes through the same questions as if it had been typed.
 
 ## Changing itself
 

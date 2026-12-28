@@ -1569,6 +1569,14 @@ fn whoever_wants_something_explained_is_pushed_no_program() {
     let reply = s.say("explain fractions to me like im ten");
     assert_eq!(reply.text, told);
     assert!(reply.choices.is_empty(), "{reply:?}");
+    // What the computer can do by itself needs none either: he says what it
+    // takes, and does it on a yes.
+    s.reads(&["plan: programs swap manager", "job"]);
+    let told = "It gives memory on the disk, 4 GB of it.".to_string();
+    s.model.answers.lock().unwrap().push(told.clone());
+    let reply = s.say("can you help me make a swap file");
+    assert!(reply.text.starts_with(&told) && reply.asks, "{reply:?}");
+    assert!(!reply.choices.iter().any(|c| c.say.contains("install")));
 }
 
 #[test]
@@ -2666,6 +2674,7 @@ fn the_model_here_has_nothing_to_do_while_the_cloud_thinks() {
     s.say("start a private chat");
     let reply = s.say("why do people dream");
     assert_eq!(reply.source, Source::Local("small".into()), "{reply:?}");
+    assert!(reply.credit.unwrap().contains("private chat"));
     assert_eq!(s.cloud.got.lock().unwrap().len(), before);
 }
 
@@ -2676,6 +2685,13 @@ fn he_asks_about_the_cloud_with_the_reason_that_is_true() {
     let mut s = setup(&[]);
     s.say("use the cloud");
     s.say("ask me before the cloud sees anything from my PC");
+    s.assistant.goes_by(Way::Model);
+    let order = "do: restart the kettle service";
+    let there = |s: &Setup, all: &[&str]| {
+        let all = all.iter().map(|one| one.to_string());
+        *s.cloud.answers.lock().unwrap() = all.collect();
+    };
+    there(&s, &[order]);
     let reply = s.say("restart the kettle service");
     assert!(
         reply.asks && reply.text.contains("example.com"),
@@ -2689,14 +2705,42 @@ fn he_asks_about_the_cloud_with_the_reason_that_is_true() {
     let reply = s.say("restart the kettle service");
     assert!(!reply.text.contains("example.com"), "{reply:?}");
     s.say("no");
-    // Here first, and nobody is here.
+    // Here first, and the one here has nothing to say to it.
+    s.assistant.goes_by(Way::Rules);
     s.say("local first");
-    there(&s, &[order]);
+    s.reads(&[order]);
     let reply = s.say("restart the kettle service");
     assert!(
         reply.asks && reply.text.contains("doesn't answer"),
         "{reply:?}"
     );
+}
+
+/// "Make it 8" after a step was shown is about that step, and no other order.
+#[test]
+fn a_detail_changes_the_step_that_waits() {
+    let step = |size: u32| {
+        format!(
+            r#"{{"about":"This makes room.","command":"sudo fallocate -l {size}G /swapfile","finished":false}}"#
+        )
+    };
+    let mut s = setup(&[]);
+    s.reads(&["do: make a swap file"]);
+    s.model.answers.lock().unwrap().push(step(2));
+    let reply = s.say("make me a swap file");
+    assert!(reply.asks && reply.details.unwrap().contains("2G"));
+    s.model.answers.lock().unwrap().push(step(8));
+    let reply = s.say("make it 8 gigs");
+    assert!(reply.asks, "{reply:?}");
+    assert!(reply.details.unwrap().contains("8G"));
+    assert!(s.last_question().contains("Then they said: make it 8 gigs"));
+    // Nothing ran for it, and something else is something else.
+    let ran = |s: &Setup| format!("{:?}", s.runner.pretended.lock().unwrap());
+    assert!(!ran(&s).contains("swapfile"));
+    s.reads(&["talk:"]);
+    s.model.answers.lock().unwrap().push("Hi there.".into());
+    assert_eq!(s.say("hello my friend").text, "Hi there.");
+    assert!(!ran(&s).contains("swapfile"));
 }
 
 /// What words of theirs stand for grows and shrinks as they say, and his own
@@ -2737,8 +2781,8 @@ fn what_was_taught_is_added_to_and_changed_in_passing() {
         "{reply:?}"
     );
     // Nobody is there to read it: one more is plain enough.
-    let reply = s.say("when i say nap also mute");
-    assert!(reply.ok, "{reply:?}");
+    let reply = s.say("when i say nap also what time is it");
+    assert!(reply.text.contains("then what time is it"), "{reply:?}");
 }
 
 #[test]

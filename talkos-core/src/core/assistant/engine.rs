@@ -682,6 +682,8 @@ pub struct Assistant {
     /// They asked for help with something bigger, and this answer talks it
     /// through.
     pub(super) helping: bool,
+    /// And that is one job on this computer, which he can do for them.
+    pub(super) about_a_job: bool,
     /// What they said was read as talk, so no rule turns the answer around.
     pub(super) is_talk: bool,
     /// What the model read last, so that nobody asks it twice.
@@ -952,6 +954,7 @@ impl Assistant {
             last_sum: None,
             did_before: None,
             helping: false,
+            about_a_job: false,
             is_talk: false,
             was_read: None,
             came_after: false,
@@ -1687,6 +1690,11 @@ impl Assistant {
         if reply.took_ms == 0 {
             reply.took_ms = started.elapsed().as_millis() as u64;
         }
+        // Whoever chose the cloud sees who it was here, and why.
+        if matches!(reply.source, Source::Local(_)) && self.brain.stays_out_of_this_chat() {
+            let why = t!("goes_along.here_as_its_private").to_string();
+            reply.credit.get_or_insert(why);
+        }
         session.choices = reply.choices.clone();
         const BUTTONS_OF: usize = 6;
         session.buttons.push_back(match reply.asks {
@@ -2385,6 +2393,17 @@ impl Assistant {
                             ..Before::default()
                         });
                         return self.do_what_was_meant(session, &before, &whole, surely, progress);
+                    }
+                }
+                // "Make it 3 gigs": the same job, only not quite as it was
+                // shown. No yes was given yet, so it is shown anew.
+                None if matches!(pending, Pending::Job(_))
+                    && says_how(text)
+                    && !is_a_way_out(text)
+                    && !self.knows(text) =>
+                {
+                    if let Pending::Job(job) = pending {
+                        return self.work_on(session, job.but(text), progress);
                     }
                 }
                 // The next thing said is the name, or the place.
@@ -8561,7 +8580,10 @@ impl Assistant {
             );
         }
         if self.helping {
-            extra.push_str(t!("front.helping"));
+            extra.push_str(match self.about_a_job {
+                true => t!("front.a_job"),
+                false => t!("front.helping"),
+            });
         }
         extra.push_str(&abilities::for_prompt(text));
         extra.push_str(&same_name::for_prompt(text).unwrap_or_default());
@@ -9085,6 +9107,26 @@ fn is_another_request(text: &str) -> bool {
     let mut words = text.split_whitespace();
     let first = words.next().unwrap_or_default().to_lowercase();
     ORDERS.contains(&first.as_str()) && words.next().is_some()
+}
+
+/// A detail of what was just shown, and nothing that stands by itself.
+fn says_how(text: &str) -> bool {
+    const HOW: &[&str] = &[
+        "with", "without", "use", "call", "name", "put", "only", "at", "in", "on", "under", "not",
+        "rather", "for", "every",
+    ];
+    let words: Vec<String> = text
+        .to_lowercase()
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    let short = words.len() <= 4 && text.contains(|c: char| c.is_ascii_digit());
+    let first = words
+        .first()
+        .is_some_and(|word| HOW.contains(&word.as_str()));
+    (1..=14).contains(&words.len())
+        && !super::front::only_asks_all_along(text)
+        && (short || first || super::asking::leans_on_the_last(text))
 }
 
 /// Said instead of a name: never mind, or take something back.

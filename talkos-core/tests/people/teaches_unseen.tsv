@@ -1,5 +1,5 @@
 # As in teaches.tsv. Only the count is looked at, never which ones.
-when i say siesta mute it and make your look pine	siesta	mute|volume|sound,pine	
+when i say half time mute it and make your look pine	half time	mute|volume|sound,pine	
 when i say lab open the terminal|when i say lab also make your text smaller	lab	terminal,text|letters|font	
 if i say call time turn the music off|call time should turn on do not disturb too	call time	music|stop|pause,disturb	
 when i say gran is here make your letters bigger and make the text bigger	gran is here	big	
@@ -10,4 +10,4 @@ from now on tidy means empty the trash and close all windows|take the windows ou
 when i say stage hide the top bar|also hide the dock when i say stage	stage	bar,dock	
 when i type 5 open the calculator and the calendar|5 doesnt need the calculator	5	calendar	calculator
 when i say my way take your bubble off and put the newest answer at the bottom	my way	bubble,bottom|newest|top	
-when i say movie i mean dim the screen|movie also changes your look to night	movie	screen|dim|dark,night	
+when i say campfire i mean dim the screen|campfire also changes your look to ember	campfire	screen|dim|dark,ember	
