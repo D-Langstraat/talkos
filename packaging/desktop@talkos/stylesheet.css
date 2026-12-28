@@ -72,7 +72,9 @@
     color: #eceff4;
 }
 
-#panel.talkos-bar-light .panel-button {
+#panel.talkos-bar-light .panel-button,
+#panel.talkos-bar-light .panel-button .system-status-icon,
+#panel.talkos-bar-light .panel-button StIcon {
     color: #1c2128;
 }
 
