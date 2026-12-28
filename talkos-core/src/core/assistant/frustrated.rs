@@ -259,12 +259,18 @@ fn ended(one: &Frustration) -> String {
     }
 }
 
+/// What he said, to stand between quotes with a full stop behind: its own
+/// one goes.
+fn he_said(did: &str, most: usize) -> String {
+    shorten(did, most).trim_end_matches('.').to_string()
+}
+
 fn in_a_line(one: &Frustration) -> String {
     t!(
         "went_wrong.line",
         day = day(one.at_ms),
         asked = shorten(&one.asked, 80),
-        did = shorten(&one.did, 80),
+        did = he_said(&one.did, 80),
         ended = ended(one)
     )
 }
@@ -274,7 +280,7 @@ fn as_a_row(one: &Frustration) -> Row {
     let forget = format!("{FORGET}{}", one.id);
     let button = [(t!("how_you_talk.forget"), forget.as_str())];
     let mut row = menu::row(&label, Kind::Acts, &button, None);
-    let mut about = t!("went_wrong.he_did", did = shorten(&one.did, 120));
+    let mut about = t!("went_wrong.he_did", did = he_said(&one.did, 120));
     if !one.why.is_empty() {
         about += &t!("went_wrong.you_said_why", why = shorten(&one.why, 120));
     }

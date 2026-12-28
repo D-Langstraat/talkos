@@ -1479,6 +1479,21 @@ fn whatever_the_menu_can_do_works_in_loose_words_too() {
 }
 
 #[test]
+fn the_words_that_he_tells_people_to_say_need_no_model() {
+    use talkos_core::core::theme::Theme;
+    let mut s = setup(&[]);
+    s.assistant.goes_by(Way::Sure);
+    let asked = s.readings();
+    let reply = s.say("Take the bubble off your answers.");
+    assert!(reply.ok && !reply.asks, "{reply:?}");
+    assert!(!Theme::load().his_bubble);
+    let reply = s.say("put the bubbles back");
+    assert!(reply.ok && !reply.asks, "{reply:?}");
+    assert!(Theme::load().his_bubble);
+    assert_eq!(s.readings(), asked);
+}
+
+#[test]
 fn an_order_that_was_taken_for_talk_becomes_a_question() {
     let mut s = setup(&[]);
     s.reads(&["talk: only bring things up when I ask"]);

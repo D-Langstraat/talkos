@@ -273,6 +273,17 @@ fn leaves_out_the_limit(text: &str, request: &str) -> bool {
     after.iter().take(4).any(|word| missing(&word))
 }
 
+/// Whether these are the words of an example in the list of what he can do.
+/// That they work can't depend on a model.
+fn he_told_them_so(text: &str) -> bool {
+    let plain = |said: &str| -> String {
+        let kept = said.chars().filter(|c| c.is_alphanumeric() || *c == ' ');
+        kept.collect::<String>().to_lowercase()
+    };
+    let said = plain(text);
+    abilities::requests().any(|own| plain(own) == said.trim())
+}
+
 /// Whether somebody says that they want something, or asks how they could.
 fn wants_something(text: &str) -> bool {
     const WISH: &[&str] = &[
@@ -387,6 +398,8 @@ impl Assistant {
         // These very words, understood before, and nobody took it back.
         let theirs = self.learned.wants_word_for_word(text);
         let theirs = theirs.or_else(|| self.what_they_told_me(text));
+        // Nor the words that he tells people to say.
+        let theirs = theirs.or_else(|| he_told_them_so(text).then(|| text.to_string()));
         if let Some(way) = theirs.filter(|way| self.knows(way)) {
             self.decide(&way, None, true);
             self.settled = true;
