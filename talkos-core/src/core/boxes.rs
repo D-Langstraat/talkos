@@ -531,10 +531,8 @@ pub fn empty(kinds: &[Kind]) -> Result<(), String> {
                     // Everything is everything, also what no box knows of.
                     let ask = "SELECT name FROM sqlite_master WHERE type = 'table'
                                AND name NOT LIKE 'sqlite_%'";
-                    let tables: rusqlite::Result<Vec<String>> = all
-                        .prepare(ask)?
-                        .query_map([], |row| row.get(0))?
-                        .collect();
+                    let tables: rusqlite::Result<Vec<String>> =
+                        all.prepare(ask)?.query_map([], |row| row.get(0))?.collect();
                     for table in tables? {
                         all.execute(&["DELETE FROM ", &table].concat(), [])?;
                     }

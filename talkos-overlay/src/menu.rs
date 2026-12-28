@@ -753,11 +753,9 @@ impl Open {
             // A page that begins with no words of its own says which one it is.
             let part = self.part();
             let bare = |tab: &&Tab| tab.sections.first().is_some_and(|s| s.title.is_empty());
-            let title = part.filter(bare).map(|tab| {
-                text(look::word(&tab.title))
-                    .size(16)
-                    .color(look::accent())
-            });
+            let title = part
+                .filter(bare)
+                .map(|tab| text(look::word(&tab.title)).size(16).color(look::accent()));
             let top = row![self.way_back(false)].push(title);
             let top = top.spacing(14).align_y(iced::Center);
             sections = column![top, sections].spacing(BETWEEN_SECTIONS);
@@ -1162,7 +1160,9 @@ impl Open {
             }
             _ => None,
         };
-        let inside = text(look::word(&choice.label)).size(12).color(look::faint());
+        let inside = text(look::word(&choice.label))
+            .size(12)
+            .color(look::faint());
         let line = Row::new()
             .push(press)
             .push(more)

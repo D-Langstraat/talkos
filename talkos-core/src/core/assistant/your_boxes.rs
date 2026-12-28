@@ -218,7 +218,8 @@ mod tests {
         let is = |page: Page| -> Vec<Option<usize>> {
             let sections = page.sections();
             let rows = sections.into_iter().flat_map(|section| section.rows);
-            let boxes = rows.filter(|row| row.kind == Kind::Tick && !row.choices[0].say.contains("--"));
+            let boxes =
+                rows.filter(|row| row.kind == Kind::Tick && !row.choices[0].say.contains("--"));
             boxes.map(|row| row.now).collect()
         };
         assert!(is(Page::Delete).iter().all(|now| *now == Some(0)));

@@ -14,7 +14,6 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::abilities;
-use super::your_boxes::Page;
 use super::again::CHATTER;
 use super::cloud_voice::{cloud_wish, key_wish, voice_wish};
 use super::diagnose;
@@ -27,6 +26,7 @@ use super::slips;
 use super::weather;
 use super::windows::{Move, Order, Which};
 use super::workspaces;
+use super::your_boxes::Page;
 use crate::core::desktop::preferences;
 use crate::core::desktop::{Level, PowerAction, SystemAction};
 use crate::core::exec::consent::Asking;

@@ -13,7 +13,6 @@ use talkos_core::core::boxes::{self, Kind};
 use talkos_core::core::keys;
 use talkos_core::t;
 
-
 /// "talkos delete notes.txt" is something to say to Paco, and this isn't.
 pub fn means_the_boxes(words: &[&str]) -> bool {
     !words.is_empty()

@@ -10,7 +10,6 @@ use crate::t;
 use serde::{Deserialize, Serialize};
 
 use super::clock;
-use super::your_boxes::Page;
 use super::commands::{keep_in_words, See};
 use super::drawn_here;
 use super::engine::{Assistant, OnProgress, Session};
@@ -22,6 +21,7 @@ use super::permissions;
 use super::reads_at_once;
 use super::reply::Reply;
 use super::update_rows::{Part, There, UPDATES};
+use super::your_boxes::Page;
 use crate::core::exec::lock;
 use crate::core::exec::runner::Outcome;
 use crate::core::settings::{AiMode, BringsUp, Housekeeping, Keep, May, Showing, Typos};
