@@ -1660,18 +1660,23 @@ const BIG_CITIES: &[&str] = &[
     "Jakarta",
 ];
 
-enum Zone {
+pub(super) enum Zone {
     One(String),
     /// A country with more than one, by the names of some cities.
     Several(Vec<String>),
 }
 
-/// Whether the clock of a place is known by this name.
-pub(super) fn is_a_place(name: &str) -> bool {
+/// The time zone of a place, from the lists of this computer.
+pub(super) fn zone_there(place: &str) -> Option<Zone> {
     let read = |file: &str| {
         std::fs::read_to_string(Path::new("/usr/share/zoneinfo").join(file)).unwrap_or_default()
     };
-    zone_of(name, &read("zone.tab"), &read("iso3166.tab")).is_some()
+    zone_of(place, &read("zone.tab"), &read("iso3166.tab"))
+}
+
+/// Whether the clock of a place is known by this name.
+pub(super) fn is_a_place(name: &str) -> bool {
+    zone_there(name).is_some()
 }
 
 /// The time zone of a place, from the lists every Linux system has.
@@ -2096,12 +2101,9 @@ impl Assistant {
     }
 
     fn time_in(&mut self, place: &str) -> Reply {
-        let read = |name: &str| {
-            std::fs::read_to_string(Path::new("/usr/share/zoneinfo").join(name)).unwrap_or_default()
-        };
         let shown: Vec<String> = place.split(' ').map(capital).collect();
         let shown = shown.join(" ");
-        match zone_of(place, &read("zone.tab"), &read("iso3166.tab")) {
+        match zone_there(place) {
             Some(Zone::One(zone)) => {
                 let told = self.look_up(&said_at::by_the_clock(&t!(
                     "everyday.tz_date__i_m_p",

@@ -736,7 +736,7 @@ fn is_order(request: &str) -> bool {
 
 /// "8am", "8:30 pm", "17:00", "8", "noon": the time, whether it is sure, and
 /// how many words it took.
-fn time_of_day(word: &str, next: &str) -> Option<(NaiveTime, bool, usize)> {
+pub(super) fn time_of_day(word: &str, next: &str) -> Option<(NaiveTime, bool, usize)> {
     match word {
         "noon" => return Some((NaiveTime::from_hms_opt(12, 0, 0)?, true, 1)),
         "midnight" => return Some((NaiveTime::from_hms_opt(0, 0, 0)?, true, 1)),

@@ -276,7 +276,10 @@ fn at_login(words: &[&str]) -> Option<Wish> {
 fn opens(words: &[&str]) -> Option<Wish> {
     let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
     let default = has(&["default", "standard"]);
-    let always = has(&["always"]) && has(&["open", "use", "opens"]);
+    let all = words.join(" ");
+    let for_good = ["from now on", "every time", "whenever"];
+    let for_good = has(&["always"]) || for_good.iter().any(|w| all.contains(w));
+    let always = for_good && has(&["open", "use", "opens"]);
     if !default && !always {
         return None;
     }
@@ -334,6 +337,9 @@ fn opens(words: &[&str]) -> Option<Wish> {
         "have",
         "pick",
         "choose",
+        "every",
+        "time",
+        "whenever",
     ];
     let name: Vec<&str> = words[..from]
         .iter()
@@ -604,6 +610,11 @@ mod tests {
                 Some("thunderbird"),
             ),
             ("change my default browser", "browser", None),
+            (
+                "open pictures with gimp from now on",
+                "image viewer",
+                Some("gimp"),
+            ),
             ("set vlc as default video player", "browser", None),
         ] {
             let found = app(text);

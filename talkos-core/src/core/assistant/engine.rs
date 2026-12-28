@@ -21,6 +21,7 @@ use super::abilities;
 use super::about::{self, About};
 use super::again::{self, Acted};
 use super::ambiguity::Reason;
+use super::app_notices;
 use super::around;
 use super::asking;
 use super::asks;
@@ -36,6 +37,7 @@ use super::claims;
 use super::clock;
 use super::cloud_voice::{self, KeyFor, VoiceWish};
 use super::commands::{self, See};
+use super::computer_name;
 use super::copying;
 use super::desktop_words;
 use super::diagnose::{self, Diagnosis};
@@ -78,7 +80,9 @@ use super::mic_button;
 use super::my_data;
 use super::names;
 use super::nearest::Near;
+use super::networks;
 use super::news;
+use super::night_light;
 use super::old_chats;
 use super::open_key;
 use super::open_parts;
@@ -90,6 +94,7 @@ use super::place;
 use super::places;
 use super::players;
 use super::playing;
+use super::power_mode;
 use super::private_chat::{self, Later};
 use super::read_in;
 use super::read_page;
@@ -118,6 +123,7 @@ use super::setups::{self, Item, Setups, Thing, Wish};
 use super::shape;
 use super::slips;
 use super::snapshots;
+use super::sound_devices;
 use super::speaking_up::{self, Topic};
 use super::speaks;
 use super::speech::{self, Speaker};
@@ -128,6 +134,7 @@ use super::sure;
 use super::teach;
 use super::temper;
 use super::the_file::Found as FoundFiles;
+use super::time_zone;
 use super::timer;
 use super::to_do;
 use super::told;
@@ -2013,6 +2020,11 @@ impl Assistant {
         if let Some(reply) = self.by_shortcut(session, text, progress) {
             return reply;
         }
+        if session.pending.is_none() {
+            if let Some(ask) = preferences::word_for_word(text) {
+                return self.change_setting(&ask);
+            }
+        }
         if let Some(reply) = self.how_it_was_worked_out(text) {
             return reply;
         }
@@ -2823,6 +2835,27 @@ impl Assistant {
         }
         if let Some(wish) = firewall::understand(text) {
             return self.firewall(session, wish, progress);
+        }
+        if let Some(wish) = night_light::understand(text) {
+            return self.night_light(wish);
+        }
+        if let Some(name) = computer_name::understand(text) {
+            return self.name_the_computer(session, &name, progress);
+        }
+        if let Some(wish) = time_zone::understand(text) {
+            return self.time_zone(session, &wish, progress);
+        }
+        if let Some(wish) = networks::understand(text) {
+            return self.networks(session, &wish, progress);
+        }
+        if let Some(wish) = app_notices::understand(text) {
+            return self.app_notices(&wish);
+        }
+        if let Some(wish) = power_mode::understand(text) {
+            return self.power_mode(session, wish, progress);
+        }
+        if let Some(wish) = sound_devices::understand(text) {
+            return self.sound_device(session, &wish, progress);
         }
         if let Some(wish) = dns::understand(text) {
             return self.dns(wish);
@@ -5867,7 +5900,7 @@ impl Assistant {
 
     /// Open the page that has what was asked for. Where no page has it, that is
     /// what I say, with what I can do about the same thing.
-    fn open_page(&mut self, panel: &panels::Panel, asked: &str) -> Reply {
+    pub(super) fn open_page(&mut self, panel: &panels::Panel, asked: &str) -> Reply {
         let name = &panel.name;
         let says = match panels::fit(&(self.parts.panels)(), panel, asked) {
             panels::Fit::Holds => {
@@ -10114,7 +10147,7 @@ fn is_file_work(text: &str) -> bool {
 
 /// "Make the dock wobble when I touch it": the page is about the dock, and
 /// nothing on it wobbles.
-fn wants_more_than(page: &panels::Panel, text: &str) -> bool {
+pub(super) fn wants_more_than(page: &panels::Panel, text: &str) -> bool {
     // What comes after these only says whose, where or when.
     const MORE_OF_IT: &[&str] = &["from", "for", "of", "in", "on", "when", "while", "at", "by"];
     let words = text.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '\''));
@@ -10192,6 +10225,13 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || icon_sizes::understand(text).is_some()
         || dns::understand(text).is_some()
         || firewall::understand(text).is_some()
+        || networks::understand(text).is_some()
+        || power_mode::understand(text).is_some()
+        || app_notices::understand(text).is_some()
+        || sound_devices::understand(text).is_some()
+        || computer_name::understand(text).is_some()
+        || time_zone::understand(text).is_some()
+        || night_light::understand(text).is_some()
         || was_busy::understand(text).is_some()
         || looked_up::understand(text).is_some()
         || shape::understand(text).is_some()

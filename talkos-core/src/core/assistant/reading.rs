@@ -29,6 +29,8 @@ use serde_json::json;
 /// What a rule made of a text.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Reading {
+    /// Which rule it was.
+    pub(super) rule: String,
     /// Everything the rule took from the words.
     pub(super) took: String,
     /// It would show something, and change nothing.
@@ -46,8 +48,9 @@ pub(super) fn of(text: &str) -> Option<Reading> {
     macro_rules! rules {
         ($($looks:literal $read:expr;)*) => {
             $(if let Some(found) = $read {
-                let took = format!("{}{found:?}", stringify!($read));
-                return Some(Reading { took, looks: $looks });
+                let rule = stringify!($read).to_string();
+                let took = format!("{rule}{found:?}");
+                return Some(Reading { rule, took, looks: $looks });
             })*
         };
     }
@@ -84,6 +87,15 @@ pub(super) fn of(text: &str) -> Option<Reading> {
         false dns::understand(text);
         true firewall::understand(text).filter(|w| *w == firewall::Wish::IsIt);
         false firewall::understand(text);
+        true networks::understand(text).filter(|w| *w == networks::Wish::Kept);
+        false networks::understand(text);
+        true power_mode::understand(text).filter(|w| *w == power_mode::Wish::Which);
+        false power_mode::understand(text);
+        false app_notices::understand(text);
+        false sound_devices::understand(text);
+        false computer_name::understand(text);
+        false time_zone::understand(text);
+        false night_light::understand(text);
         false finish::understand(text);
         true news::understand(text).then_some(());
         true wifi_password::understand(text).then_some(());
@@ -144,7 +156,8 @@ pub(super) fn of(text: &str) -> Option<Reading> {
     if let Some(found) = everyday::understand(text) {
         let looks = only_shows(&found);
         let took = format!("everyday {found:?}");
-        return Some(Reading { took, looks });
+        let rule = up_to_what_it_took(&took);
+        return Some(Reading { rule, took, looks });
     }
     let this_year = chrono::Datelike::year(&chrono::Local::now());
     rules! {
@@ -157,7 +170,14 @@ pub(super) fn of(text: &str) -> Option<Reading> {
     let found = exactly(text)?;
     let looks = only_answers(&found);
     let took = format!("{found:?}");
-    Some(Reading { took, looks })
+    let rule = up_to_what_it_took(&took);
+    Some(Reading { rule, took, looks })
+}
+
+/// "Volume" of "Volume(40)".
+fn up_to_what_it_took(took: &str) -> String {
+    let name = took.split(['(', '{']).next().unwrap_or_default();
+    name.trim().to_string()
 }
 
 /// Whether one of the rules above reads this, and not only the general ones

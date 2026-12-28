@@ -310,6 +310,10 @@ pub(super) fn open_or_only_show(text: &str) -> Option<bool> {
     let words: Vec<&str> = low.split(' ').collect();
     let has = |any: &[&str]| words.iter().any(|word| any.contains(word));
     let part = |any: &[&str]| any.iter().any(|part| low.contains(part));
+    // "Open pictures with that program from now on" is another setting.
+    if has(&["with", "using"]) {
+        return None;
+    }
     // All of them are meant, and none in particular.
     if words.len() > 16 || !has(&["pictures", "photos", "images"]) || !has(OPENS) {
         return None;

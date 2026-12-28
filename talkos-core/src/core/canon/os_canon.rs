@@ -33,7 +33,7 @@
 
 use super::matcher::{normalize, AliasMatcher};
 use crate::core::lang;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 // ----------------------------------------------------------------------------
 // OsCanon Structure
@@ -43,6 +43,7 @@ use std::collections::HashMap;
 ///
 /// These facts define TalkOS itself and cannot be overridden
 /// by any other layer.
+#[derive(Clone)]
 pub struct OsCanon {
     /// Direct fact mappings: question -> answer
     facts: HashMap<String, String>,
@@ -55,6 +56,7 @@ pub struct OsCanon {
 }
 
 /// What comes with a fact that follows the code.
+#[derive(Clone)]
 pub struct How {
     /// Words that questions about it use.
     pub words: String,
@@ -65,6 +67,11 @@ pub struct How {
 impl OsCanon {
     /// The canon in the language that is spoken now.
     pub fn new() -> Self {
+        static MADE: lang::Made<OsCanon> = lang::Made::new(BTreeMap::new());
+        lang::made_once(&MADE, Self::of_the_facts)
+    }
+
+    fn of_the_facts() -> Self {
         let mut canon = Self {
             facts: HashMap::new(),
             aliases: AliasMatcher::new(),

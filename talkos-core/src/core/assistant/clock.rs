@@ -92,6 +92,10 @@ fn of_the_pieces(text: &str) -> Option<Wish> {
                 these.push(*part);
             }
         }
+        // "Make everything purple" says nothing of a clock.
+        if named.is_empty() && piece.contains(&"everything") {
+            return None;
+        }
         if these.is_empty() && piece.iter().any(|w| REST.contains(w)) {
             these = TimePart::ALL
                 .into_iter()
@@ -414,6 +418,7 @@ mod tests {
             ("remind me in 5 minutes", None),
             ("the red minutes", of(&[(&[Minutes], "red")])),
             ("make the hours longer", None),
+            ("make everything purple", None),
             ("make the hour hand red", None),
             ("make the hours blue and open firefox", None),
             ("read the minutes of the meeting", None),
