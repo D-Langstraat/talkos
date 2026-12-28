@@ -88,6 +88,11 @@ pub struct LlmRequest {
     /// Size of the context window to ask for, where the backend has a choice.
     pub context_tokens: Option<u32>,
 
+    /// A picture that goes with the first thing the person said, so that a
+    /// model reads it once however long the talk about it gets: a JPEG file,
+    /// written as base64.
+    pub picture: Option<String>,
+
     /// Small sorting work that needs no long thought first.
     pub quick: bool,
 }
@@ -275,6 +280,11 @@ pub trait LlmClient: Send + Sync {
     /// introduce async runtimes, we can add an async version or wrap this in
     /// a task executor.
     fn generate(&self, request: LlmRequest) -> Result<LlmResponse, LlmError>;
+
+    /// Whether this model can look at a picture.
+    fn can_see(&self, _model: &str) -> bool {
+        false
+    }
 
     /// Get ready for questions that begin like this one, without answering.
     fn prepare(&self, _request: LlmRequest) {}

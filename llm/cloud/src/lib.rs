@@ -119,13 +119,21 @@ impl CloudClient {
     }
 
     fn body(&self, request: &LlmRequest) -> Value {
-        let messages: Vec<Value> = match &request.messages {
+        let mut messages: Vec<Value> = match &request.messages {
             Some(messages) => messages
                 .iter()
                 .map(|m| json!({ "role": m.role, "content": m.content }))
                 .collect(),
             None => vec![json!({ "role": "user", "content": request.prompt })],
         };
+        let first = messages.iter_mut().find(|m| m["role"] == "user");
+        if let (Some(picture), Some(first)) = (&request.picture, first) {
+            let address = format!("data:image/jpeg;base64,{picture}");
+            first["content"] = json!([
+                { "type": "text", "text": first["content"] },
+                { "type": "image_url", "image_url": { "url": address } }
+            ]);
+        }
         let mut body = json!({ "model": self.model, "messages": messages, "stream": true });
         if let Some(max) = request.max_tokens {
             let usual = self.model == CloudSettings::USUAL_MODEL;

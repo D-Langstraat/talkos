@@ -111,6 +111,8 @@ pub struct Question {
     pub max_tokens: Option<u32>,
     /// The same question without what is theirs, for the cloud.
     pub out: Option<Vec<LlmChatMessage>>,
+    /// What it is about, for a model that can see: a JPEG file as base64.
+    pub picture: Option<String>,
     /// One line for the program to read, the same one each time.
     pub one_line: bool,
 }
@@ -124,6 +126,7 @@ impl Question {
             schema: None,
             max_tokens: None,
             out: None,
+            picture: None,
             one_line: false,
         }
     }
@@ -439,6 +442,7 @@ impl Brain {
             response_schema: question.schema.clone(),
             context_tokens: Some(self.context_tokens),
             quick: question.task == Task::Understand,
+            picture: question.picture.clone(),
             ..LlmRequest::default()
         };
 
@@ -521,6 +525,7 @@ impl Brain {
     ) -> Result<Answer, NoAnswer> {
         let mut hash = blake3::Hasher::new();
         hash.update(self.mode.to_string().as_bytes());
+        hash.update(question.picture.as_deref().unwrap_or_default().as_bytes());
         for message in &question.messages {
             hash.update(message.role.as_bytes());
             hash.update(&[0]);
@@ -547,6 +552,15 @@ impl Brain {
     /// Drop the answers kept for asking twice.
     pub fn forget_answers(&mut self) {
         self.remembered.clear();
+    }
+
+    /// Whether whoever would answer now can look at a picture. The cloud can.
+    pub fn can_see(&self) -> bool {
+        if self.thinks_there() || self.cloud_this_time {
+            return self.cloud.is_some();
+        }
+        let local = self.local.as_ref();
+        local.is_some_and(|local| local.can_see(self.model_for(Task::Chat)))
     }
 
     /// Ask the model on this computer and nobody else. When the cloud thinks

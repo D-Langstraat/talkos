@@ -33,6 +33,8 @@ pub struct OllamaClient {
     /// The longest wait for the next piece of an answer.
     patience: Duration,
     ready: Mutex<Ready>,
+    /// Which models can look at a picture, as far as that was asked.
+    sees: Mutex<Vec<(String, bool)>>,
 }
 
 /// The fixed beginnings that the model has read since it was loaded.
@@ -92,6 +94,7 @@ impl OllamaClient {
             http,
             patience: timeout.unwrap_or(Duration::from_secs(24 * 60 * 60)),
             ready: Mutex::default(),
+            sees: Mutex::default(),
         }
     }
 
@@ -106,10 +109,14 @@ impl OllamaClient {
         let from_prompt = [LlmChatMessage::new("user", &request.prompt)];
         let messages = request.messages.as_deref().unwrap_or(&from_prompt);
         validate_chat_messages(messages)?;
-        let messages: Vec<Value> = messages
+        let mut messages: Vec<Value> = messages
             .iter()
             .map(|m| json!({ "role": m.role, "content": m.content }))
             .collect();
+        let first = messages.iter_mut().find(|m| m["role"] == "user");
+        if let (Some(picture), Some(first)) = (&request.picture, first) {
+            first["images"] = json!([picture]);
+        }
 
         let mut options = json!({
             "temperature": request.temperature.unwrap_or(self.default_temperature),
@@ -155,7 +162,7 @@ impl OllamaClient {
         let Some(messages) = request
             .messages
             .as_deref()
-            .filter(|_| knows_chatml(self.model_for(request)))
+            .filter(|_| request.picture.is_none() && knows_chatml(self.model_for(request)))
         else {
             return Ok(None);
         };
@@ -358,6 +365,28 @@ struct PieceMessage {
 impl LlmClient for OllamaClient {
     fn generate(&self, request: LlmRequest) -> Result<LlmResponse, LlmError> {
         self.stream(request, &mut |_| {})
+    }
+
+    fn can_see(&self, model: &str) -> bool {
+        let known = |all: &Vec<(String, bool)>| {
+            let one = all.iter().find(|(name, _)| name == model);
+            one.map(|(_, sees)| *sees)
+        };
+        let mut all = self.sees.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(sees) = known(&all) {
+            return sees;
+        }
+        let about = self.post("/api/show", &json!({ "model": model }));
+        let Ok(about) = about.and_then(|a| {
+            a.json::<Value>()
+                .map_err(|e| LlmError::Transport(e.to_string()))
+        }) else {
+            return false;
+        };
+        let can = about["capabilities"].as_array();
+        let sees = can.is_some_and(|can| can.iter().any(|one| one == "vision"));
+        all.push((model.to_string(), sees));
+        sees
     }
 
     fn prepare(&self, request: LlmRequest) {
