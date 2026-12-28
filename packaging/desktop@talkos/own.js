@@ -74,11 +74,12 @@ function middleOf(names) {
     return Math.min(names.length - 1, Math.floor((names.length + 2) / 2));
 }
 
-// Whether what is in both lists stands in the same order. An app that came or
-// went since says nothing about the others.
-function sameOrder(some, others) {
-    const both = some.filter(name => others.includes(name));
-    return both.length > 1 && both.join() === others.filter(name => both.includes(name)).join();
+// Whether the icons stand as they were left. A new one joins at the end by
+// itself, so one that is anywhere else was put there by somebody.
+function asWeLeftIt(now, ours) {
+    const left = ours.filter(name => now.includes(name));
+    const joined = now.filter(name => !ours.includes(name));
+    return left.length > 1 && now.join() === [...left, ...joined].join();
 }
 
 export class OwnDesktop {
@@ -131,6 +132,8 @@ export class OwnDesktop {
                 if (this.on)
                     desktops.webApart(settings.get_boolean('web-apart'), settings.get_strv('own-names')[0]);
             },
+            'changed::spare-desktop', () =>
+                desktops.onlyTheReal(this.on && !settings.get_boolean('spare-desktop')),
             'changed::bare-desktops', () => this._soon(),
             'changed::way-buttons', () => this._soon(),
             'changed::hide-top-bar', () => this._soon(),
@@ -197,6 +200,7 @@ export class OwnDesktop {
         }
         if (on)
             this._dockLikeTheDesktops(!loaded);
+        this._desktops.onlyTheReal(on && !this._settings.get_boolean('spare-desktop'));
         this._soon();
     }
 
@@ -246,7 +250,7 @@ export class OwnDesktop {
         const now = shell.get_strv('favorite-apps');
         const wanted = this._likeTheDesktops(now);
         const ours = this._settings.get_strv('dock-after');
-        if (!wanted || !first && !sameOrder(now, ours) && now.join() !== wanted.join())
+        if (!wanted || !first && !asWeLeftIt(now, ours) && now.join() !== wanted.join())
             return;
         if (ours.join() !== wanted.join()) {
             if (first)

@@ -71,6 +71,8 @@ pub(super) enum Deed {
     Piece(&'static str, bool),
     /// "From now on take me there when you open something on another one."
     Follow(bool),
+    /// "Keep an empty desktop ready."
+    Spare(bool),
     /// What a desktop is for: "web" pages, "work", which is everything else, or
     /// "paco". `None` when the web should have none of its own.
     For(Option<Which>, &'static str),
@@ -478,6 +480,9 @@ pub(super) fn understand(text: &str, known: &[String]) -> Option<Deed> {
     if let Some(follow) = follows(&low).filter(|_| about || low.contains(&"open")) {
         return Some(Deed::Follow(follow));
     }
+    if let Some(yes) = keeps_one_ready(&low) {
+        return Some(Deed::Spare(yes));
+    }
     if !about && !low.iter().any(|w| ["it", "that", "there"].contains(w)) {
         return None;
     }
@@ -601,6 +606,21 @@ fn a_piece(low: &[&str], known: &[String]) -> Option<(&'static str, bool)> {
         "dont",
     ];
     Some((piece, low[..at].iter().any(|w| hides.contains(w))))
+}
+
+/// "Keep an empty desktop ready", "I don't want an extra empty desktop at the
+/// end". To close the ones that are empty now is something else.
+fn keeps_one_ready(low: &[&str]) -> Option<bool> {
+    const NOT: &[&str] = &["don't", "dont", "never", "not", "no", "stop", "without"];
+    const PART: &[&str] = &[
+        "keep", "keeping", "ready", "empty", "spare", "extra", "always", "at", "end", "more",
+        "last", "show", "showing", "have", "ubuntu's",
+    ];
+    let has = |any: &[&str]| low.iter().any(|w| any.contains(w));
+    let one = has(&["desktop", "workspace"]) && has(&["empty", "spare"]);
+    let lasting = has(&["keep", "keeping", "always", "never"]);
+    let fits = |w: &&str| NOT.contains(w) || PART.contains(w) || AROUND.contains(w) || is_space(w);
+    (one && lasting && low.iter().all(fits)).then(|| !has(NOT))
 }
 
 fn follows(low: &[&str]) -> Option<bool> {
@@ -1620,6 +1640,8 @@ mod tests {
             ),
             ("delete this workspace", Deed::Close(Here)),
             ("close the empty desktops", Deed::CloseTheEmpty),
+            ("keep an empty desktop ready", Deed::Spare(true)),
+            ("don't keep an empty desktop ready", Deed::Spare(false)),
             (
                 "swap desktop 1 and desktop 2",
                 Deed::Swap(Number(1), Number(2)),

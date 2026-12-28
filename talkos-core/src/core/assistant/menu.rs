@@ -497,6 +497,7 @@ struct Window {
     goes_along: bool,
     /// The web has a desktop of its own, too.
     web_apart: bool,
+    spare: bool,
     /// The buttons to the desktops beside each.
     ways: bool,
 }
@@ -556,6 +557,7 @@ impl Window {
             own: value("own-desktop").map(|way| way == "own"),
             goes_along: value("own-goes-along").as_deref() != Some("false"),
             web_apart: value("web-apart").as_deref() != Some("false"),
+            spare: value("spare-desktop").as_deref() == Some("true"),
             ways: value("way-buttons").as_deref() != Some("false"),
         }
     }
@@ -621,7 +623,15 @@ impl Window {
                 self.ways,
             );
             let ways = ways.more(t!("menu_more.buttons_on_top"));
-            let rows = own.into_iter().chain([web, along, ways]).chain(bar);
+            let spare = switch(
+                t!("own_desktop.spare"),
+                "don't keep an empty desktop ready",
+                "keep an empty desktop ready",
+                self.spare,
+            );
+            let spare = spare.more(t!("menu_more.spare"));
+            let rows = own.into_iter().chain([web, along, ways]);
+            let rows = rows.chain(bar).chain([spare]);
             return section(t!("menu.where_things_sit"), rows.collect());
         }
         let sides: Vec<(&str, &str)> = SIDES
@@ -1568,7 +1578,8 @@ mod tests {
                 "The web has its own desktop",
                 "Take me to what opens",
                 "The same bar on every desktop",
-                "Task bar"
+                "Task bar",
+                "Keep an empty desktop ready"
             ]
         );
         assert!(labels("window").contains(&"Its size".to_string()));

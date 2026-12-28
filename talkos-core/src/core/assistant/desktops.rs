@@ -134,6 +134,7 @@ impl Desktop {
 }
 
 const WEB_APART: &str = "org.talkos.desktop web-apart";
+const SPARE: &str = "org.talkos.desktop spare-desktop";
 
 impl Assistant {
     /// Something about the desktops, or `None` when it's about something else.
@@ -300,6 +301,7 @@ impl Assistant {
                 reply.choice(label, say)
             }
             Deed::Follow(yes) => self.go_along(yes),
+            Deed::Spare(yes) => self.one_ready(now, yes),
             Deed::For(which, role) => self.is_for(now, which.as_ref(), role)?,
         })
     }
@@ -352,6 +354,28 @@ impl Assistant {
         }
         self.desktop_names = None;
         self.desktops_changed(says.to_string(), vec![set(!apart)])
+    }
+
+    /// The empty one at the end that Ubuntu keeps, beside a desktop of his own.
+    fn one_ready(&mut self, now: &Desktop, yes: bool) -> Reply {
+        if !now.own {
+            // As a window among others, all of that is Ubuntu's.
+            return Reply::sorry(t!("own_desktop.only_with_one"))
+                .choice(t!("own_desktop.take_one"), super::own_desktop::TAKE);
+        }
+        let set = |yes: bool| format!("gsettings set {SPARE} {yes}");
+        let says = match yes {
+            true => t!("desktops.one_is_ready"),
+            false => t!("desktops.only_the_real"),
+        };
+        let was = self.look_up(&format!("gsettings get {SPARE}"));
+        if was.stdout.trim() == yes.to_string() {
+            return Reply::say(says);
+        }
+        if !self.run_quietly(&set(yes)).success() {
+            return Reply::sorry(t!("desktops.needs_the_new_part"));
+        }
+        self.desktops_changed(says.to_string(), vec![set(!yes)])
     }
 
     fn change_desktops(&self, what: &str, which: u32, value: &str, go: bool) -> u32 {

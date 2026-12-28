@@ -27,6 +27,14 @@
       <default>true</default>
       <summary>Super and Tab show all windows, with the search for apps</summary>
     </key>
+    <key name="spare-desktop" type="b">
+      <default>false</default>
+      <summary>With a desktop of his own, keep an empty one ready at the end</summary>
+    </key>
+    <key name="spaces-before" type="a{sv}">
+      <default>{}</default>
+      <summary>How Ubuntu counted its desktops before there were only the real ones</summary>
+    </key>
     <key name="hide-top-bar" type="b">
       <default>true</default>
       <summary>Hide the top bar</summary>

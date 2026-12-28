@@ -11,6 +11,7 @@ const KEPT = 'kept-desktops';
 const NAMES = 'workspace-names';
 // What a desktop is for: "paco", "web" or "work", and whether it was made for that.
 const ROLES = 'desktop-roles';
+const BEFORE = 'spaces-before';
 const NOT_A_NAME = /^(Desktop|Workspace) \d+$/;
 const MOST = 36;
 const A_DAY = 86400;
@@ -72,6 +73,8 @@ export class Desktops {
         if (this._later)
             GLib.source_remove(this._later);
         this._later = 0;
+        if (forGood)
+            this.onlyTheReal(false);
         if (forGood)
             all().forEach(workspace => workspace._talkosKept?.());
         this._preferences = null;
@@ -192,6 +195,46 @@ export class Desktops {
     label(at) {
         const one = this.list()[at];
         return one?.name || `Desktop ${one?.number ?? at + 1}`;
+    }
+
+    // Ubuntu keeps an empty one ready at the end, which looks like one too many
+    // beside three that each have a name. With `yes` only the real ones are
+    // there. From then on the desktop itself counts along when one is made or
+    // closed. Otherwise Ubuntu counts again as it did before.
+    onlyTheReal(yes) {
+        const mutter = new Gio.Settings({schema_id: 'org.gnome.mutter'});
+        const counts = [[mutter, 'dynamic-workspaces'], [this._preferences, 'num-workspaces']];
+        const before = this._settings.get_value(BEFORE).deepUnpack();
+        const holds = 'held' in before;
+        // Somebody said otherwise in Ubuntu's settings since.
+        if (holds && yes && mutter.get_boolean('dynamic-workspaces')) {
+            this._settings.reset(BEFORE);
+            this._settings.set_boolean('spare-desktop', true);
+            return;
+        }
+        if (yes === holds || yes && !mutter.get_boolean('dynamic-workspaces'))
+            return;
+        if (yes) {
+            const now = {held: new GLib.Variant('b', true)};
+            for (const [where, key] of counts) {
+                const value = where.get_user_value(key);
+                if (value)
+                    now[key] = value;
+            }
+            this._settings.set_value(BEFORE, new GLib.Variant('a{sv}', now));
+            // The number first: it counts as soon as the other one is off.
+            const real = this.list().filter(one => !one.spare).length;
+            this._preferences.set_int('num-workspaces', Math.max(real, 1));
+            mutter.set_boolean('dynamic-workspaces', false);
+            return;
+        }
+        for (const [where, key] of counts) {
+            if (before[key])
+                where.set_value(key, before[key]);
+            else
+                where.reset(key);
+        }
+        this._settings.reset(BEFORE);
     }
 
     // -- what each one is for ----------------------------------------------
