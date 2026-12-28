@@ -143,6 +143,11 @@ const KNOWN: &[(&str, &str, &[&str])] = &[
             "rotate my screen",
             "flip the screen",
             "screen orientation",
+            "on its side",
+            "sideways",
+            "main display",
+            "screen the main one",
+            "monitor the main one",
             "second screen",
             "second monitor",
             "external monitor",
@@ -156,6 +161,7 @@ const KNOWN: &[(&str, &str, &[&str])] = &[
             "mirror",
             "hdr",
             "fractional scaling",
+            "refresh rate",
         ],
     ),
     (
@@ -257,6 +263,7 @@ const KNOWN: &[(&str, &str, &[&str])] = &[
             "sleep",
             "charging",
             "charge limit",
+            "stop charging",
             "dim the screen",
             "screen dimming",
         ],
@@ -298,8 +305,16 @@ const KNOWN: &[(&str, &str, &[&str])] = &[
             "security",
         ],
     ),
-    ("search", "", &["search results", "search locations"]),
-    ("sharing", "", &["media sharing", "sharing"]),
+    (
+        "search",
+        "",
+        &["search results", "search locations", "search box"],
+    ),
+    (
+        "sharing",
+        "",
+        &["media sharing", "public folder", "sharing"],
+    ),
     (
         "sound",
         "",
@@ -313,6 +328,8 @@ const KNOWN: &[(&str, &str, &[&str])] = &[
             "input device",
             "sound balance",
             "alert sound",
+            "startup sound",
+            "sound when it starts",
             "volume levels",
         ],
     ),
@@ -340,6 +357,8 @@ const KNOWN: &[(&str, &str, &[&str])] = &[
             "language",
             "number format",
             "date format",
+            "number formats",
+            "date formats",
             "region",
             "units",
             "currency",
@@ -368,6 +387,7 @@ const KNOWN: &[(&str, &str, &[&str])] = &[
             "user account",
             "automatic login",
             "log me in automatically",
+            "log me in by itself",
             "log in automatically",
             "sign me in automatically",
             "auto login",
@@ -426,7 +446,14 @@ const KNOWN: &[(&str, &str, &[&str])] = &[
     (
         "wifi",
         "",
-        &["wifi", "wi-fi", "wireless", "hotspot", "airplane mode"],
+        &[
+            "wifi",
+            "wi-fi",
+            "wireless",
+            "hotspot",
+            "hidden network",
+            "airplane mode",
+        ],
     ),
     ("wwan", "", &["sim card", "mobile data"]),
 ];
@@ -674,6 +701,29 @@ pub fn sure(panels: &[Panel], said: &str) -> Option<Panel> {
         command,
         words: Vec::new(),
     })
+}
+
+/// The longest name of something on a page that is in there: "startup sound".
+pub fn named(said: &str) -> Option<&'static str> {
+    let words = words_of(said);
+    let names = KNOWN.iter().flat_map(|(_, _, names)| names.iter().copied());
+    let there = names.filter(|name| {
+        let name: Vec<&str> = name.split(' ').collect();
+        words
+            .windows(name.len())
+            .any(|w| w.iter().zip(&name).all(|(a, b)| a == b))
+    });
+    there.max_by_key(|name| name.len())
+}
+
+/// What there is on a page, a few things of it: "keyboard layout, compose key".
+pub fn some_of(panel: &Panel) -> String {
+    const MOST: usize = 7;
+    let page = panel.command.trim_start_matches("gnome-control-center ");
+    let known = KNOWN.iter().filter(|(known, ..)| *known == page);
+    let names = known.flat_map(|(_, _, names)| names.iter().map(|name| name.to_string()));
+    let all = names.chain(panel.words.iter().cloned());
+    all.take(MOST).collect::<Vec<_>>().join(", ")
 }
 
 /// Whether this word belongs to the page: one of its names, or a word that

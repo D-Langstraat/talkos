@@ -278,6 +278,15 @@ fn facts(file: fn(&Language) -> &'static str) -> Vec<Fact> {
     all.into_values().collect()
 }
 
+/// What is made of the facts takes a while, so it is made once for a language.
+pub type Made<T> = std::sync::Mutex<BTreeMap<usize, T>>;
+
+pub fn made_once<T: Clone>(made: &Made<T>, make: impl FnOnce() -> T) -> T {
+    let now = NOW.load(Ordering::Relaxed);
+    let mut made = made.lock().unwrap_or_else(|e| e.into_inner());
+    made.entry(now).or_insert_with(make).clone()
+}
+
 /// Each slot once, from left to right, so what is put in is never read again.
 fn put_in(mut text: &str, slots: &[(&str, String)]) -> String {
     let mut all = String::with_capacity(text.len() + 32);

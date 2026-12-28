@@ -8,11 +8,14 @@
 //! Each change goes into the undo journal ([`crate::core::undo`]).
 
 use crate::t;
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
 use super::apps::App;
+use super::what_they_do;
 use crate::core::undo::{Hand, Place, Set};
 
 /// What someone wants a setting to be.
@@ -52,8 +55,8 @@ enum Kind {
     Sizes(&'static [u32]),
     /// Sizes with a name, from small to large, and the usual one.
     Steps(&'static [(&'static str, &'static str)], &'static str),
-    /// Minutes until something happens, kept in seconds. 0 is never.
-    Minutes,
+    /// Minutes until something happens, kept in seconds, and what 0 means.
+    Minutes(&'static str),
 }
 
 struct Setting {
@@ -68,6 +71,7 @@ struct Setting {
 
 const INTERFACE: &str = "org.gnome.desktop.interface";
 const MOUSE: &str = "org.gnome.desktop.peripherals.mouse";
+const SCREEN_TIME: &str = "org.gnome.desktop.screen-time-limits";
 const TOUCHPAD: &str = "org.gnome.desktop.peripherals.touchpad";
 const DOCK: &str = "org.gnome.shell.extensions.dash-to-dock";
 /// What is on Ubuntu's desktop.
@@ -491,7 +495,7 @@ const SETTINGS: &[Setting] = &[
             "screen off",
         ],
         places: &[("org.gnome.desktop.session", "idle-delay")],
-        kind: Kind::Minutes,
+        kind: Kind::Minutes("never"),
     },
     Setting {
         name: "night light",
@@ -606,6 +610,17 @@ const SETTINGS: &[Setting] = &[
         kind: Kind::Sizes(&[96, 40, 48, 64, 80, 128]),
     },
     Setting {
+        name: "place of new desktop icons",
+        said: &["place of new desktop icons", "corner for new desktop icons"],
+        places: &[(ICONS, "start-corner")],
+        kind: Kind::Choice(&[
+            ("top left", "'top-left'"),
+            ("top right", "'top-right'"),
+            ("bottom left", "'bottom-left'"),
+            ("bottom right", "'bottom-right'"),
+        ]),
+    },
+    Setting {
         name: "desktop icon size",
         said: &[
             "desktop icons",
@@ -625,7 +640,13 @@ const SETTINGS: &[Setting] = &[
     },
     Setting {
         name: "long dock",
-        said: &["long dock", "full-width dock", "full width dock"],
+        said: &[
+            "long dock",
+            "full-width dock",
+            "full width dock",
+            "panel mode of the dock",
+            "dock as long as the screen",
+        ],
         places: &[(DOCK, "extend-height")],
         kind: Kind::Switch("true", "false"),
     },
@@ -742,6 +763,24 @@ const SETTINGS: &[Setting] = &[
         kind: Kind::Switch("true", "false"),
     },
     Setting {
+        name: "speed of repeating keys",
+        said: &[
+            "speed of repeating keys",
+            "key repeat speed",
+            "keyboard repeat speed",
+        ],
+        places: &[("org.gnome.desktop.peripherals.keyboard", "repeat-interval")],
+        kind: Kind::Steps(
+            &[
+                ("slow", "uint32 60"),
+                ("usual", "uint32 30"),
+                ("fast", "uint32 20"),
+                ("fastest", "uint32 12"),
+            ],
+            "uint32 30",
+        ),
+    },
+    Setting {
         name: "sticky keys",
         said: &["sticky keys"],
         places: &[("org.gnome.desktop.a11y.keyboard", "stickykeys-enable")],
@@ -815,6 +854,34 @@ const SETTINGS: &[Setting] = &[
         kind: Kind::Switch("'suspend'", "'nothing'"),
     },
     Setting {
+        name: "time until it sleeps on battery",
+        said: &[
+            "time until it sleeps on battery",
+            "sleep on battery",
+            "suspend on battery",
+            "sleep delay on battery",
+        ],
+        places: &[(
+            "org.gnome.settings-daemon.plugins.power",
+            "sleep-inactive-battery-timeout",
+        )],
+        kind: Kind::Minutes("never"),
+    },
+    Setting {
+        name: "time until it sleeps when plugged in",
+        said: &[
+            "time until it sleeps when plugged in",
+            "sleep when plugged in",
+            "suspend when plugged in",
+            "sleep delay when plugged in",
+        ],
+        places: &[(
+            "org.gnome.settings-daemon.plugins.power",
+            "sleep-inactive-ac-timeout",
+        )],
+        kind: Kind::Minutes("never"),
+    },
+    Setting {
         name: "power button",
         said: &["power button"],
         places: &[(
@@ -869,6 +936,396 @@ const SETTINGS: &[Setting] = &[
         said: &["list of recent files", "recent files list", "file history"],
         places: &[("org.gnome.desktop.privacy", "remember-recent-files")],
         kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "window snapping",
+        said: &[
+            "window snapping",
+            "snapping windows",
+            "snapping at the edges",
+            "edge tiling",
+            "window tiling",
+        ],
+        places: &[("org.gnome.mutter", "edge-tiling")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "suggestions while snapping",
+        said: &[
+            "suggestions while snapping",
+            "snap suggestions",
+            "tiling popup",
+            "window suggestions when snapping",
+        ],
+        places: &[(
+            "org.gnome.shell.extensions.tiling-assistant",
+            "enable-tiling-popup",
+        )],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "snapped windows as a group",
+        said: &["snapped windows as a group", "tile groups", "snap groups"],
+        places: &[(
+            "org.gnome.shell.extensions.tiling-assistant",
+            "enable-raise-tile-group",
+        )],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "desktops that come and go",
+        said: &[
+            "desktops that come and go",
+            "dynamic workspaces",
+            "dynamic desktops",
+            "automatic workspaces",
+        ],
+        places: &[("org.gnome.mutter", "dynamic-workspaces")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "desktops on the main screen only",
+        said: &[
+            "desktops on the main screen only",
+            "workspaces only on the main screen",
+            "workspaces on the primary display only",
+        ],
+        places: &[("org.gnome.mutter", "workspaces-only-on-primary")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "switching within this desktop only",
+        said: &[
+            "switching within this desktop only",
+            "app switching on this workspace only",
+            "alt tab on this desktop only",
+        ],
+        places: &[
+            ("org.gnome.shell.app-switcher", "current-workspace-only"),
+            ("org.gnome.shell.window-switcher", "current-workspace-only"),
+        ],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "dimming the screen",
+        said: &[
+            "dimming the screen",
+            "screen dimming",
+            "dim screen",
+            "automatic dimming",
+        ],
+        places: &[("org.gnome.settings-daemon.plugins.power", "idle-dim")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "power saver when the battery is low",
+        said: &[
+            "power saver when the battery is low",
+            "automatic power saver",
+            "automatic battery saver",
+        ],
+        places: &[(
+            "org.gnome.settings-daemon.plugins.power",
+            "power-saver-profile-on-low-battery",
+        )],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "shapes on switches",
+        said: &[
+            "shapes on switches",
+            "switch shapes",
+            "on and off shapes",
+            "on off shapes",
+        ],
+        places: &[("org.gnome.desktop.a11y.interface", "show-status-shapes")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "scrollbars in sight",
+        said: &[
+            "scrollbars in sight",
+            "always show scrollbars",
+            "permanent scrollbars",
+            "scrollbars",
+        ],
+        places: &[(INTERFACE, "overlay-scrolling")],
+        kind: Kind::Switch("false", "true"),
+    },
+    Setting {
+        name: "beep for caps lock",
+        said: &[
+            "beep for caps lock",
+            "caps lock sound",
+            "sound keys",
+            "toggle keys",
+        ],
+        places: &[("org.gnome.desktop.a11y.keyboard", "togglekeys-enable")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "flash in place of a sound",
+        said: &[
+            "flash in place of a sound",
+            "visual alerts",
+            "visual bell",
+            "screen flash for alerts",
+            "flashing for alerts",
+        ],
+        places: &[("org.gnome.desktop.wm.preferences", "visual-bell")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "ring around the pointer with Ctrl",
+        said: &[
+            "ring around the pointer with ctrl",
+            "locate pointer",
+            "pointer locator",
+            "find my pointer",
+            "finding the pointer with ctrl",
+        ],
+        places: &[(INTERFACE, "locate-pointer")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "time for a double click",
+        said: &[
+            "time for a double click",
+            "double click delay",
+            "double click speed",
+            "double-click delay",
+            "double click time",
+        ],
+        places: &[(MOUSE, "double-click")],
+        kind: Kind::Steps(
+            &[
+                ("short", "250"),
+                ("usual", "400"),
+                ("long", "700"),
+                ("very long", "1000"),
+            ],
+            "400",
+        ),
+    },
+    Setting {
+        name: "clicking by hovering",
+        said: &[
+            "clicking by hovering",
+            "hover click",
+            "dwell click",
+            "hover clicking",
+        ],
+        places: &[("org.gnome.desktop.a11y.mouse", "dwell-click-enabled")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "windows that follow the mouse",
+        said: &[
+            "windows that follow the mouse",
+            "focus follows mouse",
+            "focus on hover",
+            "windows by pointing at them",
+        ],
+        places: &[("org.gnome.desktop.wm.preferences", "focus-mode")],
+        kind: Kind::Switch("'sloppy'", "'click'"),
+    },
+    Setting {
+        name: "time until the lock",
+        said: &["time until the lock", "lock delay", "screen lock delay"],
+        places: &[("org.gnome.desktop.screensaver", "lock-delay")],
+        kind: Kind::Minutes("at once"),
+    },
+    Setting {
+        name: "lock on suspend",
+        said: &[
+            "lock on suspend",
+            "locking on suspend",
+            "lock when it sleeps",
+        ],
+        places: &[("org.gnome.desktop.screensaver", "ubuntu-lock-on-suspend")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "screen time limit",
+        said: &["screen time limit", "daily limit", "limit on screen time"],
+        places: &[(SCREEN_TIME, "daily-limit-enabled")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "screen time a day",
+        said: &["screen time a day", "daily screen time"],
+        places: &[(SCREEN_TIME, "daily-limit-seconds")],
+        kind: Kind::Minutes(ALWAYS_SOME),
+    },
+    Setting {
+        name: "gray screen at the limit",
+        said: &["gray screen at the limit", "grey screen at the limit"],
+        places: &[(SCREEN_TIME, "grayscale")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "break reminders",
+        said: &["break reminders", "reminders to take a break"],
+        places: &[("org.gnome.desktop.break-reminders", "selected-breaks")],
+        kind: Kind::Choice(&[
+            ("none", "@as []"),
+            ("eyes", "['eyesight']"),
+            ("moving", "['movement']"),
+            ("both", "['eyesight', 'movement']"),
+        ]),
+    },
+    Setting {
+        name: "network proxy",
+        said: &["network proxy", "proxy server"],
+        places: &[("org.gnome.system.proxy", "mode")],
+        kind: Kind::Choice(&[("none", "'none'"), ("automatic", "'auto'")]),
+    },
+    Setting {
+        name: "block on new USB devices while locked",
+        said: &[
+            "usb block while locked",
+            "blocking new usb devices while locked",
+            "usb protection",
+        ],
+        places: &[("org.gnome.desktop.privacy", "usb-protection")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "deleting temporary files by itself",
+        said: &[
+            "deleting temporary files by itself",
+            "automatic deletion of temporary files",
+            "temporary file cleanup",
+        ],
+        places: &[("org.gnome.desktop.privacy", "remove-old-temp-files")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "error reports",
+        said: &[
+            "error reports",
+            "crash reports",
+            "problem reports",
+            "error reporting",
+        ],
+        places: &[("org.gnome.desktop.privacy", "report-technical-problems")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "camera for apps",
+        said: &["camera for apps", "camera", "webcam", "camera access"],
+        places: &[("org.gnome.desktop.privacy", "disable-camera")],
+        kind: Kind::Switch("false", "true"),
+    },
+    Setting {
+        name: "volume above 100%",
+        said: &[
+            "volume above 100%",
+            "volume over 100%",
+            "volume over 100 percent",
+            "over-amplification",
+            "overamplification",
+        ],
+        places: &[("org.gnome.desktop.sound", "allow-volume-above-100-percent")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "week numbers",
+        said: &[
+            "week numbers",
+            "week numbers in the calendar",
+            "calendar week numbers",
+        ],
+        places: &[("org.gnome.desktop.calendar", "show-weekdate")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "date in the clock",
+        said: &[
+            "date in the clock",
+            "date on the clock",
+            "date in the top bar",
+        ],
+        places: &[(INTERFACE, "clock-show-date")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "keyboard layout for each window",
+        said: &[
+            "keyboard layout for each window",
+            "layout per window",
+            "input source per window",
+        ],
+        places: &[("org.gnome.desktop.input-sources", "per-window")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "touchpad off while typing",
+        said: &[
+            "touchpad off while typing",
+            "touchpad pause while typing",
+            "palm rejection",
+        ],
+        places: &[(TOUCHPAD, "disable-while-typing")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "right click on the touchpad",
+        said: &[
+            "right click on the touchpad",
+            "touchpad right click",
+            "secondary click",
+        ],
+        places: &[(TOUCHPAD, "click-method")],
+        kind: Kind::Choice(&[
+            ("usual", "'default'"),
+            ("two fingers", "'fingers'"),
+            ("corner", "'areas'"),
+        ]),
+    },
+    Setting {
+        name: "time zone by itself",
+        said: &[
+            "time zone by itself",
+            "automatic time zone",
+            "automatic timezone",
+        ],
+        places: &[("org.gnome.desktop.datetime", "automatic-timezone")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "what a new drive starts",
+        said: &[
+            "what a new drive starts",
+            "autorun",
+            "autoplay for drives",
+            "automount programs",
+        ],
+        places: &[("org.gnome.desktop.media-handling", "autorun-never")],
+        kind: Kind::Switch("false", "true"),
+    },
+    Setting {
+        name: "warmth of night light",
+        said: &[
+            "warmth of night light",
+            "night light warmth",
+            "night light color",
+            "night light temperature",
+        ],
+        places: &[(
+            "org.gnome.settings-daemon.plugins.color",
+            "night-light-temperature",
+        )],
+        kind: Kind::Steps(
+            &[
+                ("cool", "uint32 4700"),
+                ("mild", "uint32 3700"),
+                ("usual", "uint32 2700"),
+                ("warm", "uint32 2200"),
+                ("very warm", "uint32 1700"),
+            ],
+            "uint32 2700",
+        ),
     },
 ];
 
@@ -998,7 +1455,294 @@ fn value_named(words: &[String], longer_than: usize) -> Option<Ask> {
     })
 }
 
+/// The same for the settings that are one of several things.
+const SAID_FOR: &[(&str, &str, &str)] = &[
+    ("remind me to rest my eyes", "break reminders", "eyes"),
+    ("remind me to get up and move", "break reminders", "moving"),
+    ("remind me to take breaks", "break reminders", "both"),
+    (
+        "stop reminding me to take breaks",
+        "break reminders",
+        "none",
+    ),
+    ("turn off the network proxy", "network proxy", "none"),
+    (
+        "find the network proxy by itself",
+        "network proxy",
+        "automatic",
+    ),
+];
+
+/// Everything that is said for one of the settings, with the setting and what
+/// it is to be.
+fn said_as() -> impl Iterator<Item = (&'static str, &'static str, To)> {
+    let ways = SAID_AS.iter().cloned();
+    let words = SAID_FOR.iter();
+    ways.chain(words.map(|(said, setting, word)| (*said, *setting, To::Exactly((*word).into()))))
+}
+
 /// Whole sentences that don't name a setting the way the list does.
+/// How people say these, where "make the warmth bigger" is no English.
+const SAID_AS: &[(&str, &str, To)] = &[
+    (
+        "let me press keys one after the other, like ctrl and then c",
+        "sticky keys",
+        To::On,
+    ),
+    (
+        "only count a key that i hold for a moment",
+        "slow keys",
+        To::On,
+    ),
+    (
+        "ignore a key that i press twice by accident",
+        "bounce keys",
+        To::On,
+    ),
+    ("move the mouse with the number keys", "mouse keys", To::On),
+    (
+        "do nothing when i press the windows key",
+        "super key",
+        To::Off,
+    ),
+    (
+        "don't paste when i press the mouse wheel",
+        "middle-click paste",
+        To::Off,
+    ),
+    (
+        "don't let apps know where i am",
+        "location services",
+        To::Off,
+    ),
+    (
+        "move the pointer the same distance at any speed",
+        "mouse acceleration",
+        To::Off,
+    ),
+    (
+        "let the sound go louder than 100%",
+        "volume above 100%",
+        To::On,
+    ),
+    ("don't beep at me", "event sounds", To::Off),
+    (
+        "use the window that the mouse points at",
+        "windows that follow the mouse",
+        To::On,
+    ),
+    (
+        "use a window only after a click on it",
+        "windows that follow the mouse",
+        To::Off,
+    ),
+    (
+        "show all windows when i push the mouse into the corner",
+        "hot corner",
+        To::On,
+    ),
+    (
+        "do nothing when i push the mouse into the corner",
+        "hot corner",
+        To::Off,
+    ),
+    (
+        "make keys repeat faster",
+        "speed of repeating keys",
+        To::More,
+    ),
+    (
+        "make keys repeat slower",
+        "speed of repeating keys",
+        To::Less,
+    ),
+    (
+        "ask what to do when i plug in a usb drive",
+        "what a new drive starts",
+        To::On,
+    ),
+    (
+        "do nothing when i plug in a usb drive",
+        "what a new drive starts",
+        To::Off,
+    ),
+    ("dim the screen when i'm away", "dimming the screen", To::On),
+    (
+        "don't dim the screen when i'm away",
+        "dimming the screen",
+        To::Off,
+    ),
+    ("send error reports", "error reports", To::On),
+    (
+        "have workspaces on all displays",
+        "desktops on the main screen only",
+        To::Off,
+    ),
+    (
+        "have workspaces on the main screen only",
+        "desktops on the main screen only",
+        To::On,
+    ),
+    ("stop sending error reports", "error reports", To::Off),
+    (
+        "remember which files i opened",
+        "list of recent files",
+        To::On,
+    ),
+    (
+        "stop remembering which files i opened",
+        "list of recent files",
+        To::Off,
+    ),
+    (
+        "raise snapped windows together",
+        "snapped windows as a group",
+        To::On,
+    ),
+    (
+        "raise snapped windows one by one",
+        "snapped windows as a group",
+        To::Off,
+    ),
+    (
+        "suggest windows when i snap one",
+        "suggestions while snapping",
+        To::On,
+    ),
+    (
+        "stop suggesting windows when i snap one",
+        "suggestions while snapping",
+        To::Off,
+    ),
+    (
+        "snap windows at the screen edges",
+        "window snapping",
+        To::On,
+    ),
+    (
+        "stop snapping windows at the screen edges",
+        "window snapping",
+        To::Off,
+    ),
+    (
+        "show only apps of this desktop when i switch",
+        "switching within this desktop only",
+        To::On,
+    ),
+    (
+        "show apps of all desktops when i switch",
+        "switching within this desktop only",
+        To::Off,
+    ),
+    (
+        "have desktops on the main screen only",
+        "desktops on the main screen only",
+        To::On,
+    ),
+    (
+        "have desktops on all screens",
+        "desktops on the main screen only",
+        To::Off,
+    ),
+    ("click by hovering", "clicking by hovering", To::On),
+    ("stop clicking by hovering", "clicking by hovering", To::Off),
+    ("beep when caps lock is on", "beep for caps lock", To::On),
+    ("stop beeping for caps lock", "beep for caps lock", To::Off),
+    (
+        "flash the screen in place of a sound",
+        "flash in place of a sound",
+        To::On,
+    ),
+    (
+        "stop flashing the screen for a sound",
+        "flash in place of a sound",
+        To::Off,
+    ),
+    ("always show the scrollbars", "scrollbars in sight", To::On),
+    (
+        "show scrollbars only when i scroll",
+        "scrollbars in sight",
+        To::Off,
+    ),
+    ("let apps use the camera", "camera for apps", To::On),
+    ("keep all apps from the camera", "camera for apps", To::Off),
+    ("lock the screen when it sleeps", "lock on suspend", To::On),
+    (
+        "don't lock the screen when it sleeps",
+        "lock on suspend",
+        To::Off,
+    ),
+    (
+        "save power when the battery is low",
+        "power saver when the battery is low",
+        To::On,
+    ),
+    (
+        "stop saving power when the battery is low",
+        "power saver when the battery is low",
+        To::Off,
+    ),
+    (
+        "pause the touchpad while i type",
+        "touchpad off while typing",
+        To::On,
+    ),
+    (
+        "keep the touchpad on while i type",
+        "touchpad off while typing",
+        To::Off,
+    ),
+    (
+        "add a desktop whenever the last one is used",
+        "desktops that come and go",
+        To::On,
+    ),
+    (
+        "keep the same number of desktops",
+        "desktops that come and go",
+        To::Off,
+    ),
+    ("limit my screen time", "screen time limit", To::On),
+    ("stop limiting my screen time", "screen time limit", To::Off),
+    (
+        "block new usb devices while the screen is locked",
+        "block on new USB devices while locked",
+        To::On,
+    ),
+    (
+        "let new usb devices in while the screen is locked",
+        "block on new USB devices while locked",
+        To::Off,
+    ),
+    ("make night light warmer", "warmth of night light", To::More),
+    ("make night light cooler", "warmth of night light", To::Less),
+    (
+        "give me more time for a double click",
+        "time for a double click",
+        To::More,
+    ),
+    (
+        "give me less time for a double click",
+        "time for a double click",
+        To::Less,
+    ),
+    (
+        "never sleep on battery",
+        "time until it sleeps on battery",
+        To::Off,
+    ),
+    (
+        "never sleep when plugged in",
+        "time until it sleeps when plugged in",
+        To::Off,
+    ),
+    (
+        "lock right when the screen goes dark",
+        "time until the lock",
+        To::Off,
+    ),
+];
+
 const SAYINGS: &[(&str, &str, To)] = &[
     ("the text is too small", "text size", To::More),
     ("the text is too big", "text size", To::Less),
@@ -1120,10 +1864,10 @@ const FILLER: &[&str] = &[
     "everywhere",
 ];
 const MORE: &[&str] = &[
-    "bigger", "larger", "big", "large", "increase", "faster", "huge", "raise",
+    "bigger", "larger", "big", "large", "increase", "faster", "huge", "raise", "longer",
 ];
 const LESS: &[&str] = &[
-    "smaller", "small", "tiny", "decrease", "slower", "reduce", "lower",
+    "smaller", "small", "tiny", "decrease", "slower", "reduce", "lower", "shorter",
 ];
 const USUAL: &[&str] = &["normal", "default", "usual", "reset", "regular"];
 const FLIP: &[&str] = &["reverse", "flip", "invert"];
@@ -1145,8 +1889,12 @@ pub fn understand(words: &[String]) -> Option<Ask> {
     if let Some(corner) = clock_corner(words) {
         return ask("place of the clock", To::Exactly(corner));
     }
-    if let Some((_, setting, to)) = SAYINGS.iter().find(|(saying, ..)| *saying == text) {
-        return ask(setting, to.clone());
+    let sayings = || SAYINGS.iter().cloned().chain(said_as());
+    // "Dont" and "im" are how most people type them.
+    let bare = |said: &str| said.replace('\'', "");
+    let typed = bare(&text);
+    if let Some((_, setting, to)) = sayings().find(|(saying, ..)| bare(saying) == typed) {
+        return ask(setting, to);
     }
     if STAY_ON.contains(&text.as_str()) {
         return ask("screen timeout", To::Exactly("0".into()));
@@ -1283,6 +2031,52 @@ fn with_the_dock(words: &[String]) -> Vec<String> {
     all
 }
 
+/// A change in just the words that [`picked`] has for it. It comes before every
+/// other rule, because "snap windows at the screen edges" takes no picture, and
+/// "set accent color to orange" is no night light.
+pub fn word_for_word(text: &str) -> Option<Ask> {
+    static ALL: OnceLock<HashMap<String, Ask>> = OnceLock::new();
+    let bare = |said: &str| said.to_lowercase().replace(['\'', '\u{2019}'], "");
+    let all = ALL.get_or_init(|| {
+        let mut all = HashMap::new();
+        for setting in SETTINGS {
+            for choice in choices(setting.name, "", "") {
+                let ask = Ask {
+                    setting: setting.name.to_string(),
+                    to: to_be(&choice),
+                };
+                if let Some(said) = in_words(&ask) {
+                    all.insert(bare(&said), ask);
+                }
+            }
+        }
+        for (said, setting, to) in said_as() {
+            let ask = Ask {
+                setting: setting.to_string(),
+                to,
+            };
+            all.insert(bare(said), ask);
+        }
+        all
+    });
+    all.get(&bare(text.trim().trim_end_matches(['.', '!'])))
+        .cloned()
+}
+
+/// What one of the [`choices`] stands for.
+fn to_be(choice: &str) -> To {
+    match choice {
+        "on" => To::On,
+        "off" | "never" | "at once" => To::Off,
+        "bigger" | "longer" | "faster" | "warmer" => To::More,
+        "smaller" | "shorter" | "slower" | "cooler" => To::Less,
+        other => {
+            let bare = other.trim_end_matches(" minutes").trim_end_matches('%');
+            To::Exactly(bare.to_string())
+        }
+    }
+}
+
 /// "Don't show the seconds": the other way around, for what is on or off.
 pub fn forbidden(words: &[String]) -> Option<Ask> {
     if let Some(ask) = understand(words) {
@@ -1320,13 +2114,31 @@ fn read_for(setting: &Setting, name: &str, words: &[String]) -> Option<Ask> {
         })
     };
     let at = find(words, name)?;
-    let rest: Vec<&str> = words[..at]
+    let mut rest: Vec<&str> = words[..at]
         .iter()
         .chain(&words[at + name.split(' ').count()..])
         .map(String::as_str)
         .collect();
 
     let mut to = None;
+    if let Kind::Minutes(_) = setting.kind {
+        let found = (0..rest.len()).find_map(|at| Some((at, minutes_at(&rest[at..])?)));
+        if let Some((at, (minutes, used))) = found {
+            rest.drain(at..at + used);
+            to = Some(To::Exactly(minutes.to_string()));
+        }
+    }
+    // "Two fingers" is one choice, not two words that mean nothing here.
+    if let Kind::Choice(choices) = &setting.kind {
+        for (say, _) in choices.iter().filter(|(say, _)| say.contains(' ')) {
+            let parts: Vec<&str> = say.split(' ').collect();
+            if let Some(at) = rest.windows(parts.len()).position(|some| some == parts) {
+                rest.drain(at..at + parts.len());
+                to = Some(To::Exactly((*say).to_string()));
+                break;
+            }
+        }
+    }
     for word in &rest {
         let number = word.trim_end_matches('%');
         let found = match &setting.kind {
@@ -1336,6 +2148,8 @@ fn read_for(setting: &Setting, name: &str, words: &[String]) -> Option<Ask> {
             Kind::Percent(..) if number.parse::<u32>().is_ok() => {
                 Some(To::Exactly(number.to_string()))
             }
+            Kind::Minutes(_) if *word == "longer" => Some(To::More),
+            Kind::Minutes(_) if *word == "shorter" => Some(To::Less),
             Kind::Switch(..) if FLIP.contains(word) => Some(To::Flip),
             Kind::Percent(..) | Kind::Sizes(_) | Kind::Steps(..) | Kind::Speed
                 if MORE.contains(word) =>
@@ -1457,12 +2271,8 @@ pub fn is_a_switch(words: &[String]) -> Option<bool> {
     Some(matches!(setting.kind, Kind::Switch(..)))
 }
 
-/// How a setting is now, in words, and the change people want most, as a
-/// label and what to say for it.
-pub fn now(
-    name: &str,
-    read: impl Fn(&Place) -> Option<String>,
-) -> Option<(String, Option<(String, String)>)> {
+/// What it is set to, in the words of [`choices`].
+pub fn is_now(name: &str, read: impl Fn(&Place) -> Option<String>) -> Option<String> {
     let setting = SETTINGS.iter().find(|s| s.name == name)?;
     let value = setting.places.iter().find_map(|(schema, key)| {
         read(&Place::Setting {
@@ -1470,7 +2280,17 @@ pub fn now(
             key: key.to_string(),
         })
     })?;
-    let words = setting.kind.in_words(&value);
+    Some(setting.kind.in_words(&value))
+}
+
+/// How a setting is now, in words, and the change people want most, as a
+/// label and what to say for it.
+pub fn now(
+    name: &str,
+    read: impl Fn(&Place) -> Option<String>,
+) -> Option<(String, Option<(String, String)>)> {
+    let setting = SETTINGS.iter().find(|s| s.name == name)?;
+    let words = is_now(name, read)?;
     let called = setting.said[0];
     let change = match &setting.kind {
         Kind::Switch(..) if words == "on" => Some((
@@ -1485,7 +2305,7 @@ pub fn now(
             Some(("Bigger".to_string(), format!("make the {called} bigger")))
         }
         Kind::Speed => Some(("Faster".to_string(), format!("make the {called} faster"))),
-        Kind::Choice(_) | Kind::Minutes => None,
+        Kind::Choice(_) | Kind::Minutes(_) => None,
     };
     let mut says = match &setting.kind {
         Kind::Switch(..) => t!("preferences.is", name = name, words = words),
@@ -1521,15 +2341,27 @@ pub fn from_model(target: &str) -> Option<Ask> {
 /// How to ask for this change, when that would be understood.
 pub fn in_words(ask: &Ask) -> Option<String> {
     let setting = SETTINGS.iter().find(|s| s.name == ask.setting)?;
+    let same = |(_, name, to): &(&str, &str, To)| *name == setting.name && *to == ask.to;
+    if let Some((said, ..)) = said_as().find(same) {
+        return Some(said.to_string());
+    }
     let way = |said: &&str| {
         Some(match (&ask.to, &setting.kind) {
             (To::On, _) => format!("turn {said} on"),
             (To::Off, _) => format!("turn {said} off"),
+            (To::More, Kind::Minutes(_)) => format!("make the {said} longer"),
+            (To::Less, Kind::Minutes(_)) => format!("make the {said} shorter"),
             (To::More, Kind::Speed) => format!("make the {said} faster"),
             (To::Less, Kind::Speed) => format!("make the {said} slower"),
             (To::More, _) => format!("make the {said} bigger"),
             (To::Less, _) => format!("make the {said} smaller"),
-            (To::Exactly(to), Kind::Minutes) => format!("set {said} to {to} minutes"),
+            (To::Exactly(to), Kind::Minutes(_)) => match to.parse::<u32>() {
+                // "3 hours" and not "180 minutes".
+                Ok(minutes) if minutes >= 60 && minutes % 60 == 0 => {
+                    format!("set {said} to {}", how_long(minutes))
+                }
+                _ => format!("set {said} to {to} minutes"),
+            },
             (To::Exactly(to), Kind::Percent(..)) => format!("set {said} to {to}%"),
             (To::Exactly(to), _) => format!("set {said} to {to}"),
             (To::Flip | To::Usual | To::Times(_), _) => return None,
@@ -1616,7 +2448,7 @@ pub fn every_way() -> Vec<(String, Vec<String>)> {
             Kind::Percent(..) | Kind::Sizes(_) | Kind::Steps(..) | Kind::Speed => {
                 vec![To::More, To::Less]
             }
-            Kind::Minutes => Vec::new(),
+            Kind::Minutes(_) => Vec::new(),
         };
         for to in ways {
             let ask = Ask {
@@ -1639,21 +2471,307 @@ pub fn every_way() -> Vec<(String, Vec<String>)> {
     all
 }
 
+/// Whether two words are one, however each ends: "dim" and "dimming", "warmer"
+/// and "warmth".
+fn same_root(a: &str, b: &str) -> bool {
+    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    let bare = short.trim_end_matches(['s', 'e', 'y']);
+    let alike = a.chars().zip(b.chars()).take_while(|(a, b)| a == b).count();
+    let after = |word: &str| word.chars().count() - alike;
+    a == b
+        || bare.len() >= 3 && long.starts_with(bare) && long.len() - bare.len() <= 4
+        || alike >= 4 && after(a) <= 2 && after(b) <= 2
+}
+
+/// The words that say which setting it is, and not only what to do with it.
+fn telling(text: &str) -> Vec<String> {
+    const SMALL: &[&str] = &[
+        "for", "from", "when", "what", "which", "this", "that", "your", "you", "not", "don't",
+        "dont", "never", "always", "only", "its", "are", "can", "could", "does", "until", "after",
+        "before", "than", "then", "more", "less", "computer", "setting", "settings", "ubuntu",
+        "itself", "one", "place", "things", "way", "get", "open", "opens", "take", "takes", "want",
+        "out", "off",
+    ];
+    text.to_lowercase()
+        .replace('\u{2019}', "'")
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| w.len() > 2 && !FILLER.contains(w) && !SMALL.contains(w))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The settings that this sentence may be about, each with what it can be, as
+/// requests that are understood. Empty when what it was taken for says all of
+/// it already.
+///
+/// `near` are settings that lie close to it in meaning, closest first.
+pub fn ones_about(text: &str, taken_for: &str, near: &[&str]) -> Vec<&'static str> {
+    const SETTINGS_SHOWN: usize = 7;
+    let said = telling(text);
+    let taken = telling(taken_for);
+    let in_any = |word: &String, all: &[String]| all.iter().any(|other| same_root(word, other));
+    let nothing_new = said.iter().all(|word| in_any(word, &taken));
+    // A word that many settings have says little about which one it is.
+    let names: Vec<Vec<Vec<String>>> = SETTINGS
+        .iter()
+        .map(|s| {
+            let as_said = said_as().filter(|(_, name, _)| *name == s.name);
+            let as_said = as_said.map(|(said, ..)| said);
+            let all = s.said.iter().copied().chain([s.name]).chain(as_said);
+            all.map(telling).collect()
+        })
+        .collect();
+    let weight = |word: &String| {
+        let with = names.iter().filter(|s| s.iter().any(|n| in_any(word, n)));
+        1.0 / with.count().max(1) as f64
+    };
+    let score = |setting: &Vec<Vec<String>>| -> f64 {
+        let of = |name: &Vec<String>| {
+            let hits: Vec<&String> = name.iter().filter(|w| in_any(w, &said)).collect();
+            // Half of a name is enough when no other setting has that word.
+            let own = hits.iter().any(|word| weight(word) >= 1.0);
+            let half = hits.len() * 2 == name.len();
+            match !hits.is_empty() && (hits.len() * 2 > name.len() || half && own) {
+                true => hits.into_iter().map(weight).sum::<f64>(),
+                false => 0.0,
+            }
+        };
+        setting.iter().map(of).fold(0.0, f64::max)
+    };
+    let mut order: Vec<(f64, &Setting)> = names.iter().map(score).zip(SETTINGS).collect();
+    order.retain(|(score, _)| *score > 0.0);
+    order.sort_by(|a, b| b.0.total_cmp(&a.0));
+    // "Turn off the screen after 10 minutes" names a setting by all of it.
+    let whole = forbidden(&split(text));
+    if let Some(ask) = &whole {
+        order.retain(|(_, setting)| setting.name != ask.setting);
+        let named = SETTINGS.iter().find(|setting| setting.name == ask.setting);
+        order.splice(0..0, named.map(|setting| (1.0, setting)));
+    }
+    // One by its words, one by its meaning, and so on.
+    let by_words: Vec<&Setting> = order.into_iter().map(|(_, setting)| setting).collect();
+    let by_meaning = near
+        .iter()
+        .filter_map(|name| SETTINGS.iter().find(|s| s.name == *name));
+    let by_meaning: Vec<&Setting> = by_meaning.collect();
+    let mut order: Vec<&Setting> = Vec::new();
+    for at in 0..by_words.len().max(by_meaning.len()) {
+        for one in [by_words.get(at), by_meaning.get(at)].into_iter().flatten() {
+            if !order.iter().any(|there| there.name == one.name) {
+                order.push(one);
+            }
+        }
+    }
+    // "Turn off the touchpad while I type" says more of "touchpad pause while
+    // typing" than of "touchpad".
+    let of = |setting: &Setting| telling(setting.name);
+    let says_more = |one: &Setting, than: &Setting| {
+        let (one, than) = (of(one), of(than));
+        let mut more = one.iter().filter(|word| !in_any(word, &than));
+        one.len() > than.len()
+            && than.iter().all(|word| in_any(word, &one))
+            && more.any(|word| in_any(word, &said))
+    };
+    let there = order.clone();
+    order.retain(|one| !there.iter().any(|other| says_more(other, one)));
+    let Some(first) = order.first() else {
+        return Vec::new();
+    };
+    // Read right the first time.
+    let asked = forbidden(&split(taken_for));
+    if asked.is_some_and(|ask| ask.setting == first.name) {
+        return Vec::new();
+    }
+    if nothing_new && whole.is_none() && near.is_empty() {
+        return Vec::new();
+    }
+    let order = order.into_iter().take(SETTINGS_SHOWN);
+    order.map(|setting| setting.name).collect()
+}
+
+/// A sentence that asks for a setting as it stands, in words that are
+/// understood.
+pub fn as_it_stands(text: &str) -> Option<String> {
+    let ask = word_for_word(text).or_else(|| forbidden(&split(text)))?;
+    in_words(&ask)
+}
+
+/// "Go to sleep after 20 minutes on battery": how long, for a setting that is
+/// a time.
+pub fn with_their_time(name: &str, text: &str) -> Option<String> {
+    let setting = SETTINGS.iter().find(|s| s.name == name)?;
+    let is_a_time = matches!(setting.kind, Kind::Minutes(_));
+    let (minutes, _) = amounts(text);
+    let choice = minutes.filter(|_| is_a_time)?;
+    picked(name, &format!("{} minutes", choice))
+}
+
+/// What to say when it is so already.
+pub fn is_so_already(name: &str, now: &str) -> String {
+    match said_plainly(name) && now != "none" {
+        true => t!("preferences.the_is_already", name = name, now = now),
+        false => t!("preferences.is_so_already", name = name, now = now),
+    }
+}
+
+/// How long and how many, when they said it: "10 minutes", "80%".
+fn amounts(text: &str) -> (Option<u32>, Option<u32>) {
+    let low = text.to_lowercase();
+    let words: Vec<&str> = low.split_whitespace().collect();
+    let minutes = (0..words.len()).find_map(|at| minutes_at(&words[at..]));
+    let number = words
+        .iter()
+        .find_map(|w| w.trim_end_matches('%').parse::<u32>().ok());
+    (minutes.map(|(minutes, _)| minutes), number)
+}
+
+/// What can be picked for this setting, for somebody who said this. What it
+/// already is can't be what they want.
+pub fn choices(name: &str, text: &str, now: &str) -> Vec<String> {
+    let Some(setting) = SETTINGS.iter().find(|s| s.name == name) else {
+        return Vec::new();
+    };
+    let own = |all: &[&str]| all.iter().map(|one| one.to_string()).collect::<Vec<_>>();
+    match (&setting.kind, amounts(text)) {
+        (Kind::Switch(..), _) => own(&["on", "off"]),
+        (Kind::Choice(choices), _) => {
+            let others = choices.iter().filter(|(say, _)| *say != now);
+            others.map(|(say, _)| say.to_string()).collect()
+        }
+        (Kind::Minutes(ALWAYS_SOME), (None, _)) => own(&["longer", "shorter"]),
+        // They said how long, so that's how long.
+        (Kind::Minutes(_), (Some(minutes), _)) => vec![format!("{} minutes", minutes)],
+        (Kind::Minutes(least), _) => own(&["longer", "shorter", least]),
+        (Kind::Percent(..), (_, Some(number))) => vec![format!("{number}%")],
+        (Kind::Speed, _) => own(&["faster", "slower"]),
+        _ => {
+            let of = |word: &str| name.split(' ').any(|w| w == word);
+            own(match name {
+                _ if of("speed") => &["faster", "slower"],
+                _ if of("time") => &["longer", "shorter"],
+                _ if of("warmth") => &["warmer", "cooler"],
+                _ => &["bigger", "smaller"],
+            })
+        }
+    }
+}
+
+/// The request for one of its [`choices`].
+pub fn picked(name: &str, choice: &str) -> Option<String> {
+    if (name, choice) == ("screen timeout", "never") {
+        return STAY_ON.first().map(|say| say.to_string());
+    }
+    in_words(&Ask {
+        setting: name.to_string(),
+        to: to_be(choice),
+    })
+}
+
+/// "Block", "let", "never": how the sentences for a setting begin.
+pub fn starts_like_an_order(text: &str) -> bool {
+    let low = text.trim().to_lowercase().replace(['\'', '\u{2019}'], "");
+    let first = low.split_whitespace().next().unwrap_or_default();
+    let of_these = |said: &str| {
+        let said = said.replace('\'', "");
+        said.split(' ').next() == Some(first)
+    };
+    ["never", "always", "only"].contains(&first) || said_as().any(|(said, ..)| of_these(said))
+}
+
+/// The sentence that people say for one of its [`choices`], where there is one.
+pub fn said_for(name: &str, choice: &str) -> Option<String> {
+    let wanted = to_be(choice);
+    said_as()
+        .find(|(_, setting, to)| *setting == name && *to == wanted)
+        .map(|(said, ..)| said.to_string())
+}
+
+/// "Never lock the screen by itself", in words without what ends a sentence.
+fn split(text: &str) -> Vec<String> {
+    let low = text.trim_end_matches(['.', '!']).to_lowercase();
+    low.split_whitespace().map(str::to_string).collect()
+}
+
+/// What each setting is called, and how people say it.
+pub fn tellings() -> impl Iterator<Item = (&'static str, &'static str)> {
+    SETTINGS.iter().flat_map(|setting| {
+        let as_said = said_as().filter(|(_, name, _)| *name == setting.name);
+        let as_said = as_said.map(|(said, ..)| said);
+        let names = std::iter::once(setting.name).chain(setting.said.iter().copied());
+        let about = what_they_do::of(setting.name);
+        let all = names.chain(as_said).chain(about);
+        all.map(|said| (setting.name, said))
+    })
+}
+
+/// Whether it asks for a setting as it stands, or every word of some name is in
+/// there, and it takes more than one to say it.
+pub fn names_one(text: &str) -> bool {
+    if forbidden(&split(text)).is_some() {
+        return true;
+    }
+    let said = telling(text);
+    SETTINGS.iter().flat_map(|s| s.said).any(|name| {
+        let name = telling(name);
+        let there = |word: &String| said.iter().any(|other| same_root(word, other));
+        name.len() > 1 && name.iter().all(there)
+    })
+}
+
+/// What stands where when a setting is one of its [`choices`]. "Bigger" is no
+/// value by itself.
+pub fn set_to(name: &str, choice: &str) -> Vec<(&'static str, &'static str, String)> {
+    let Some(setting) = SETTINGS.iter().find(|s| s.name == name) else {
+        return Vec::new();
+    };
+    let to = to_be(choice);
+    if matches!(to, To::More | To::Less) {
+        return Vec::new();
+    }
+    let places = setting.places.iter();
+    places
+        .filter_map(|(schema, key)| {
+            let value = setting.kind.value(&to, "uint32 0").ok()?;
+            Some((*schema, *key, value))
+        })
+        .collect()
+}
+
+/// Where each setting is kept, and a value that it can have.
+pub fn every_place() -> Vec<(&'static str, &'static str, String)> {
+    let all = SETTINGS.iter().flat_map(|setting| {
+        let value = match &setting.kind {
+            Kind::Switch(_, off) => (*off).to_string(),
+            Kind::Choice(choices) => choices[0].1.to_string(),
+            Kind::Steps(_, usual) => (*usual).to_string(),
+            Kind::Percent(.., usual) => usual.to_string(),
+            Kind::Speed => "0.0".to_string(),
+            Kind::Sizes(sizes) => sizes[0].to_string(),
+            Kind::Minutes(_) => "300".to_string(),
+        };
+        let places = setting.places.iter();
+        places.map(move |(schema, key)| (*schema, *key, value.clone()))
+    });
+    all.collect()
+}
+
 /// What can be changed by asking: a name, and how to say it.
 pub fn all() -> Vec<(&'static str, String)> {
     let mut all: Vec<(&'static str, String)> = SETTINGS
         .iter()
         .map(|setting| {
             let said = setting.said[0];
-            let example = match &setting.kind {
-                Kind::Switch(..) => format!("turn {said} on"),
-                Kind::Choice(choices) => format!("set {said} to {}", choices[0].0),
-                Kind::Percent(..) | Kind::Sizes(_) | Kind::Steps(..) => {
-                    format!("make the {said} bigger")
-                }
-                Kind::Speed => format!("make the {said} faster"),
-                Kind::Minutes => format!("set {said} to 10 minutes"),
+            let to = match &setting.kind {
+                Kind::Switch(..) => To::On,
+                Kind::Choice(choices) => To::Exactly(choices[0].0.into()),
+                Kind::Minutes(_) => To::Exactly("10".into()),
+                _ => To::More,
             };
+            let ask = Ask {
+                setting: setting.name.into(),
+                to,
+            };
+            let example = in_words(&ask).unwrap_or_else(|| said.to_string());
             (setting.name, example)
         })
         .collect();
@@ -1691,24 +2809,47 @@ fn screen_off_after(words: &[String]) -> Option<u32> {
     let text = words.join(" ");
     // Ubuntu locks when the screen goes off, so these are one wish.
     let ways = [" off", "timeout", "lock", "sleep", "blank"];
-    if !text.contains("screen") || !ways.iter().any(|way| text.contains(way)) {
+    if !text.contains("screen")
+        || text.contains("delay")
+        || !ways.iter().any(|way| text.contains(way))
+    {
         return None;
     }
     let at = words.iter().position(|w| w == "after" || w == "to")?;
-    let number: u32 = match words.get(at + 1)?.as_str() {
-        "an" | "one" => 1,
+    let words: Vec<&str> = words[at + 1..].iter().map(String::as_str).collect();
+    let (minutes, used) = minutes_at(&words)?;
+    (used == words.len()).then_some(minutes)
+}
+
+/// "10 minutes", "an hour": how many minutes, and how many words say it.
+fn minutes_at(words: &[&str]) -> Option<(u32, usize)> {
+    // "Half an hour", "a quarter of an hour", "a quarter hour".
+    let start = usize::from(matches!(words, ["a", "half" | "quarter", ..]));
+    let part = match words.get(start) {
+        Some(&"half") => 30,
+        Some(&"quarter") => 15,
+        _ => 0,
+    };
+    if part > 0 {
+        let rest = &words[start + 1..];
+        let filler = rest.iter().take_while(|w| ["of", "an"].contains(w)).count();
+        let is_hour = rest.get(filler) == Some(&"hour");
+        return is_hour.then_some((part, start + 2 + filler));
+    }
+    let number: u32 = match *words.first()? {
+        "a" | "an" | "one" => 1,
         "five" => 5,
         "ten" => 10,
         "fifteen" => 15,
         "thirty" => 30,
         word => word.parse().ok()?,
     };
-    match words.get(at + 2).map(String::as_str) {
-        Some("minute" | "minutes") if words.len() == at + 3 => Some(number),
-        Some("hour" | "hours") if words.len() == at + 3 => Some(number * 60),
-        _ => None,
-    }
-    .filter(|minutes| (1..=720).contains(minutes))
+    let minutes = match *words.get(1)? {
+        "minute" | "minutes" => number,
+        "hour" | "hours" => number.checked_mul(60)?,
+        _ => return None,
+    };
+    (1..=720).contains(&minutes).then_some((minutes, 2))
 }
 
 /// Minutes the way people say them: "2 hours", "an hour and a half".
@@ -1736,8 +2877,18 @@ fn find(words: &[String], name: &str) -> Option<usize> {
         .position(|window| window.iter().zip(&name).all(|(a, b)| a == b))
 }
 
+/// What a time is that is never none.
+const ALWAYS_SOME: &str = "always some";
+
 impl Kind {
     /// The value to write, given what is there now.
+    fn least(&self) -> &'static str {
+        match self {
+            Kind::Minutes(least) => least,
+            _ => "",
+        }
+    }
+
     fn value(&self, to: &To, now: &str) -> Result<String, String> {
         let number = || {
             now.rsplit(' ')
@@ -1746,6 +2897,11 @@ impl Kind {
                 .unwrap_or_default()
         };
         let no = || Err("that isn't a value it can have".to_string());
+        // The desktop has two kinds of whole numbers, and says which one it is.
+        let seconds = |seconds: u32| match now.parse::<i32>() {
+            Ok(_) => seconds.to_string(),
+            Err(_) => format!("uint32 {seconds}"),
+        };
         Ok(match (self, to) {
             (Kind::Switch(on, _), To::On) => on.to_string(),
             (Kind::Switch(_, off), To::Off) => off.to_string(),
@@ -1822,12 +2978,25 @@ impl Kind {
                     _ => return no(),
                 }
             }
-            (Kind::Minutes, To::Exactly(minutes)) => match minutes.parse::<u32>() {
-                Ok(minutes) if minutes <= 720 => format!("uint32 {}", minutes * 60),
+            (Kind::Minutes(_), To::Exactly(minutes)) => match minutes.parse::<u32>() {
+                Ok(minutes) if minutes <= 720 => seconds(minutes * 60),
                 _ => return no(),
             },
-            (Kind::Minutes, To::Off) => "uint32 0".to_string(),
-            (Kind::Minutes, To::Usual) => "uint32 300".to_string(),
+            (Kind::Minutes(ALWAYS_SOME), To::Off) => return no(),
+            (Kind::Minutes(_), To::Off) => seconds(0),
+            (Kind::Minutes(_), To::More | To::Less) => {
+                let now = number() as u32;
+                match to {
+                    // "Never" is as long as it gets.
+                    To::More if now == 0 && self.least() == "never" => seconds(0),
+                    To::More => seconds((now * 2).clamp(60, 43_200)),
+                    _ if now == 0 => seconds(600),
+                    _ => seconds((now / 2).max(60)),
+                }
+            }
+            (Kind::Minutes("never"), To::Usual) => seconds(300),
+            (Kind::Minutes(ALWAYS_SOME), To::Usual) => seconds(28_800),
+            (Kind::Minutes(_), To::Usual) => seconds(0),
             _ => return no(),
         })
     }
@@ -1840,7 +3009,7 @@ impl Kind {
                 .iter()
                 .rev()
                 .find(|(_, v)| *v == value)
-                .map_or(value, |(say, _)| say)
+                .map_or(value.trim_matches('\''), |(say, _)| say)
                 .to_string(),
             Kind::Percent(..) => {
                 let share = value.parse::<f64>().unwrap_or(1.0);
@@ -1851,8 +3020,8 @@ impl Kind {
                 speed => format!("{:+}%", (speed * 100.0).round()),
             },
             Kind::Sizes(_) => value.to_string(),
-            Kind::Minutes => match value.trim_start_matches("uint32 ").parse::<u32>() {
-                Ok(0) => "never".to_string(),
+            Kind::Minutes(none) => match value.trim_start_matches("uint32 ").parse::<u32>() {
+                Ok(0) => none.to_string(),
                 Ok(seconds) => how_long(seconds / 60),
                 Err(_) => value.to_string(),
             },
@@ -1940,6 +3109,14 @@ impl Hand<'_> {
                 name = setting.name
             ));
         };
+        // A limit of three hours counts for nothing while there is no limit.
+        if setting.kind.least() == ALWAYS_SOME && done.failed.is_empty() {
+            let limit = Place::Setting {
+                schema: SCREEN_TIME.to_string(),
+                key: "daily-limit-enabled".to_string(),
+            };
+            self.set("screen time limit", limit, "true".to_string(), &mut done);
+        }
         if done.set.is_empty() {
             if !done.failed.is_empty() {
                 return Err(t!("preferences.the_didnt_change", name = setting.name));
@@ -1947,11 +3124,7 @@ impl Hand<'_> {
             done.says = if setting.name == "what the time opens" {
                 t!("preferences.the_time_opens_that_already").into()
             } else {
-                t!(
-                    "preferences.the_is_already",
-                    name = setting.name,
-                    now = setting.kind.in_words(&now)
-                )
+                is_so_already(setting.name, &setting.kind.in_words(&now))
             };
         } else {
             done.says = say(setting, &now);
@@ -2154,8 +3327,23 @@ fn say(setting: &Setting, value: &str) -> String {
         ) => {
             t!("preferences.are_now", name = capital(name), value = value)
         }
-        (name, value) => t!("preferences.the_is_now", name = name, value = value),
+        (name, value) if said_plainly(name) => {
+            t!("preferences.the_is_now", name = name, value = value)
+        }
+        (name, value) => {
+            t!("preferences.now_so", name = capital(name), value = value)
+        }
     }
+}
+
+/// "The night light is on" is how people talk, and "the week numbers is on"
+/// isn't.
+fn said_plainly(name: &str) -> bool {
+    let first = name.split(' ').next().unwrap_or_default();
+    name.split(' ').count() <= 3
+        && !name.ends_with('s')
+        && !first.ends_with("ing")
+        && !first.ends_with('s')
 }
 
 fn capital(name: &str) -> String {
@@ -2295,7 +3483,10 @@ mod tests {
         assert_eq!(sizes.value(&twice, "24").unwrap(), "48");
         assert_eq!(sizes.value(&half, "96").unwrap(), "48");
         // Half an hour is no half of anything here.
-        assert_eq!(said("turn off the screen after half an hour"), None);
+        assert_eq!(
+            said("turn off the screen after half an hour"),
+            Some(("screen timeout".into(), To::Exactly("30".into())))
+        );
         assert_eq!(said("lock the screen after an hour and a half"), None);
         assert_eq!(said("double click"), None);
         assert_eq!(said("make it twice as nice"), None);
@@ -2430,7 +3621,7 @@ mod tests {
         assert_eq!(pointer.value(&To::More, "24").unwrap(), "32");
         assert_eq!(pointer.value(&To::Less, "24").unwrap(), "24");
         assert_eq!(
-            Kind::Minutes
+            Kind::Minutes("never")
                 .value(&To::Exactly("10".into()), "uint32 300")
                 .unwrap(),
             "uint32 600"
@@ -2444,7 +3635,7 @@ mod tests {
         let mut page = String::from(
             "# Settings you can change by asking\n\nMade from the code by a test. TalkOS changes \
              these by itself, and \"undo\" puts them back. For everything else it opens the right \
-             page of Ubuntu's own Settings: \"change my time zone\", \"add a printer\".\n\n\
+             page of Ubuntu's own Settings: \"change the language\", \"add a printer\".\n\n\
              | Setting | For example |\n| --- | --- |\n",
         );
         for (name, example) in all() {
@@ -2474,6 +3665,63 @@ mod tests {
             .map(|s| s.name)
             .collect();
         assert!(without.is_empty(), "{without:?}");
+    }
+
+    #[test]
+    fn the_words_lead_to_what_they_are_about() {
+        for (text, taken_for, way) in [
+            (
+                "dont dim the display while i read",
+                "make the screen brighter",
+                "dimming the screen",
+            ),
+            (
+                "warmer night light please",
+                "turn on night light",
+                "warmth of night light",
+            ),
+            (
+                "go to sleep after 15 minutes on battery",
+                "put the computer to sleep",
+                "time until it sleeps on battery",
+            ),
+        ] {
+            let ones = ones_about(text, taken_for, &[]);
+            assert!(ones.contains(&way), "{text}: {ones:?}");
+        }
+        for (text, taken_for) in [
+            ("turn off the night light", "turn off night light"),
+            ("open the calendar", "open the calendar"),
+            ("play some jazz", "play music"),
+        ] {
+            assert_eq!(
+                ones_about(text, taken_for, &[]),
+                Vec::<&str>::new(),
+                "{text}"
+            );
+        }
+    }
+
+    /// Whatever is picked from the list is a request that works.
+    #[test]
+    fn every_choice_is_understood() {
+        let mut wrong = Vec::new();
+        for setting in SETTINGS {
+            assert!(what_they_do::of(setting.name).is_some(), "{}", setting.name);
+            for text in ["it bothers me", "for 10 minutes"] {
+                for choice in choices(setting.name, text, "") {
+                    let request = picked(setting.name, &choice);
+                    let of = request.as_deref().and_then(said).map(|(name, _)| name);
+                    if of.as_deref() != Some(setting.name) {
+                        wrong.push(format!("{}: {choice} is {request:?}", setting.name));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        for (name, _) in what_they_do::all() {
+            assert!(SETTINGS.iter().any(|s| s.name == name), "{name}");
+        }
     }
 
     #[test]

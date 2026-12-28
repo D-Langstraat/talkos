@@ -13,6 +13,7 @@ pub mod panels;
 pub mod pieces;
 pub mod players;
 pub mod preferences;
+pub mod what_they_do;
 
 use std::sync::Arc;
 
