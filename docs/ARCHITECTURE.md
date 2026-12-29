@@ -10,18 +10,39 @@ Everything TalkOS can do lives in one type, `Assistant`, in `talkos-core/src/cor
 
 ## The path of a request
 
-1. **What needs no reading.** A command typed as Bash, a plain sum, a button, and the answer to a question that was just asked.
-2. **Their own words** (`ways/`). A sentence that was understood before, word for word, does the same again and no model is asked. TalkOS starts with none of these.
-3. **The model reads the whole sentence** (`front.rs`), with the lines before it and with what words of theirs stood for. It says what kind of sentence it is and puts an order in words that TalkOS knows. It can't invent one. No rule acts before it on a few words that it happens to know.
-4. **Whether to ask** (`ambiguity.rs`), decided in one function and by nothing else. The first that fits: what can't be undone is always asked about, what was taught is done, what was named is done, a small detail is picked and said, and anything else is asked about once, with a guess in the question. The model has no say in it. Three yeses in a row to one kind of question end that kind of question, and one correction brings it back.
-5. **The skills** do it, each with its own checks. What the sentence asks to know is answered from the computer, and the model may ask for facts first (`lookups.rs`): a sum, the programs that are here, what is known of this computer.
-6. **Conversation** with the local model, or the cloud if that is on.
+1. **What leaves nothing to guess** (`straight.rs`). A command typed as Bash, a plain sum, a button, the menu, a key, the answer to a question that is open, a private chat, and the wish to be asked before the cloud.
+2. **Their own words** (`ways/`, `shortcuts.rs`). A phrase that they taught, or that led somewhere before, word for word, does the same again and no model is asked. TalkOS starts with none of these.
+3. **The AI** gets everything else as it was typed, with the whole chat and the tools (`with_tools.rs`). It can be the model on this computer or the one in the cloud. The way is the same.
+4. **The tools.** `do_it` takes one exact order in the words that TalkOS knows, the same words that stand on a button. An order that isn't known comes back with the ones that lie near. The other tools look something up, read, calculate, write a file or run a command.
+5. **The checks** stand behind all of it, whoever asked: what a command would do, what can be undone, what leaves the computer, what is secret, which folders are closed. What an answer claims to have done is held against what ran.
 
-What came of a guess is kept: a yes and what nobody objected to as this person's way to say it, a no as what it doesn't mean. "Why did you ask me that?" gets the reason that decided it.
+What was done and nobody objected to is kept as this person's way to say it, and a no as what it doesn't mean.
 
-Without a model on the computer, the rules (`understand.rs`, `sense.rs`, `manner.rs`) make a guess, and it is only offered with a button.
+### Why the rules went
 
-TalkOS learns people, and not the other way around. So a request that goes wrong is never fixed by adding its wording to a list. `talkos-core/tests/people` holds made-up people with their own words, files and apps, written by a language model that never saw the code. Most of them are for counting only: the test says how many of their requests come out right and shows none of them.
+Between the line and the AI there once was a long row of rules that guessed from a few words what somebody wanted. That was right for its time. The models that fit on an ordinary computer were small, one of them could not be trusted with an order, and a rule answers at once.
+
+They had a price. Each rule knew only the words that its author had thought of. It took what it half understood, and with that it took the line away from the one who would have understood all of it. A rule for one more wording made the next one more likely to step in where it had no business. So the rows grew, and people still had to find the right words.
+
+What the rules did well is still here, in four places:
+
+- **Tools.** What a rule knew about this computer is something the AI can ask for or do.
+- **Exact orders.** The words on a button, in the menu and in a tool are a language with one meaning for each sentence, and nobody has to learn it. A sentence with words in it that an order makes no use of is no order.
+- **Learned phrases.** What somebody means by their own words comes from them, and not from a list.
+- **One safety check** behind everything, in place of caution spread over many rules.
+
+A skill returns data and steps, never the final reply. Whoever has the whole chat in front of them writes the answer. A new skill is a tool with a name, a purpose and what it takes. It never looks at what was typed.
+
+### Without an AI
+
+`without_an_ai.rs` is for a computer with no model, or with one that can only talk. It doesn't pretend to understand:
+
+- An exact order that only shows something is done.
+- An exact order that changes something is put as a question, and nothing happens before the yes.
+- A question goes to the model that can talk. It has no tools and says so.
+- Otherwise there is one plain sentence, with the nearest orders as buttons.
+
+TalkOS learns people, and not the other way around. So a request that goes wrong is never fixed by adding its wording to a list. What helps is a better tool, or a better word on what a tool is for.
 
 ## Commands
 
@@ -39,7 +60,7 @@ A command that someone asked for runs on a terminal of its own, so it can ask ba
 
 `exec/how_far.rs` compares what Bash started with what was asked, so a command that ended halfway says what went through and what never began. `exec/packages.rs` reads the numbers that Ubuntu's package tools print. How an update ended comes from those and from the exit code, never from a model.
 
-For a goal that takes several steps, `work.rs` lets the model propose one command at a time and see the real result, up to a fixed number of steps.
+For a goal that takes several steps the AI runs one command at a time and sees the real result, up to a fixed number of steps. `work.rs` holds each step against the checks above and keeps the way back.
 
 ## Things done without a model
 
@@ -51,7 +72,6 @@ For a goal that takes several steps, `work.rs` lets the model propose one comman
 | Opening apps and files, and seeing that a window comes | `launch.rs` |
 | Apps, files and sites that open together | `setups.rs` |
 | "Recommend a song", "play something quiet": picked from what is there | `suggest.rs` |
-| What a model offers in its own words, made real or left out | `offers.rs` |
 | Music, films and shows by name | `playing.rs`, and `files/media.rs` reads what files are called |
 | Small everyday asks: lists, timers, units, dates, time elsewhere, tidying, the trash, web search | `everyday.rs` |
 | Old chats brought in from Claude or ChatGPT, and forgotten again | `old_chats.rs` |
@@ -98,7 +118,9 @@ Search by meaning uses a small embedding model and an HNSW index (`hnsw.rs`), jo
 
 `gate.rs` is the only way out. Sending needs a `Permit` that only the gate can make, so code that skips it doesn't compile. The gate asks before personal material leaves, unless the person chose the cloud for all of it, removes secrets and names, writes down every word it is about to send, and sends nothing if it can't write it down.
 
-Looking something up is the last step, after the built-in answers, what is on this computer and the model here. `sure.rs` asks the model again before a name, a year or a number of its own is believed, because a small model makes those up, and what it made up comes out different each time. `looked_up.rs` then offers to look in an encyclopedia and shows the few words that would go out. Names, files, saved facts and anything else of the person are never among them. `encyclopedia.rs` is the only part that connects. What it reads is material for one answer and nothing else: it can't run, change, open or save anything.
+`stays_here/` is the last look at everything on its way out, older turns too. It reads the files on this computer that hold secrets (known places, and whatever is named like one in any folder of the home) and compares the text with what stands in them, so `grep -r`, `cat *`, a copy under another name or an archive bring nothing out either. The values are kept only in memory, as salted hashes. When such a file changes or a new one appears, the next question already knows. What it can't catch: a password in the middle of an ordinary note that never calls it one, a text that was turned around or cut in pieces, an ordinary word printed among others, and words on a photo.
+
+Looking something up is the last step, after the built-in answers, what is on this computer and the model here. `looked_up.rs` offers to look in an encyclopedia and shows the few words that would go out. Names, files, saved facts and anything else of the person are never among them. `encyclopedia.rs` is the only part that connects. What it reads is material for one answer and nothing else: it can't run, change, open or save anything.
 
 A question for the cloud is built twice. The version for the model here has what TalkOS knows about the person, their name, earlier chats and everything said so far. The one that leaves has none of that, only the question and what was said while the cloud was on.
 
@@ -106,7 +128,7 @@ Who thinks is one choice (`brain.rs`). `cloud`: the cloud does all of it, and th
 
 ## Taught words
 
-`shortcuts.rs` keeps what words of theirs stand for, one step below the other. `taught.rs` reads what they say about it later: the model writes the whole list anew, and each step has to be something TalkOS can do. A step that runs goes through the same questions as if it had been typed.
+`shortcuts.rs` keeps what words of theirs stand for, one step below the other. Each step has to be something TalkOS can do. A step that runs goes through the same questions as if it had been typed.
 
 ## Changing itself
 

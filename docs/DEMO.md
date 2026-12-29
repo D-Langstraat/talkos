@@ -1,6 +1,6 @@
 # A five-minute demo
 
-Everything here works with no network and no microphone. Only step 8 needs a model.
+Everything here works with no network and no microphone. A small model on the computer reads what you type, so have it installed and let it answer once before anyone comes. The exact orders below also work without one.
 
 ## Before
 
@@ -50,6 +50,6 @@ If that lists nothing, leave the update out.
 ## If something goes wrong
 
 - The window doesn't open: `talkos --check` says which part isn't ready. `talkos` in the terminal does everything the window does.
-- A model answer is slow: go on talking. Only step 8 uses one.
+- A model answer is slow: go on talking. The exact orders come at once, everything in your own words takes a few seconds.
 - Someone wants to see it as a window: `go back to being a window`, and `take your own desktop` brings the three back.
 - Start over at any time with `talkos --fresh`.

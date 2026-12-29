@@ -90,7 +90,8 @@ Tap **Super**, or type `talkos` in any terminal:
 | `change the background to all black` | Done, and `undo` brings your picture back. |
 | `will it snow this week?` | The weather, day by day. |
 | `who wrote Don Quixote?` | An answer from the AI on your computer when it knows for certain. When it doesn't, it says so and offers to look on Wikipedia, with the search words in sight. |
-| A picture that you drop or paste, then `what does this error say?` | He looks at it, when the AI that thinks for him can see. The file stays where it is, and what a pasted one shows is never written to the disk. |
+| `add a web search key`, then `what's the price of gold today?` | He searches the whole web with a key of your own: a free one from Tavily, or one from Brave. Tavily or Brave gets the search words, and the answer names its page. He counts the searches and stops at 950 a month, so nobody sends you a bill. |
+| A picture that you drop or paste, then `what does this error say?` | He looks at it, when the AI that thinks for him can see, and names what he recognizes. The picture stands above the typing line, then beside what you said, and a small copy is kept with the chat. It goes when the chat is deleted, and a private chat keeps none. |
 | `get me a picture of a grass field` | A free picture from Wikimedia Commons, or from Openverse if that has none, in your Pictures folder and small in the answer, with who made it, and buttons for another one or to make it the background. |
 | `what does https://example.com say?` | What the page says. The next question can be about it too, and two links are compared. |
 | `copy that` | The last answer, ready to paste. Selecting with the mouse works too. |
@@ -124,7 +125,7 @@ Tap **Super**, or type `talkos` in any terminal:
 # What you can count on
 
 - **You control your data.** Everything TalkOS keeps is listed when you ask, stays on your computer, and can be deleted for good, one fact at a time or all at once.
-- **Local by default.** Nothing goes to the cloud unless you turn it on. Then it gets what an answer needs: the chat you are in, what a command shows, a file you ask about. Secrets and names are taken out, and every word that was sent is on record. What TalkOS knows about you and your older chats don't go along by themselves, and your Private folder, closed folders and private chats never do. A switch makes it ask before each time.
+- **Local by default.** Nothing goes to the cloud unless you turn it on. Then it gets what an answer needs: the chat you are in, what a command shows, a file you ask about. Secrets and names are taken out, and every word that was sent is on record. What TalkOS knows about you and your older chats don't go along by themselves: when something in there would help, it shows you what and asks, and a switch lets them go along for good. Your Private folder, closed folders and private chats never do. A switch makes it ask before each time.
 - **No tracking.** There is no telemetry of any kind.
 - **You stay in charge without clicking yes all day.** What can be undone just happens, and `undo` takes it back. A bigger job takes one yes. Losing data asks every time. Commands that could wreck the system are refused.
 - **It can be heard as well as seen.** Ubuntu's screen reader reads the window: answers, questions, every button, the settings and what you type. A password is asked for by name and never read. The window follows the desktop's large text and high contrast, and all of it works with the keyboard: Tab goes to every button and back to the line, Enter presses it.
