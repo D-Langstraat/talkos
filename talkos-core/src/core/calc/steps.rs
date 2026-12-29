@@ -118,13 +118,18 @@ fn written_out(values: &[f64], one: impl Fn(&str) -> String) -> String {
 }
 
 pub fn work(ask: &Ask, like: Like) -> Result<Worked, Cant> {
+    work_with(ask, like, None)
+}
+
+/// The same, with the names that they gave their two groups.
+pub fn work_with(ask: &Ask, like: Like, names: Option<&[String; 2]>) -> Result<Worked, Cant> {
     match ask {
         Ask::Describe(values, of) => described(values, *of, like),
         Ask::Percentile(values, part) => percentile(values, *part, like),
         Ask::Sure(sample, sure) => sure_of_mean(sample, *sure),
         Ask::SureOfShare(share, sure) => sure_of_share(*share, *sure),
         Ask::Against(sample, claimed, side) => against(sample, *claimed, *side),
-        Ask::TwoGroups(one, other, side) => two_groups(one, other, *side),
+        Ask::TwoGroups(one, other, side) => two_groups(one, other, *side, names),
         Ask::Changes(before, after, side) => changes(before, after, *side),
         Ask::Groups(all) => groups(all),
         Ask::ShareAgainst(share, claimed, side) => share_against(*share, *claimed, *side),
@@ -749,6 +754,23 @@ fn sign(side: Side) -> &'static str {
     }
 }
 
+fn upper_first(text: &str) -> String {
+    let mut letters = text.chars();
+    match letters.next() {
+        Some(first) => first.to_uppercase().chain(letters).collect(),
+        None => String::new(),
+    }
+}
+
+/// Some fonts have no "≠", and draw a line beside the "=".
+fn sign_in_words(side: Side) -> &'static str {
+    match side {
+        Side::Either => t!("calc.is_not_equal_to"),
+        Side::Less => "<",
+        Side::More => ">",
+    }
+}
+
 /// From how far off it is to what that means. The same for every test.
 fn test_steps(is: &Tested, side: Side) -> Vec<String> {
     let name = match is.curve {
@@ -833,7 +855,7 @@ fn against(sample: &Sample, claimed: f64, side: Side) -> Result<Worked, Cant> {
         t!(
             "calc.claims_mean",
             claimed = figure(claimed),
-            sign = sign(side)
+            sign = sign_in_words(side)
         ),
     );
     if let Curve::T(df) = is.curve {
@@ -853,14 +875,23 @@ fn against(sample: &Sample, claimed: f64, side: Side) -> Result<Worked, Cant> {
     })
 }
 
-fn two_groups(one: &Sample, other: &Sample, side: Side) -> Result<Worked, Cant> {
+fn two_groups(
+    one: &Sample,
+    other: &Sample,
+    side: Side,
+    names: Option<&[String; 2]>,
+) -> Result<Worked, Cant> {
     let (a, b) = (one.summed()?, other.summed()?);
     let is = stats::two_groups(one, other, side)?;
     let gap = stats::gap_between(one, other, SURE)?;
+    let name = |which: usize| match names {
+        Some(names) => names[which].clone(),
+        None => t!("calc.group_number", which = which + 1),
+    };
     let group = |which: usize, is: &Summed| {
         t!(
             "calc.group",
-            which = which,
+            name = upper_first(&name(which)),
             mean = figure(is.mean),
             spread = figure(is.spread),
             n = figure(is.n)
@@ -868,8 +899,13 @@ fn two_groups(one: &Sample, other: &Sample, side: Side) -> Result<Worked, Cant> 
     };
     let part = |is: &Summed| is.spread.powi(2) / is.n;
     let mut steps = vec![
-        [group(1, &a), group(2, &b)].join("\n"),
-        t!("calc.claims_groups", sign = sign(side)),
+        [group(0, &a), group(1, &b)].join("\n"),
+        t!(
+            "calc.claims_groups",
+            one = name(0),
+            other = name(1),
+            sign = sign_in_words(side)
+        ),
         t!(
             "calc.error_of_two",
             one = figure(part(&a)),
@@ -881,6 +917,20 @@ fn two_groups(one: &Sample, other: &Sample, side: Side) -> Result<Worked, Cant> 
         steps.push(t!("calc.df_of_two", df = two(df)));
     }
     steps.extend(test_steps(&is, side));
+    let (high, low) = match a.mean >= b.mean {
+        true => ((name(0), a.mean), (name(1), b.mean)),
+        false => ((name(1), b.mean), (name(0), a.mean)),
+    };
+    steps.push(match is.chance < UNLIKELY {
+        true => t!(
+            "calc.so_it_is",
+            high = high.0,
+            low = low.0,
+            more = two(high.1),
+            less = two(low.1)
+        ),
+        false => t!("calc.so_who_knows", high = high.0, low = low.0),
+    });
     let says = t!(
         "calc.says_groups",
         one = two(a.mean),
@@ -905,7 +955,7 @@ fn changes(before: &[f64], after: &[f64], side: Side) -> Result<Worked, Cant> {
     };
     let mut steps = vec![
         t!("calc.each_change", each = listed(each)),
-        t!("calc.claims_change", sign = sign(side)),
+        t!("calc.claims_change", sign = sign_in_words(side)),
     ];
     steps.extend(known_steps(&summed));
     if let Curve::T(df) = is.curve {
@@ -979,7 +1029,7 @@ fn share_against(share: Share, claimed: f64, side: Side) -> Result<Worked, Cant>
         t!(
             "calc.claims_share",
             claimed = figure(claimed),
-            sign = sign(side)
+            sign = sign_in_words(side)
         ),
         t!(
             "calc.claimed_error",
@@ -1008,7 +1058,7 @@ fn two_shares(one: Share, other: Share, side: Side) -> Result<Worked, Cant> {
     let gap = stats::gap_between_shares(one, other, SURE)?;
     let mut steps = vec![
         [share_step(one)?, share_step(other)?].join("\n"),
-        t!("calc.claims_shares", sign = sign(side)),
+        t!("calc.claims_shares", sign = sign_in_words(side)),
         t!(
             "calc.pooled",
             hits = figure(one.hits + other.hits),

@@ -194,13 +194,6 @@ pub fn answers(text: &str) -> Option<String> {
     (only_asks && matches!(found.len(), 1 | 2)).then(|| found.join("\n\n\n"))
 }
 
-/// What is right about the one that a longer question speaks of, for the model
-/// to go by.
-#[must_use]
-pub fn known_about(text: &str) -> Option<&'static str> {
-    spoken_of(text).0.first().copied()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
