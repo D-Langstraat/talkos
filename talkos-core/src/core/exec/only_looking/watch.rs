@@ -55,6 +55,9 @@ const TELL_NAMES: &[&str] = &["/run/nscd/", "/var/run/nscd/", "/run/systemd/user
 /// Devices that can be read as often as anyone likes.
 const DEVICES: &[&str] = &["null", "zero", "full", "random", "urandom"];
 
+/// Programs that list what runs, with the terminal it belongs to.
+const TELL_WHO_RUNS: &[&str] = &["ps", "top", "pgrep", "pidof", "w"];
+
 /// Parts of another program that a look isn't shown, so it would tell less
 /// than there is.
 const NOT_SHOWN: &[&str] = &[
@@ -218,12 +221,12 @@ impl Watch<'_> {
             return GoesOn;
         }
         if let Ok(inside) = named.strip_prefix("/proc") {
-            // `ps` reads this of everybody, before it knows whether it is wanted.
-            if inside.ends_with("environ") && call.is_called("ps") {
-                return Fails(libc::EACCES);
-            }
             if self.is_hidden(inside) {
-                return Stops(shown(named));
+                // They ask it of everybody, wanted or not, and are used to a no.
+                return match TELL_WHO_RUNS.iter().any(|name| call.is_called(name)) {
+                    true => Fails(libc::EACCES),
+                    false => Stops(shown(named)),
+                };
             }
             // `/proc/self/cwd/a.txt` is a file like any other.
             let leads_on =

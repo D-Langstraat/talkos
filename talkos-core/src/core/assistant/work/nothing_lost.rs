@@ -74,7 +74,7 @@ fn without_leftovers(command: &str, cwd: &Path, home: &Path, job: &Job) -> Optio
                 here = the_place(to, &here, home)?;
             }
         }
-        let own = |path: &PathBuf| is_its_own(path, since, &job.ran);
+        let own = |path: &PathBuf| is_its_own(path, home, since, &job.ran);
         let taken = taken_by_rm(one, &here, home);
         if taken.is_some_and(|all| all.iter().all(own)) {
             found = true;
@@ -140,9 +140,9 @@ fn is_for_a_while(path: &Path) -> bool {
 
 /// It came to be since this job began, by a command of this job that names it.
 /// What isn't there can only be made by this very command.
-fn is_its_own(path: &Path, since: SystemTime, ran: &[String]) -> bool {
+fn is_its_own(path: &Path, home: &Path, since: SystemTime, ran: &[String]) -> bool {
     if path.symlink_metadata().is_err() {
-        return is_for_a_while(path);
+        return is_for_a_while(path) && !path.starts_with(home);
     }
     let name = path.file_name().and_then(|name| name.to_str());
     let named = name.is_some_and(|name| ran.iter().any(|earlier| earlier.contains(name)));
@@ -437,7 +437,8 @@ mod tests {
     #[test]
     fn only_what_the_job_made_goes_without_a_word() {
         let place = tempfile::tempdir_in("/tmp").unwrap();
-        let home = tempfile::tempdir().unwrap();
+        // Theirs, also where that is a folder for a while.
+        let home = tempfile::tempdir_in("/tmp").unwrap();
         let at = place.path().display().to_string();
         std::fs::write(place.path().join("before"), "x").unwrap();
         std::thread::sleep(std::time::Duration::from_millis(30));
