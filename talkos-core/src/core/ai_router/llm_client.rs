@@ -17,6 +17,7 @@
 // ============================================================================
 
 use crate::core::tts::openai_backend::Trouble;
+use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::fmt;
 
@@ -91,21 +92,54 @@ pub struct LlmRequest {
     /// A picture that goes with the first thing the person said, so that a
     /// model reads it once however long the talk about it gets: a JPEG file,
     /// written as base64.
-    pub picture: Option<String>,
+    pub pictures: Vec<String>,
 
     /// Small sorting work that needs no long thought first.
     pub quick: bool,
+
+    /// What the model may call before it answers. Each works something out or
+    /// looks something up and hands that back. The words are the model's.
+    pub tools: Vec<Tool>,
+}
+
+/// Something of ours that a model may call: a calculator, a look at a picture.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tool {
+    pub name: String,
+    /// When to call it, in a line or two.
+    pub purpose: String,
+    /// What goes in, as a JSON schema.
+    pub inputs: serde_json::Value,
+}
+
+/// A model asks for one of them.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ToolCall {
+    /// Ties what comes back to the call.
+    pub id: String,
+    pub name: String,
+    pub input: serde_json::Value,
 }
 
 /// A single message in a chat conversation.
 ///
 /// Used when LlmRequest.messages is populated for chat-style interactions.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct LlmChatMessage {
-    /// Role of the message sender. Must be one of: "system", "user", "assistant"
+    /// Role of the message sender. Must be one of: "system", "user",
+    /// "assistant", "tool"
     pub role: String,
     /// Content of the message
     pub content: String,
+    /// Pictures that belong to this very message, as JPEG files in base64.
+    pub pictures: Vec<String>,
+    /// What the assistant called here.
+    pub calls: Vec<ToolCall>,
+    /// For what a tool gave back: which call it belongs to.
+    pub result_of: Option<ToolCall>,
+    /// The same turn in the words of the service that wrote it. Some want it
+    /// back exactly like that while they are at it.
+    pub as_it_came: Vec<serde_json::Value>,
 }
 
 impl LlmChatMessage {
@@ -113,6 +147,15 @@ impl LlmChatMessage {
         Self {
             role: role.into(),
             content: content.into(),
+            ..Self::default()
+        }
+    }
+
+    /// What a tool gave back.
+    pub fn result(of: ToolCall, content: impl Into<String>) -> Self {
+        Self {
+            result_of: Some(of),
+            ..Self::new("tool", content)
         }
     }
 }
@@ -121,7 +164,7 @@ impl LlmChatMessage {
 ///
 /// This gives the router the generated text plus some timing data that can be
 /// used for logging and performance diagnostics.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct LlmResponse {
     /// Echo of the request id used to create this call. Keeping it here makes
     /// it easy to log results alongside their corresponding requests.
@@ -138,6 +181,12 @@ pub struct LlmResponse {
     /// The generated text content. This is the main payload that will be
     /// propagated back to the shell and eventually shown to the user.
     pub text: String,
+
+    /// Tools that it wants called before it goes on.
+    pub calls: Vec<ToolCall>,
+
+    /// This turn the way the service wrote it, to hand back with the results.
+    pub as_it_came: Vec<serde_json::Value>,
 
     /// Total time spent handling this request on the backend, in milliseconds.
     /// When using Ollama, this is derived from its total_duration field.
@@ -192,7 +241,7 @@ impl fmt::Display for LlmError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             LlmError::Transport(msg) => write!(f, "transport error: {}", msg),
-            LlmError::Timeout(msg) => write!(f, "timeout error: {}", msg),
+            LlmError::Timeout(msg) => write!(f, "{}", msg),
             LlmError::Protocol(msg) => write!(f, "protocol error: {}", msg),
             LlmError::Model(msg) => write!(f, "model error: {}", msg),
             LlmError::Service(trouble) => write!(f, "{trouble}"),
@@ -215,12 +264,12 @@ pub fn validate_chat_messages(messages: &[LlmChatMessage]) -> Result<(), LlmErro
         return Err(LlmError::Other("messages cannot be empty".to_string()));
     }
 
-    const ALLOWED_ROLES: &[&str] = &["system", "user", "assistant"];
+    const ALLOWED_ROLES: &[&str] = &["system", "user", "assistant", "tool"];
 
     for (i, msg) in messages.iter().enumerate() {
         if !ALLOWED_ROLES.contains(&msg.role.as_str()) {
             return Err(LlmError::Other(format!(
-                "message {} has invalid role '{}'; allowed: system, user, assistant",
+                "message {} has invalid role '{}'; allowed: system, user, assistant, tool",
                 i, msg.role
             )));
         }
@@ -286,8 +335,19 @@ pub trait LlmClient: Send + Sync {
         false
     }
 
+    /// Whether this model can call tools and go on with what they hand back.
+    fn can_use_tools(&self, _model: &str) -> bool {
+        false
+    }
+
     /// Get ready for questions that begin like this one, without answering.
     fn prepare(&self, _request: LlmRequest) {}
+
+    /// The same where a chat begins anew. The one before may have pushed out
+    /// what was read ahead.
+    fn prepare_again(&self, request: LlmRequest) {
+        self.prepare(request);
+    }
 
     /// Let go of what was asked before, wherever the model keeps it.
     fn forget(&self) {}

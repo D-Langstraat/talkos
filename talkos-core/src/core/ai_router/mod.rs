@@ -24,9 +24,8 @@
 //   - InferenceRouter can swap backends without changing its public API.
 // ============================================================================
 
-use std::sync::Arc;
-
 use serde_json::Value;
+use std::sync::Arc;
 
 use crate::core::inference_router::{InferenceCall, InferenceMode, RouteDecision, UserRequest};
 use crate::core::memory::MemoryCache;
@@ -45,7 +44,7 @@ pub mod llm_client;
 // pub use arg_extract::{extract_args, ArgExtractionResult};
 pub use llm_client::{
     messages_to_prompt, validate_chat_messages, LlmChatMessage, LlmClient, LlmError, LlmRequest,
-    LlmResponse,
+    LlmResponse, Tool, ToolCall,
 };
 
 // ============================================================================

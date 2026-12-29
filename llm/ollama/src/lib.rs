@@ -14,11 +14,15 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use talkos_core::core::ai_router::{
-    validate_chat_messages, LlmChatMessage, LlmClient, LlmError, LlmRequest, LlmResponse,
+    validate_chat_messages, LlmChatMessage, LlmClient, LlmError, LlmRequest, LlmResponse, ToolCall,
 };
 use talkos_core::core::exec::runner::stopping;
 use talkos_core::core::semantic_search::meaning::Embedder;
 use talkos_core::core::settings::LocalSettings;
+
+mod written;
+
+use written::{written, Coming, ANSWER, END};
 
 /// Keep the model in memory between questions; loading it is the slow part.
 const KEEP_ALIVE: &str = "30m";
@@ -33,8 +37,8 @@ pub struct OllamaClient {
     /// The longest wait for the next piece of an answer.
     patience: Duration,
     ready: Mutex<Ready>,
-    /// Which models can look at a picture, as far as that was asked.
-    sees: Mutex<Vec<(String, bool)>>,
+    /// What each model can do, as far as that was asked.
+    can: Mutex<Vec<(String, Vec<String>)>>,
 }
 
 /// The fixed beginnings that the model has read since it was loaded.
@@ -94,7 +98,7 @@ impl OllamaClient {
             http,
             patience: timeout.unwrap_or(Duration::from_secs(24 * 60 * 60)),
             ready: Mutex::default(),
-            sees: Mutex::default(),
+            can: Mutex::default(),
         }
     }
 
@@ -109,13 +113,10 @@ impl OllamaClient {
         let from_prompt = [LlmChatMessage::new("user", &request.prompt)];
         let messages = request.messages.as_deref().unwrap_or(&from_prompt);
         validate_chat_messages(messages)?;
-        let mut messages: Vec<Value> = messages
-            .iter()
-            .map(|m| json!({ "role": m.role, "content": m.content }))
-            .collect();
+        let mut messages: Vec<Value> = messages.iter().map(as_message).collect();
         let first = messages.iter_mut().find(|m| m["role"] == "user");
-        if let (Some(picture), Some(first)) = (&request.picture, first) {
-            first["images"] = json!([picture]);
+        if let Some(first) = first.filter(|_| !request.pictures.is_empty()) {
+            first["images"] = json!(request.pictures);
         }
 
         let mut options = json!({
@@ -147,6 +148,14 @@ impl OllamaClient {
         if let Some(schema) = &request.response_schema {
             body["format"] = schema.clone();
         }
+        if !request.tools.is_empty() {
+            let each = request.tools.iter().map(|tool| {
+                json!({ "type": "function", "function": {
+                    "name": tool.name, "description": tool.purpose, "parameters": tool.inputs,
+                }})
+            });
+            body["tools"] = each.collect();
+        }
         Ok(body)
     }
 
@@ -159,24 +168,22 @@ impl OllamaClient {
     /// continues exactly where the last one ended, so all of it is read again
     /// every time. Written out here, it does, and only what is new is read.
     fn written_out(&self, request: &LlmRequest) -> Result<Option<(String, Value)>, LlmError> {
-        let Some(messages) = request
-            .messages
-            .as_deref()
-            .filter(|_| request.picture.is_none() && knows_chatml(self.model_for(request)))
-        else {
+        let messages = request.messages.as_deref().unwrap_or_default();
+        let pictures =
+            !request.pictures.is_empty() || messages.iter().any(|m| !m.pictures.is_empty());
+        if messages.is_empty() || pictures || !knows_chatml(self.model_for(request)) {
             return Ok(None);
-        };
+        }
         let mut body = self.chat_body(request)?;
-        let fixed = messages.iter().take_while(|m| m.role == "system").take(1);
-        let beginning: String = fixed.map(chatml).collect();
-        let prompt: String = messages.iter().map(chatml).collect();
+        let (beginning, prompt) = written(messages, &request.tools);
         body["prompt"] = json!(format!("{prompt}{ANSWER}"));
         body["raw"] = json!(true);
         body["options"]["stop"] =
             json!([request.stop_sequences.clone(), vec![END.into()]].concat());
         if let Some(body) = body.as_object_mut() {
-            body.remove("messages");
-            body.remove("think");
+            for one in ["messages", "think", "tools"] {
+                body.remove(one);
+            }
         }
         Ok(Some((beginning, body)))
     }
@@ -306,6 +313,29 @@ impl OllamaClient {
         })
     }
 
+    /// What Ollama says that this model can do. `None` while it says nothing.
+    fn what_it_can(&self, model: &str) -> Option<Vec<String>> {
+        let mut all = self.can.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, can)) = all.iter().find(|(name, _)| name == model) {
+            return Some(can.clone());
+        }
+        let about = self
+            .http
+            .post(format!("{}/api/show", self.endpoint))
+            .timeout(Duration::from_secs(4))
+            .json(&json!({ "model": model }))
+            .send()
+            .ok()?;
+        let about: Value = check_status(about).ok()?.json().ok()?;
+        let can = about["capabilities"].as_array()?;
+        let can: Vec<String> = can
+            .iter()
+            .filter_map(|one| one.as_str().map(str::to_string))
+            .collect();
+        all.push((model.to_string(), can.clone()));
+        Some(can)
+    }
+
     fn post(&self, path: &str, body: &Value) -> Result<Response, LlmError> {
         let response = self
             .http
@@ -360,6 +390,7 @@ struct Piece {
 #[serde(default)]
 struct PieceMessage {
     content: String,
+    tool_calls: Vec<Value>,
 }
 
 impl LlmClient for OllamaClient {
@@ -368,25 +399,16 @@ impl LlmClient for OllamaClient {
     }
 
     fn can_see(&self, model: &str) -> bool {
-        let known = |all: &Vec<(String, bool)>| {
-            let one = all.iter().find(|(name, _)| name == model);
-            one.map(|(_, sees)| *sees)
-        };
-        let mut all = self.sees.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(sees) = known(&all) {
-            return sees;
+        self.what_it_can(model)
+            .is_some_and(|can| can.iter().any(|one| one == "vision"))
+    }
+
+    fn can_use_tools(&self, model: &str) -> bool {
+        match self.what_it_can(model) {
+            Some(can) => can.iter().any(|one| one == "tools"),
+            // Without an answer there are the rules, and they need no model.
+            None => false,
         }
-        let about = self.post("/api/show", &json!({ "model": model }));
-        let Ok(about) = about.and_then(|a| {
-            a.json::<Value>()
-                .map_err(|e| LlmError::Transport(e.to_string()))
-        }) else {
-            return false;
-        };
-        let can = about["capabilities"].as_array();
-        let sees = can.is_some_and(|can| can.iter().any(|one| one == "vision"));
-        all.push((model.to_string(), sees));
-        sees
     }
 
     fn prepare(&self, request: LlmRequest) {
@@ -396,6 +418,13 @@ impl LlmClient for OllamaClient {
         if let Ok(Some((beginning, body))) = self.written_out(&request) {
             self.read_ahead(&beginning, &body);
         }
+    }
+
+    fn prepare_again(&self, request: LlmRequest) {
+        if let Ok(mut ready) = self.ready() {
+            ready.beginnings.clear();
+        }
+        self.prepare(request);
     }
 
     /// The server keeps the last conversation next to a loaded model, so the
@@ -427,7 +456,10 @@ impl LlmClient for OllamaClient {
             }
             None => ("/api/chat", self.chat_body(&request)?),
         };
-        let mut text = String::new();
+        let mut coming = Coming::default();
+        let mut calls: Vec<ToolCall> = Vec::new();
+        let wrote_it_out = path == "/api/generate" && !request.tools.is_empty();
+        let mut went_round = false;
         let mut end = None;
         self.lines(path, &body, &mut |line| {
             let piece: Piece = serde_json::from_str(line)
@@ -435,10 +467,29 @@ impl LlmClient for OllamaClient {
             if let Some(error) = piece.error {
                 return Err(LlmError::Model(error));
             }
+            for call in &piece.message.tool_calls {
+                calls.push(ToolCall {
+                    id: format!("call_{}", calls.len()),
+                    name: call["function"]["name"].as_str().unwrap_or_default().into(),
+                    input: call["function"]["arguments"].clone(),
+                });
+            }
             let part = piece.message.content + &piece.response;
+            let ends_a_line = part.contains('\n');
+            let part = match wrote_it_out {
+                true => coming.add(&part),
+                false => {
+                    coming.raw.push_str(&part);
+                    &part
+                }
+            };
             if !part.is_empty() {
-                on_text(&part);
-                text.push_str(&part);
+                on_text(part);
+            }
+            went_round = wrote_it_out && ends_a_line && coming.goes_round();
+            if went_round {
+                end = Some((None, [None; 3], None));
+                return Ok(true);
             }
             let done = piece.done;
             if done {
@@ -457,12 +508,29 @@ impl LlmClient for OllamaClient {
         let Some((model, times, eval_count)) = end else {
             return Err(LlmError::Protocol("the answer ended early".to_string()));
         };
+        let mut as_it_came = Vec::new();
+        if wrote_it_out {
+            let rest = coming.rest();
+            if !rest.is_empty() {
+                on_text(rest);
+            }
+            calls = coming.calls(&request.tools);
+            if !went_round {
+                as_it_came.push(json!(coming.raw));
+            }
+        }
+        let text = match calls.is_empty() {
+            true => coming.raw,
+            false => coming.text().trim().to_string(),
+        };
         let [total, load, eval] = times.map(|ns| ns.map(|ns| ns / 1_000_000));
         Ok(LlmResponse {
             model_used: model.unwrap_or_else(|| self.model_for(&request).to_string()),
             request_id: request.request_id,
             conversation_id: request.conversation_id,
             text,
+            calls,
+            as_it_came,
             total_duration_ms: total,
             load_duration_ms: load,
             eval_duration_ms: eval,
@@ -470,11 +538,6 @@ impl LlmClient for OllamaClient {
         })
     }
 }
-
-const END: &str = "<|im_end|>";
-
-/// How an answer begins when the model is not to think out loud first.
-const ANSWER: &str = "<|im_start|>assistant\n<think>\n\n</think>\n\n";
 
 /// Models whose way of writing a conversation is known for sure.
 fn knows_chatml(model: &str) -> bool {
@@ -484,13 +547,23 @@ fn knows_chatml(model: &str) -> bool {
         .is_some_and(|name| name.starts_with("qwen3.5"))
 }
 
-fn chatml(message: &LlmChatMessage) -> String {
-    // Nothing that was read can end a message early or pose as another one.
-    let text = message.content.replace("<|", "< |");
-    match message.role.as_str() {
-        "assistant" => format!("{ANSWER}{text}{END}\n"),
-        role => format!("<|im_start|>{role}\n{text}{END}\n"),
+/// The same for the server to write out, where nobody here knows how.
+fn as_message(message: &LlmChatMessage) -> Value {
+    let mut one = json!({ "role": message.role, "content": message.content });
+    if !message.pictures.is_empty() {
+        one["images"] = json!(message.pictures);
     }
+    if !message.calls.is_empty() {
+        let each = message
+            .calls
+            .iter()
+            .map(|call| json!({ "function": { "name": call.name, "arguments": call.input } }));
+        one["tool_calls"] = each.collect();
+    }
+    if let Some(call) = &message.result_of {
+        one["tool_name"] = json!(call.name);
+    }
+    one
 }
 
 /// Turns text into vectors with a small model such as `nomic-embed-text`.
@@ -583,6 +656,7 @@ fn refused(status: reqwest::StatusCode, body: &str) -> LlmError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use talkos_core::core::ai_router::Tool;
     use talkos_core::core::exec::runner;
     use talkos_core::testing::FakeServer;
 
@@ -661,6 +735,136 @@ mod tests {
             "none from the user"
         );
         assert_eq!(sent[2]["raw"], json!(true));
+    }
+
+    fn a_tool() -> Tool {
+        Tool {
+            name: "open".into(),
+            purpose: "Opens something.".into(),
+            inputs: json!({ "type": "object", "properties": { "what": { "type": "string" } } }),
+        }
+    }
+
+    fn sent(server: &FakeServer) -> Vec<Value> {
+        let all = server.requests();
+        let all = all.iter().map(|r| serde_json::from_str(&r.body).unwrap());
+        all.collect()
+    }
+
+    #[test]
+    fn a_call_and_what_came_of_it_are_never_read_twice() {
+        let raw = "One moment.\n\n<tool_call>\n<function=open>\n<parameter=what>\nfirefox\n\
+                   </parameter>\n</function>\n</tool_call>";
+        let done = |text: &str| {
+            let (first, last) = text.split_at(text.len() / 2);
+            let line = |text: &str, done: bool| json!({ "response": text, "done": done });
+            format!("{}\n{}\n", line(first, false), line(last, true))
+        };
+        let answers = [done(""), done(raw), done("It's open.")];
+        let server = FakeServer::start(answers.iter().map(|a| (200, a.as_str())).collect());
+        let client = OllamaClient::from_settings(&LocalSettings {
+            endpoint: server.url(),
+            model: "qwen3.5:4b".into(),
+            ..LocalSettings::small()
+        });
+        let mut talk = vec![
+            LlmChatMessage::new("system", "Be brief."),
+            LlmChatMessage::new("user", "open firefox"),
+        ];
+        let ask = |talk: &[LlmChatMessage]| {
+            let request = LlmRequest {
+                messages: Some(talk.to_vec()),
+                tools: vec![a_tool()],
+                ..LlmRequest::default()
+            };
+            let mut seen = String::new();
+            let answer = client.stream(request, &mut |t| seen.push_str(t)).unwrap();
+            (answer, seen)
+        };
+        let (answer, seen) = ask(&talk);
+        assert_eq!(
+            (answer.text.as_str(), seen.trim()),
+            ("One moment.", "One moment.")
+        );
+        assert_eq!(answer.calls[0].input, json!({ "what": "firefox" }));
+        talk.push(LlmChatMessage {
+            calls: answer.calls.clone(),
+            as_it_came: answer.as_it_came,
+            ..LlmChatMessage::new("assistant", answer.text)
+        });
+        talk.push(LlmChatMessage::result(answer.calls[0].clone(), "Done."));
+        assert_eq!(ask(&talk).0.text, "It's open.");
+        let sent = sent(&server);
+        let prompt = |i: usize| sent[i]["prompt"].as_str().unwrap().to_string();
+        assert!(prompt(1).starts_with(&prompt(0)) && prompt(0).contains("\"open\""));
+        let read = format!("{}{raw}<|im_end|>\n", prompt(1));
+        assert!(prompt(2).starts_with(&read), "{}", prompt(2));
+        assert!(sent[1].get("tools").is_none());
+    }
+
+    #[test]
+    fn one_that_never_ends_is_cut_off() {
+        let line = json!({ "response": "March 7, Paper Boat, 65.43 for a book\n", "done": false });
+        let begins = json!({ "response": "<tool_call>\n<function=open>\n<parameter=what>\n" });
+        let all = [begins.to_string(), vec![line.to_string(); 30].join("\n")].join("\n");
+        let server = FakeServer::start(vec![(200, "{\"done\":true}\n"), (200, all.as_str())]);
+        let client = OllamaClient::from_settings(&LocalSettings {
+            endpoint: server.url(),
+            model: "qwen3.5:4b".into(),
+            ..LocalSettings::small()
+        });
+        let answer = client.generate(LlmRequest {
+            messages: Some(vec![LlmChatMessage::new("user", "sort it")]),
+            tools: vec![a_tool()],
+            ..LlmRequest::default()
+        });
+        let answer = answer.unwrap();
+        assert_eq!(answer.calls[0].input, json!({}));
+        assert!(answer.as_it_came.is_empty());
+    }
+
+    #[test]
+    fn another_model_gets_its_tools_from_the_server() {
+        let line = json!({ "message": { "content": "", "tool_calls": [
+            { "function": { "name": "open", "arguments": { "what": "firefox" } } }
+        ]}, "done": true });
+        let line = format!("{line}\n");
+        let server = FakeServer::start(vec![(200, line.as_str())]);
+        let call = ToolCall {
+            id: "1".into(),
+            name: "open".into(),
+            input: json!({ "what": "it" }),
+        };
+        let messages = vec![
+            LlmChatMessage::new("user", "open it"),
+            LlmChatMessage {
+                calls: vec![call.clone()],
+                ..LlmChatMessage::new("assistant", "")
+            },
+            LlmChatMessage::result(call, "What?"),
+        ];
+        let answer = client(&server).generate(LlmRequest {
+            messages: Some(messages),
+            tools: vec![a_tool()],
+            ..LlmRequest::default()
+        });
+        assert_eq!(answer.unwrap().calls[0].input["what"], "firefox");
+        let sent = &sent(&server)[0];
+        assert_eq!(sent["tools"][0]["function"]["name"], "open");
+        let called = &sent["messages"][1]["tool_calls"][0]["function"];
+        assert_eq!(called["arguments"]["what"], "it");
+        assert_eq!(sent["messages"][2]["tool_name"], "open");
+    }
+
+    #[test]
+    fn what_a_model_can_do_is_asked_once() {
+        let says = "{\"capabilities\":[\"completion\",\"tools\"]}";
+        let server = FakeServer::start(vec![(200, says)]);
+        let client = client(&server);
+        assert!(client.can_use_tools("tiny") && !client.can_see("tiny"));
+        assert_eq!(server.requests().len(), 1);
+        let gone = OllamaClient::with_endpoint("http://127.0.0.1:9", "tiny", 1, 0.0, None);
+        assert!(!gone.can_use_tools("qwen3.5:4b"));
     }
 
     #[test]

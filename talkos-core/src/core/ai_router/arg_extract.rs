@@ -15,10 +15,9 @@
 //   - improved list_dir and weather logic
 // ============================================================================
 
+use crate::core::skills::metadata::{SkillLibrary, SkillSpec};
 use serde_json::{json, Value};
 use std::collections::HashSet;
-
-use crate::core::skills::metadata::{SkillLibrary, SkillSpec};
 
 // ----------------------------------------------------------------------------
 // Extraction Result Struct
