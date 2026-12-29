@@ -9,12 +9,11 @@
 //! output, not into the journal, not into the chat.
 
 use crate::t;
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-
-use serde::{Deserialize, Serialize};
 
 use super::packages;
 use crate::core::keys::Secret;

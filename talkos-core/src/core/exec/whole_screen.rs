@@ -5,10 +5,9 @@
 //! draw is seen from the library for it that they are made with. The few that
 //! draw without it, or that go on talking, are named.
 
-use std::path::PathBuf;
-
 use super::door::Checked;
 use super::lexer::{self, After};
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WholeScreen {

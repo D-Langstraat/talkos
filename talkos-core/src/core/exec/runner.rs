@@ -44,6 +44,31 @@ impl Outcome {
     }
 }
 
+/// Whether a look may read one file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reads {
+    Yes,
+    /// It is told that it may not, as it would be anywhere else.
+    No,
+    /// What it says is for nobody else, so the look ends there.
+    NoSecrets,
+}
+
+/// What came of trying a command as a look.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Looked {
+    /// It changed nothing, and this is what it said.
+    Only(Outcome),
+    /// It was about to do this, and didn't.
+    StoppedAt(String),
+    /// It was about to read this, and didn't.
+    Secret(PathBuf),
+    /// It couldn't be tried here.
+    Untried,
+}
+
+pub type MayRead<'a> = &'a dyn Fn(&Path) -> Reads;
+
 /// Runs commands. The assistant only knows this trait, so tests exercise
 /// shutdowns and deletions without any of them happening.
 pub trait Runner: Send + Sync {
@@ -53,6 +78,11 @@ pub trait Runner: Send + Sync {
     /// [`answers`](super::answers) brings it what they say.
     fn run_for_someone(&self, command: &str, cwd: &Path, timeout: Duration) -> Outcome {
         self.run(command, cwd, timeout)
+    }
+
+    /// Tries it where it can't change anything.
+    fn look(&self, _command: &str, _cwd: &Path, _may: MayRead) -> Looked {
+        Looked::Untried
     }
 }
 
@@ -308,6 +338,18 @@ pub struct BashRunner;
 impl Runner for BashRunner {
     fn run(&self, command: &str, cwd: &Path, timeout: Duration) -> Outcome {
         run(command, cwd, timeout, None)
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    fn look(&self, command: &str, cwd: &Path, may: MayRead) -> Looked {
+        let looked = super::only_looking::try_it(command, cwd, may);
+        if let Looked::StoppedAt(what) = &looked {
+            log::info!("no look, it was stopped at {what}");
+        }
+        looked
     }
 
     #[cfg(unix)]
@@ -687,12 +729,12 @@ fn kill_group(child: &mut std::process::Child) {
 }
 
 /// Where output shows while it comes in.
-struct Shown {
+pub(super) struct Shown {
     screen: Arc<Mutex<Screen>>,
     from: From,
 }
 
-fn collect<R: Read + Send + 'static>(
+pub(super) fn collect<R: Read + Send + 'static>(
     pipe: Option<R>,
     shown: Option<Shown>,
 ) -> mpsc::Receiver<Vec<u8>> {
@@ -744,7 +786,7 @@ fn collect_all<R: Read + Send + 'static>(
     rx
 }
 
-fn finish(rx: mpsc::Receiver<Vec<u8>>, grace: Duration) -> String {
+pub(super) fn finish(rx: mpsc::Receiver<Vec<u8>>, grace: Duration) -> String {
     let deadline = Instant::now() + grace;
     let mut bytes = Vec::new();
     while let Ok(part) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {

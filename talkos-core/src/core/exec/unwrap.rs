@@ -5,9 +5,9 @@
 //! under the home folder, and the copies that are kept before a change. So it
 //! is worked out in one place, and quotes are gone by the time it gets here.
 
-use std::path::Path;
-
 use super::lexer::{Fed, Word};
+use super::only_reads::{self, Does};
+use std::path::Path;
 
 /// Something that starts another program: its options, and how many words of
 /// its own come before that program.
@@ -519,6 +519,8 @@ pub struct Starts {
     pub lines: Vec<Word>,
     /// Code in another language.
     pub code: Vec<String>,
+    /// What all of that code does, where it could be followed to the end.
+    pub known: Option<Does>,
     /// Scripts by their names, for whoever knows the folder: [`script_at`].
     pub files: Vec<Word>,
     /// It runs what something else hands over: `source <(x)`.
@@ -718,6 +720,7 @@ pub fn starts(words: &[Word], fed: &[Fed]) -> Option<Starts> {
                 None if fed.is_empty() => return None,
                 None => found.code.extend(fed.iter().map(|one| one.text.clone())),
             }
+            found.known = what_python_does(name, args, fed);
         }
         // `awk -f - <<END`: the program comes in, and not the text for it.
         "awk" | "gawk" | "mawk" | "nawk" => {
@@ -755,6 +758,68 @@ pub fn starts(words: &[Word], fed: &[Fed]) -> Option<Starts> {
         .iter()
         .any(|line| line.expands && is_made_elsewhere(&line.text));
     Some(found)
+}
+
+/// `python3 -c 'print(1)'`, and the same with the program typed into it. `None`
+/// when anything else runs besides that, or when Bash changes it before.
+fn what_python_does(name: &str, args: &[Word], fed: &[Fed]) -> Option<Does> {
+    // "u", "I" and the like only say how, and "i" would go on afterwards.
+    const PLAIN: &str = "uIEsSBbqOP";
+    const WARNINGS: &[&str] = &["ignore", "default", "always", "error"];
+    if !["python", "pypy"].iter().any(|one| name.starts_with(one)) || name.contains("python2") {
+        return None;
+    }
+    let mut args = args.iter();
+    while let Some(word) = args.next().filter(|w| w.text != "-") {
+        let letters = word.text.strip_prefix('-').filter(|_| !word.expands)?;
+        if letters == "W" {
+            args.next()
+                .filter(|w| WARNINGS.contains(&w.text.as_str()))?;
+            continue;
+        }
+        let code = letters.strip_suffix('c');
+        if !code.unwrap_or(letters).chars().all(|c| PLAIN.contains(c)) {
+            return None;
+        }
+        if code.is_some() {
+            let code = args.next()?;
+            return only_reads::follow(&as_python_gets_it(&code.text, code.expands, true)?);
+        }
+    }
+    let mut all = Does::default();
+    for one in fed {
+        all.and(only_reads::follow(&as_python_gets_it(
+            &one.text,
+            one.expands,
+            false,
+        )?)?);
+    }
+    (!fed.is_empty()).then_some(all)
+}
+
+/// The home folder is the one thing that Bash may fill in there. Anything else
+/// could bring a program of its own along.
+fn as_python_gets_it(code: &str, expands: bool, one_word: bool) -> Option<String> {
+    if !expands {
+        return Some(code.to_string());
+    }
+    let code = code.replace("${HOME}", "~");
+    let is_name = |rest: &str| rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
+    let mut parts = code.split("$HOME");
+    parts.next();
+    if parts.any(is_name) {
+        return None;
+    }
+    let code = code.replace("$HOME", "~");
+    // `{a,b}` outside of quotes looks the same here as it does inside.
+    let changes = code.contains('`') || one_word && code.contains('{');
+    let fills_in = |(at, _): (usize, &str)| {
+        let next = code[at + 1..].chars().next();
+        next.is_some_and(|c| c.is_alphanumeric() || "_@*#?!$-({".contains(c))
+    };
+    let taken_away = ["\\\\", "\\$", "\\`", "\\\n"];
+    let quotes = !one_word && taken_away.iter().any(|two| code.contains(two));
+    (!changes && !quotes && !code.match_indices('$').any(fills_in)).then_some(code)
 }
 
 /// Options whose value is a line for a shell. With a "=" at the end the line
@@ -939,9 +1004,6 @@ pub fn may_take_away(code: &str) -> bool {
         "remove_tree",
         "File.delete",
         "truncate",
-        "os.replace",
-        "rename",
-        "shutil.move",
         "send2trash",
         "remove_entry",
         "shred",
@@ -959,10 +1021,39 @@ pub fn may_take_away(code: &str) -> bool {
     ]
     .iter()
     .any(|way| code.contains(way));
-    sign || hands_on
-        && code
-            .split(|c: char| !c.is_alphanumeric() && c != '-')
-            .any(|w| TAKE_AWAY.contains(&w))
+    // Written anew and then put in the place of the old one.
+    let in_its_place = may_move(code) && writes_anew(code);
+    sign || in_its_place
+        || hands_on
+            && code
+                .split(|c: char| !c.is_alphanumeric() && c != '-')
+                .any(|w| TAKE_AWAY.contains(&w))
+}
+
+/// Whether it gives files a new name or place, as `mv` does.
+pub fn may_move(code: &str) -> bool {
+    ["os.replace", "rename", "shutil.move", "import move", "import replace"]
+        .iter()
+        .any(|sign| code.contains(sign))
+        // `Path(a).replace(b)`: a text needs two for it.
+        || only_reads::follow(code).is_some_and(|does| does.moves)
+}
+
+fn writes_anew(code: &str) -> bool {
+    let how = ["w", "wb", "wt", "w+", "wb+", "w+b"];
+    let opened = how
+        .iter()
+        .any(|how| code.contains(&format!("'{how}'")) || code.contains(&format!("\"{how}\"")));
+    opened
+        || [
+            "write_text",
+            "write_bytes",
+            "writeFile",
+            "createWriteStream",
+            "File.write",
+        ]
+        .iter()
+        .any(|sign| code.contains(sign))
 }
 
 fn takes_something(line: &str) -> bool {
@@ -1174,13 +1265,66 @@ mod tests {
             assert!(may_take_away(code), "{code}");
         }
         for code in [
+            "import os\nos.rename('a', 'b')\nos.remove('c')",
+            "import os\nopen('a.new', 'w').write('x')\nos.replace('a.new', 'a')",
+            "import os\nos.rename('a', 'b')\nos.system('rm c')",
+        ] {
+            assert!(may_take_away(code), "{code}");
+        }
+        for code in [
+            "import os\nos.rename('a', 'b')",
+            "from pathlib import Path\nPath('a').replace('b')",
+            "import shutil\nshutil.move('a', 'b')",
+            "rename 'a', 'b' or die",
+        ] {
+            assert!(may_move(code) && !may_take_away(code), "{code}");
+        }
+        for code in [
             "print(1)",
             "print('a-b'.replace('-', ' '))",
             "import json, sys; print(json.load(sys.stdin)['name'])",
             "for i in range(3): print(i)",
             "import subprocess; subprocess.run(['ls'])",
         ] {
-            assert!(!may_take_away(code), "{code}");
+            assert!(!may_take_away(code) && !may_move(code), "{code}");
+        }
+    }
+
+    #[test]
+    fn python_is_followed_where_nothing_else_runs() {
+        let known = |text: &str| {
+            let script = parse(text).unwrap();
+            let one = &script.commands[0];
+            starts(&one.words, &one.fed).is_some_and(|s| s.known.is_some())
+        };
+        for text in [
+            "python3 -c 'print(1)'",
+            "python3 -Ic 'print(1)' a b",
+            "python3 -W ignore -u -c 'print(1)'",
+            "python3.13 - a.csv <<'E'\nimport sys\nprint(open(sys.argv[1]).read())\nE",
+            "python3 2>/dev/null <<E\nprint(open('$HOME/a.txt').read())\nE",
+            "python3 -c \"print(open('$HOME/a.txt').read())\"",
+            "python3 -c 'import re; print(re.findall(\"a$\", \"$x\"))'",
+        ] {
+            assert!(known(text), "{text}");
+        }
+        for text in [
+            "python3 -c \"$X\"",
+            "python3 -c \"print('$X')\"",
+            "python3 -c \"print($HOMES)\"",
+            "python3 -c \"$(cat a.py)\"",
+            "python3 $X -c 'print(1)'",
+            "python3 -i -c 'print(1)'",
+            "python3 -X importtime -c 'print(1)'",
+            "python3 -m some_tool -c 'print(1)'",
+            "python3 a.py -c 'print(1)'",
+            "python3 a.py <<'E'\nprint(1)\nE",
+            "python3 - <<E\nprint('$X')\nE",
+            "python3 - <<E\nprint('\\\\')\nE",
+            "perl -e 'print(1)'",
+            "node -e 'print(1)'",
+        ] {
+            assert!(!known(text), "{text}");
         }
     }
 }

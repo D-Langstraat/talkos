@@ -5,10 +5,9 @@
 //! meant is looked for here, and apt gets it under a name that it takes. The
 //! file itself stays as it is.
 
+use super::lexer;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-
-use super::lexer;
 
 /// Where apt finds it under the right name. Only a link, in a new folder that
 /// nobody else can have put something into.

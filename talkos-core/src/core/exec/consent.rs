@@ -21,9 +21,8 @@
 //! after it read something: what stands in a page, a file or a log is never a
 //! reason to act.
 
-use std::collections::BTreeSet;
-
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 use super::safety::{self, About, Assessment, Risk};
 
@@ -322,7 +321,7 @@ mod tests {
             "some-unknown-tool --go",
             "./setup.sh",
             "bash setup.sh",
-            "python3 -c 'print(1)'",
+            "python3 -c 'import some_tool'",
             "$CMD now",
             "eval \"$x\"",
             "echo 'unclosed",

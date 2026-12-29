@@ -367,8 +367,8 @@ fn place() -> Place {
     })
 }
 
-/// A plain Ubuntu desktop, for tests that care about one fact at a time.
-#[cfg(any(test, feature = "testing"))]
+/// A plain Ubuntu desktop that isn't this one, for tests that care about one
+/// fact at a time and for the self test.
 impl Default for Situation {
     fn default() -> Self {
         Self {

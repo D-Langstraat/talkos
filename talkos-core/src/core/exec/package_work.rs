@@ -11,6 +11,52 @@ const VALUED: &[&str] = &[
     "--target-release",
 ];
 
+/// `apt-get -s autoremove`: it only says what it would do. Any other option
+/// could take that back, or run something all the same.
+pub fn only_tries(words: &[&str]) -> bool {
+    const TRIES: &[&str] = &[
+        "-s",
+        "--simulate",
+        "--dry-run",
+        "--just-print",
+        "--recon",
+        "--no-act",
+    ];
+    const BESIDE: &[&str] = &[
+        "--yes",
+        "--purge",
+        "--autoremove",
+        "--no-install-recommends",
+        "--with-new-pkgs",
+        "--verbose-versions",
+        "--show-upgraded",
+        "--ignore-hold",
+        "--quiet",
+    ];
+    // These hold to it. An update doesn't.
+    const VERBS: &[&str] = &[
+        "install",
+        "reinstall",
+        "remove",
+        "purge",
+        "autoremove",
+        "autopurge",
+        "upgrade",
+        "dist-upgrade",
+        "full-upgrade",
+    ];
+    let short = |w: &str| {
+        let letters = w.strip_prefix('-').filter(|w| !w.is_empty());
+        letters.is_some_and(|letters| letters.chars().all(|c| "sqyVu".contains(c)))
+    };
+    let tries = |w: &&&str| TRIES.contains(w) || short(w) && w.contains('s');
+    let known = |w: &&str| TRIES.contains(w) || BESIDE.contains(w) || short(w);
+    let mut names = words.iter().filter(|w| !w.starts_with('-'));
+    words.iter().any(|w| tries(&w))
+        && words.iter().filter(|w| w.starts_with('-')).all(known)
+        && names.next().is_some_and(|verb| VERBS.contains(verb))
+}
+
 /// Whether something that is installed can go by this.
 pub fn removes(tool: &str, words: &[&str]) -> bool {
     let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
@@ -22,6 +68,7 @@ pub fn removes(tool: &str, words: &[&str]) -> bool {
         })
     };
     match tool {
+        "apt" | "apt-get" if only_tries(words) => false,
         "apt" | "apt-get" | "aptitude" => {
             let names = names(words);
             let verb = names.first().copied().unwrap_or_default();
@@ -110,6 +157,9 @@ pub fn installs(command: &str) -> Vec<String> {
                 continue;
             }
             let rest: Vec<&str> = rest.iter().map(|w| w.text.as_str()).collect();
+            if only_tries(&rest) {
+                continue;
+            }
             let names = names(&rest);
             if let Some(at) = names
                 .iter()

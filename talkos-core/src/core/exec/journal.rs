@@ -4,16 +4,14 @@
 //! What TalkOS changes about itself stands in the same table, so "what happened
 //! shortly before this?" is one question.
 
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-
-use rusqlite::{params, Connection};
-use serde::{Deserialize, Serialize};
-
 use super::runner::Outcome;
 use crate::core::settings::{Keep, Settings};
 use crate::core::{paths, stores};
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// How much of each output stream is worth keeping. Errors sit at the end.
 const TAIL_CHARS: usize = 2_000;

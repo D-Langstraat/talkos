@@ -6,6 +6,7 @@
 //! a start file that takes long. A short name is put in full before anything
 //! looks at the line, so what is judged is what runs.
 
+use super::lexer;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -13,8 +14,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
-
-use super::lexer;
 
 /// The files that a terminal reads when it starts.
 const START_FILES: &[&str] = &[".bashrc", ".bash_aliases", ".profile", ".bash_profile"];

@@ -8,12 +8,6 @@
 //! list here. Losing data is only allowed when the user typed it: a model that
 //! comes up with the same words still has to ask.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Component, Path, PathBuf};
-
-use chrono::NaiveDate;
-use serde::{Deserialize, Serialize};
-
 use super::consent::Author;
 use super::lexer;
 use super::package_work;
@@ -21,6 +15,10 @@ use super::safety;
 use crate::core::desktop::{preferences, PowerAction};
 use crate::core::keep;
 use crate::t;
+use chrono::NaiveDate;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Component, Path, PathBuf};
 
 /// The kinds that say what they cover, and the key of the words for them.
 const KINDS: &[(&str, &str)] = &[

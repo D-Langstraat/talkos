@@ -21,6 +21,7 @@ pub mod fetching;
 pub mod floor;
 pub mod harmless;
 pub mod how_far;
+pub mod in_the_text;
 pub mod journal;
 #[cfg(unix)]
 pub mod keeper;
@@ -29,6 +30,12 @@ pub mod mistakes;
 pub mod one_bar;
 #[cfg(unix)]
 pub mod one_job;
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub mod only_looking;
+pub mod only_reads;
 pub mod only_sudo;
 /// Where nothing asks for a password at a terminal.
 #[cfg(not(unix))]
@@ -86,3 +93,4 @@ pub mod unwrap;
 pub mod whole_screen;
 pub mod witness;
 mod written;
+mod written_over;

@@ -4,12 +4,11 @@
 //! are read before and after. A file is known by its number on the disk, which
 //! stays the same when it gets a new name or place.
 
+use super::plan::quote;
+use crate::core::paths;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-
-use super::plan::quote;
-use crate::core::paths;
 
 /// Past this, looking costs more than it is worth.
 const MOST_FILES: usize = 20_000;

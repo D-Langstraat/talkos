@@ -10,6 +10,7 @@
 //! does that ([`answer`]). All it can do is to say again which folders these
 //! rules name, for whoever asks and nobody else.
 
+use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 use std::ffi::{CStr, CString};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -19,8 +20,6 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-
-use serde::{Deserialize, Serialize};
 
 /// Where the helper listens.
 pub const SOCKET: &str = "/run/talkos-lock.sock";
@@ -213,6 +212,14 @@ pub(super) fn wanted() -> Option<CString> {
     WHOSE.get().mine().filter(|_| holds())
 }
 
+/// The same, for a process that goes under them itself. A look takes away its
+/// own right to change to other rules, and after that no start can do it.
+pub(super) fn wanted_at_once() -> Option<CString> {
+    let rules = wanted()?;
+    let name = rules.to_bytes().strip_prefix(FROM_THE_NEXT.as_bytes())?;
+    CString::new([AT_ONCE.as_bytes(), name].concat()).ok()
+}
+
 /// `systemctl` as the administrator uses a line of its own that these rules
 /// close, because nobody can read along there. With this it takes the one that
 /// they can read. `sudo` lets it through, see `packaging/sudoers`.
@@ -270,6 +277,8 @@ fn ask(folders: &Folders) -> std::io::Result<()> {
 
 /// They begin with the program that this process becomes.
 const FROM_THE_NEXT: &str = "exec ";
+/// They begin with this very process.
+const AT_ONCE: &str = "changeprofile ";
 
 /// Whom the rules are for.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -354,8 +363,26 @@ pub fn shut_himself_in(folders: &Folders) {
 /// For a new process, right before it becomes the command. Without the rules
 /// it doesn't start at all.
 pub fn enter(name: &CStr) -> std::io::Result<()> {
+    tell_the_kernel(
+        name,
+        [c"/proc/self/attr/apparmor/exec", c"/proc/self/attr/exec"],
+    )
+}
+
+/// For a new process that goes on under what [`wanted_at_once`] says.
+pub(super) fn go_under(rules: &CStr) -> std::io::Result<()> {
+    tell_the_kernel(
+        rules,
+        [
+            c"/proc/self/attr/apparmor/current",
+            c"/proc/self/attr/current",
+        ],
+    )
+}
+
+fn tell_the_kernel(name: &CStr, places: [&CStr; 2]) -> std::io::Result<()> {
     // Nothing here may need memory: this is between fork and exec.
-    for path in [c"/proc/self/attr/apparmor/exec", c"/proc/self/attr/exec"] {
+    for path in places {
         // SAFETY: plain system calls on strings that end with a zero.
         unsafe {
             let file = libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);

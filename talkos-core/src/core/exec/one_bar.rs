@@ -6,10 +6,9 @@
 //! and the bar is a little behind on purpose. It never goes back. How far a
 //! command really is stays with [`super::runner::Live::share`].
 
+use super::journal::Journal;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-
-use super::journal::Journal;
 
 /// It gets no further than this while anything still runs.
 const MOST: f32 = 0.95;

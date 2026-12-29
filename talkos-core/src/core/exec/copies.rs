@@ -11,13 +11,12 @@
 //! opened by its owner, and "nuke" takes it along.
 
 use crate::t;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs::{self, Permissions};
 use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-use serde::{Deserialize, Serialize};
 
 use super::floor::{find_parts, Reach};
 use super::harmless;
@@ -25,6 +24,7 @@ use super::lexer::{self, Fed, Script, Word};
 use super::safety::{assess, Risk};
 use super::situation::free_bytes;
 use super::unwrap::{self, Inside};
+use super::written_over;
 use crate::core::paths;
 
 const LIST: &str = "list.json";
@@ -81,8 +81,17 @@ pub struct Targets {
     pub files: bool,
     /// It changes files, and doesn't name them.
     unnamed: bool,
+    /// Folders that something is unpacked into, with names nobody knows.
+    filled: Vec<PathBuf>,
+    /// Not even the folder is known where it does that.
+    somewhere: bool,
+    /// What it runs comes from somewhere else: a pipe, a variable, a text that
+    /// is worked out first. No name in the line says what that does.
+    handed_over: bool,
     /// What it takes away from its place.
     moved: Vec<PathBuf>,
+    /// What of that goes to the trash.
+    pub trashed: Vec<PathBuf>,
     /// How many scripts were read so far. One can start itself.
     scripts: usize,
 }
@@ -627,6 +636,31 @@ pub fn targets(commands: &[String], cwd: &Path, home: &Path) -> Targets {
             Err(_) => found.sure = false,
         }
     }
+    let (homes, others): (Vec<PathBuf>, Vec<PathBuf>) = std::mem::take(&mut found.filled)
+        .into_iter()
+        .partition(|to| home.starts_with(to));
+    found.somewhere |= !homes.is_empty();
+    found.paths.extend(others);
+    // A loop or a program: the names in its text say what it is about.
+    // What a pipe deletes stands nowhere, though.
+    let gone = |word: &str| {
+        [
+            "rm", "rmdir", "unlink", "shred", "dd", "truncate", "-delete",
+        ]
+        .contains(&word)
+    };
+    let text = commands.join(" ");
+    let deletes = text
+        .split(|c: char| c.is_whitespace() || ";&|()'\"".contains(c))
+        .any(gone);
+    if !found.sure && !found.handed_over && !found.somewhere && !(found.unnamed && deletes) {
+        if let Some(files) = super::in_the_text::files_in(commands, cwd, home) {
+            let alike = written_over::named_alike(&commands.join("\n"), &files, cwd, home);
+            found.paths.extend(alike);
+            found.paths.extend(files);
+            (found.sure, found.files) = (true, true);
+        }
+    }
     if !found.sure {
         // It works somewhere in here, so all of it counts. Not the whole home
         // folder: other programs write in there all the time.
@@ -691,6 +725,11 @@ const NOT_FILES: &[&str] = &[
     "shred",
 ];
 
+/// `/dev/shm` has files in it like any other folder.
+fn is_a_device(place: &str) -> bool {
+    place.starts_with("/dev/") && !place.starts_with("/dev/shm/")
+}
+
 fn read_into(script: &Script, here: &mut PathBuf, found: &mut Targets) {
     found.sure &= !script.defines_function;
     for inner in &script.substitutions {
@@ -701,7 +740,7 @@ fn read_into(script: &Script, here: &mut PathBuf, found: &mut Targets) {
     }
     for command in &script.commands {
         for redirect in &command.redirects {
-            if !redirect.target.text.starts_with("/dev/") {
+            if !is_a_device(&redirect.target.text) {
                 found.written(&redirect.target, here);
             }
         }
@@ -713,6 +752,10 @@ fn one_into(words: &[Word], fed: &[Fed], here: &mut PathBuf, found: &mut Targets
     let Some(first) = words.first() else {
         return;
     };
+    // `script -c ls list.txt` runs one thing and writes another.
+    for word in written_over::beside_what_it_runs(words) {
+        found.written(&word, here);
+    }
     if let Some(off) = unwrap::off(words) {
         // What is handed over by a pipe has no name here.
         if off.by == "xargs" && !only_looks(words) {
@@ -740,7 +783,13 @@ fn one_into(words: &[Word], fed: &[Fed], here: &mut PathBuf, found: &mut Targets
     let name = unwrap::name_of(first);
     let plain = || args.iter().filter(|w| !w.text.starts_with('-'));
     match name {
-        _ if first.expands => found.sure = false,
+        _ if first.expands => {
+            found.sure = false;
+            found.handed_over |= first.text.contains(['$', '`', '*', '?', '[', '{']);
+        }
+        // Ten lines that only look, which these words alone don't show.
+        _ if unwrap::starts(words, fed)
+            .is_some_and(|s| s.known.is_some_and(|does| !does.moves)) => {}
         "cd" => match plain().next() {
             Some(to) => match filled(to, here).as_deref() {
                 Some([only]) => *here = only.clone(),
@@ -753,6 +802,7 @@ fn one_into(words: &[Word], fed: &[Fed], here: &mut PathBuf, found: &mut Targets
         _ if name != "find" && unwrap::starts(words, fed).is_some_and(|s| s.code.is_empty()) => {
             let started = unwrap::starts(words, fed).unwrap_or_default();
             found.sure &= !started.unread && !started.handed_over;
+            found.handed_over |= started.unread || started.handed_over;
             let mut there = here.clone();
             let folder = if ["eval", "source", "."].contains(&name) {
                 here
@@ -820,17 +870,12 @@ fn one_into(words: &[Word], fed: &[Fed], here: &mut PathBuf, found: &mut Targets
                 }
             }
         }
-        // Where it is unpacked or copied to stands there, and what in it is
-        // written over doesn't.
-        "tar" | "unzip" | "rsync" | "7z" if !only_looks(words) => {
-            if let Some(to) = lands_in(name, args) {
-                found.written(&to, here);
-            }
-            found.cant_tell();
+        _ if written_over::UNPACKS.contains(&name) && !only_looks(words) => {
+            found.unpacked(name, args, here);
         }
         "mv" | "cp" | "ln" | "install" => match with_target(args) {
             // What goes there never comes back.
-            Some((from, to)) if name == "mv" && to.text.starts_with("/dev/") => {
+            Some((from, to)) if name == "mv" && is_a_device(&to.text) => {
                 from.iter().for_each(|word| found.name(word, here))
             }
             Some((from, to)) => {
@@ -846,7 +891,9 @@ fn one_into(words: &[Word], fed: &[Fed], here: &mut PathBuf, found: &mut Targets
             // To the trash, where it stays as it is.
             Some("trash") => {
                 let from = plain().skip(1).filter_map(|word| filled(word, here));
-                found.moved.extend(from.flatten());
+                let from: Vec<PathBuf> = from.flatten().collect();
+                found.moved.extend(from.iter().cloned());
+                found.trashed.extend(from);
             }
             Some("remove") => plain().skip(1).for_each(|word| found.name(word, here)),
             Some("copy" | "move" | "save" | "rename") => found.cant_tell(),
@@ -876,6 +923,11 @@ fn one_into(words: &[Word], fed: &[Fed], here: &mut PathBuf, found: &mut Targets
             Some(Some(to)) => found.written(&to, here),
             Some(None) => found.cant_tell(),
             None => {}
+        },
+        "pdftotext" => match harmless::pdf_text_goes(args) {
+            Some(Some(to)) => found.written(&to, here),
+            Some(None) => {}
+            None => found.cant_tell(),
         },
         "uniq" => {
             if let Some(to) = plain().nth(1) {
@@ -1004,7 +1056,16 @@ fn only_looks(words: &[Word]) -> bool {
 /// this one.
 fn lands_in(name: &str, args: &[Word]) -> Option<Word> {
     let option = match name {
-        "tar" => ["-C", "--directory"],
+        "tar" | "bsdtar" => ["-C", "--directory"],
+        _ if name.starts_with("7z") => {
+            let to = args
+                .iter()
+                .find(|w| w.text.starts_with("-o") && w.text.len() > 2);
+            return to.map(|word| Word {
+                text: word.text[2..].to_string(),
+                expands: word.expands,
+            });
+        }
         "unzip" => ["-d", "-d"],
         _ => {
             let mut plain = args.iter().filter(|w| !w.text.starts_with('-'));
@@ -1020,7 +1081,7 @@ fn lands_in(name: &str, args: &[Word]) -> Option<Word> {
 }
 
 /// What goes, and where to. `-t box a b` says it the other way round.
-fn with_target(args: &[Word]) -> Option<(Vec<Word>, Word)> {
+pub(crate) fn with_target(args: &[Word]) -> Option<(Vec<Word>, Word)> {
     let (mut files, mut to) = (Vec::new(), None);
     let mut only_files = false;
     let mut words = args.iter();
@@ -1127,6 +1188,33 @@ impl Targets {
             return self.cant_tell();
         }
         one_into(&words, &[], &mut here.to_path_buf(), self);
+    }
+
+    /// Something is unpacked or synced: over what is in the archive and here
+    /// too, or else over anything in the folder it goes to.
+    fn unpacked(&mut self, name: &str, args: &[Word], here: &Path) {
+        if written_over::packs(name, args) {
+            return self.cant_tell();
+        }
+        let plain = |word: &Word| match word.expands {
+            true => match filled(word, here)?.as_slice() {
+                [only] => Some(only.to_string_lossy().into_owned()),
+                _ => None,
+            },
+            false => Some(word.text.clone()),
+        };
+        let texts: Option<Vec<String>> = args.iter().map(plain).collect();
+        let listed = texts.and_then(|texts| written_over::by_its_list(name, &texts, here));
+        if let Some(there) = listed {
+            self.files = true;
+            return self.paths.extend(there);
+        }
+        self.cant_tell();
+        let to = lands_in(name, args);
+        match to.map_or(Some(vec![here.to_path_buf()]), |to| filled(&to, here)) {
+            Some(to) => self.filled.extend(to),
+            None => self.somewhere = true,
+        }
     }
 
     fn cant_tell(&mut self) {
@@ -1326,6 +1414,25 @@ mod tests {
     }
 
     /// A job goes wrong in many ways, and everything is exactly as it was.
+    /// A line that is handed over says nothing about what it does, so no copy
+    /// can be promised for it.
+    #[test]
+    fn what_something_else_hands_over_cant_be_told() {
+        let place = Place::new();
+        for line in [
+            "echo 'rm -rf ~' | bash",
+            "cat <<END | sh\nrm -rf ~\nEND",
+            "eval \"$(echo 'rm -rf ~')\"",
+            "source <(echo 'rm -rf ~')",
+            "read -r c <<< 'rm -rf ~'; $c",
+            "$(echo rm -rf ~)",
+            "base64 -d <<< cm0gLXJmIH4K | bash",
+        ] {
+            let found = targets(&[line.to_string()], &place.home, &place.home);
+            assert!(!found.sure, "{line}: {found:?}");
+        }
+    }
+
     #[test]
     fn whatever_was_wrecked_comes_back_exactly() {
         for command in [
@@ -1393,7 +1500,8 @@ mod tests {
         place.copies.limits.job = 10;
         assert_eq!(place.keep("rm -r shop"), Err(Without::TooBig));
         assert_eq!(place.keep("python3 tidy.py"), Err(Without::Unknown));
-        assert_eq!(place.keep("cd shop && make clean"), Err(Without::Unknown));
+        // It works in there, so all of that would have to be kept.
+        assert_eq!(place.keep("cd shop && make clean"), Err(Without::TooBig));
         // Nothing there to lose, or nothing of theirs.
         for command in [
             "mkdir new",

@@ -2,10 +2,9 @@
 //! something there. Only the plainest form counts: a public https address,
 //! options that are known, and nothing in it that the shell still fills in.
 
-use std::path::{Path, PathBuf};
-
 use super::lexer::{self, Command};
 use super::safety::assess;
+use std::path::{Path, PathBuf};
 
 /// One thing that is asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -184,6 +183,14 @@ fn of_wget(option: &str) -> Option<Kind> {
     })
 }
 
+/// Endings of files that hold something to read, to see or to hear, and never a
+/// program.
+pub(crate) const HOLDS_NO_PROGRAM: &[&str] = &[
+    "jpg", "jpeg", "png", "gif", "webp", "svg", "bmp", "tif", "tiff", "pdf", "txt", "md", "csv",
+    "json", "xml", "epub", "odt", "ods", "odp", "docx", "xlsx", "pptx", "mp3", "ogg", "flac",
+    "wav", "m4a", "opus", "mp4", "webm", "mkv", "mov", "srt", "ics", "zip",
+];
+
 /// A new, visible file of a kind that nothing runs, in a folder of theirs that
 /// is there.
 fn place(word: &str, cwd: &Path, home: &Path) -> Option<PathBuf> {
@@ -203,11 +210,6 @@ fn place(word: &str, cwd: &Path, home: &Path) -> Option<PathBuf> {
         std::path::Component::Normal(name) => !name.to_string_lossy().starts_with('.'),
         _ => false,
     });
-    const HOLDS_NO_PROGRAM: &[&str] = &[
-        "jpg", "jpeg", "png", "gif", "webp", "svg", "bmp", "tif", "tiff", "pdf", "txt", "md",
-        "csv", "json", "xml", "epub", "odt", "ods", "odp", "docx", "xlsx", "pptx", "mp3", "ogg",
-        "flac", "wav", "m4a", "opus", "mp4", "webm", "mkv", "mov", "srt", "ics", "zip",
-    ];
     let kind = path.extension()?.to_string_lossy().to_lowercase();
     let folder = path.parent()?;
     // A link could lead anywhere.

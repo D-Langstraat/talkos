@@ -784,7 +784,7 @@ impl Lexer {
                     return Ok(());
                 }
                 "case" => return Err("it uses a case statement"),
-                "[[" => return Err("it uses a shell test"),
+                "[[" => return self.double_brackets(),
                 "function" => return Err("it defines a shell function"),
                 "coproc" => return Err("it starts a background process"),
                 k if PREFIX_KEYWORDS.contains(&k) => {
@@ -821,6 +821,49 @@ impl Lexer {
         }
         self.current.words.push(word);
         Ok(())
+    }
+
+    /// `[[ $a == b* && -f c ]]` is one command. What is an operator elsewhere
+    /// is a word in there.
+    fn double_brackets(&mut self) -> Result<(), &'static str> {
+        const CANT: &str = "it uses a shell test";
+        self.current.words.push(Word {
+            text: "[[".to_string(),
+            expands: false,
+        });
+        loop {
+            let (c, next) = (self.peek().ok_or(CANT)?, self.peek_at(1));
+            let sign = match (c, next) {
+                (' ' | '\t' | '\r' | '\n', _) => {
+                    self.pos += 1;
+                    continue;
+                }
+                // `<(x)` runs x, and the rest ends it too early.
+                ('<' | '>', Some('(')) | ('#' | ';' | '\\', _) => return Err(CANT),
+                ('&', Some('&')) => "&&",
+                ('|', Some('|')) => "||",
+                ('&', _) => return Err(CANT),
+                ('(', _) => "(",
+                (')', _) => ")",
+                ('|', _) => "|",
+                ('<', _) => "<",
+                ('>', _) => ">",
+                _ => {
+                    let (word, quoted) = self.read_word()?;
+                    let ends = word.text == "]]" && !quoted;
+                    self.current.words.push(word);
+                    if ends {
+                        return Ok(());
+                    }
+                    continue;
+                }
+            };
+            self.pos += sign.len();
+            self.current.words.push(Word {
+                text: sign.to_string(),
+                expands: false,
+            });
+        }
     }
 
     /// Read until unquoted whitespace or an operator. Also reports whether any
@@ -1105,6 +1148,26 @@ fn assignment_name(text: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn double_brackets_are_one_command() {
+        let script = parse("[[ $a == b* && ( x < y || -f c ) ]] && rm d").unwrap();
+        let names: Vec<_> = script.commands.iter().filter_map(Command::name).collect();
+        assert_eq!(names, ["[[", "rm"]);
+        assert_eq!(script.commands[0].words.len(), 14);
+        assert!(script.commands[0].redirects.is_empty());
+        let script = parse("[[ $(rm x) =~ ^(a|b)$ ]]").unwrap();
+        assert_eq!(script.substitutions, ["rm x"]);
+        for unread in [
+            "[[ -f a",
+            "[[ -f <(rm x) ]]",
+            "[[ a ; rm x ]]",
+            "[[ a & rm x ]]",
+            "[[ a #]]\nrm x ]]",
+        ] {
+            assert!(parse(unread).is_err(), "{unread}");
+        }
+    }
 
     fn words(input: &str) -> Vec<Vec<String>> {
         parse(input)

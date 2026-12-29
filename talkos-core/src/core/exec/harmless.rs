@@ -12,7 +12,10 @@ use super::lexer::Word;
 const EVERY_WAY: &[&str] = &[
     ":",
     "arch",
+    "b2sum",
     "basename",
+    "bc",
+    "bzcat",
     "cal",
     "cat",
     "cd",
@@ -28,19 +31,24 @@ const EVERY_WAY: &[&str] = &[
     "echo",
     "egrep",
     "expr",
+    "factor",
     "false",
     "fc-list",
     "fgrep",
     "findmnt",
+    "fmt",
     "fold",
     "free",
     "getconf",
     "getent",
     "grep",
     "groups",
+    "hd",
     "head",
+    "hexdump",
     "id",
     "join",
+    "jq",
     "last",
     "locale",
     "ls",
@@ -53,7 +61,11 @@ const EVERY_WAY: &[&str] = &[
     "netstat",
     "nl",
     "nproc",
+    "numfmt",
+    "od",
     "paste",
+    "pdffonts",
+    "pdfinfo",
     "pgrep",
     "printenv",
     "ps",
@@ -63,15 +75,19 @@ const EVERY_WAY: &[&str] = &[
     "rev",
     "seq",
     "sha1sum",
+    "sha224sum",
     "sha256sum",
+    "sha384sum",
     "sha512sum",
     "sleep",
     "stat",
     "strings",
+    "sum",
     "tac",
     "tail",
     "tr",
     "true",
+    "tsort",
     "type",
     "uname",
     "uptime",
@@ -83,6 +99,11 @@ const EVERY_WAY: &[&str] = &[
     "which",
     "who",
     "whoami",
+    "xzcat",
+    "zcat",
+    "zipgrep",
+    "zipinfo",
+    "zstdcat",
 ];
 
 /// The options of one program that only look.
@@ -189,6 +210,27 @@ const LOOKS: &[Looks] = &[
         valued: "ucdpigF",
         long: &[],
         rest: Rest::Anything,
+    },
+    // These ask a service, so trying them as a look tells nothing.
+    Looks {
+        names: &["wpctl"],
+        alone: "nkral",
+        valued: "",
+        long: &["nick", "name", "referenced", "associated"],
+        rest: Rest::Only(|w| {
+            w.first()
+                .is_some_and(|w| ["status", "get-volume", "inspect"].contains(w))
+        }),
+    },
+    Looks {
+        names: &["pactl"],
+        alone: "",
+        valued: "f",
+        long: &["format="],
+        rest: Rest::Only(|w| {
+            w.first()
+                .is_some_and(|w| ["info", "list", "stat"].contains(w) || w.starts_with("get-"))
+        }),
     },
     Looks {
         names: &["sensors"],
@@ -356,6 +398,21 @@ const LOOKS: &[Looks] = &[
             "sort=",
         ],
         rest: Rest::Anything,
+    },
+    Looks {
+        names: &["iconv"],
+        alone: "cls",
+        valued: "ft",
+        long: &["from-code=", "to-code=", "list", "silent", "verbose"],
+        rest: Rest::Anything,
+    },
+    Looks {
+        names: &["mediainfo"],
+        alone: "f",
+        valued: "",
+        long: &["Full", "Output=", "Inform=", "Language="],
+        // It gets files from the internet as well.
+        rest: Rest::Only(|w| w.iter().all(|w| !w.contains("://"))),
     },
     Looks {
         names: &["uniq"],
@@ -660,28 +717,6 @@ const LOOKS: &[Looks] = &[
         rest: Rest::AtMost(0),
     },
     Looks {
-        names: &["gsettings"],
-        alone: "",
-        valued: "",
-        long: &[],
-        rest: Rest::Only(|w| {
-            w.first().is_some_and(|w| {
-                [
-                    "get",
-                    "list-schemas",
-                    "list-keys",
-                    "list-recursively",
-                    "range",
-                    "describe",
-                    "list-relocatable-schemas",
-                    "list-children",
-                    "writable",
-                ]
-                .contains(w)
-            })
-        }),
-    },
-    Looks {
         names: &["dconf"],
         alone: "",
         valued: "",
@@ -856,6 +891,8 @@ pub fn only_looks(name: &str, args: &[Word]) -> Option<bool> {
         // Any word may be a variable here. With `-v` it is read as a name, and
         // Bash works out what is in its brackets.
         "[" | "test" => !texts.iter().any(|t| ["-v", "-R"].contains(t)),
+        "[[" => double_brackets(&texts),
+        "read" => sure && reads_a_line(&texts),
         "printf" => !texts.first().is_some_and(|t| t.starts_with("-v")),
         // "{}" is the name it found, and nothing for Bash.
         "find" => {
@@ -869,6 +906,20 @@ pub fn only_looks(name: &str, args: &[Word]) -> Option<bool> {
         "ip" => sure && ip(&texts),
         "nmcli" => sure && nmcli(&texts),
         "lshw" => sure && lshw(&texts),
+        // What comes after the verb is a name, whatever Bash makes of it.
+        "gsettings" => args.first().is_some_and(|verb| !verb.expands) && gsettings(&texts),
+        "gio" => sure && gio(&texts),
+        "pdftotext" => pdf_text_goes(args) == Some(None),
+        "pdfimages" => sure && pdfimages(&texts),
+        "identify" => sure && identify(&texts),
+        "exiftool" => sure && exiftool(&texts),
+        "ffprobe" => sure && ffprobe(&texts),
+        "tesseract" => sure && tesseract(&texts),
+        "unzip" => sure && unzip(&texts),
+        "7z" | "7za" | "7zr" | "7zz" => sure && seven_zip(&texts),
+        "xxd" => sure && xxd(&texts),
+        "dc" => sure && dc(&texts),
+        "apt" | "apt-get" if super::package_work::only_tries(&texts) => sure,
         _ => {
             let looks = LOOKS.iter().find(|one| one.names.contains(&name))?;
             sure && looks.fits(&texts)
@@ -1222,9 +1273,110 @@ fn awk(args: &[Word]) -> bool {
     let Some(program) = words.next() else {
         return true;
     };
-    let text = &program.text;
-    let reaches = ["system", "getline", ">", "|", "@", "\\\n", "\\\r"];
-    !program.expands && !reaches.iter().any(|sign| text.contains(sign))
+    // Its files can be a way out as well: "/inet/tcp/0/example.com/80".
+    let calls_out = |word: &&Word| word.text.contains("/inet");
+    !program.expands && only_prints(&program.text) && !args.iter().any(|w| calls_out(&w))
+}
+
+/// The end of a text or a pattern in an awk program that began before `from`.
+/// `None` where one awk could see another end than the next.
+fn awk_ends(chars: &[char], from: usize, end: char) -> Option<usize> {
+    let mut i = from;
+    let mut in_brackets = false;
+    while let Some(c) = chars.get(i) {
+        let next = chars.get(i + 1);
+        match c {
+            '\\' => i += 1,
+            '\n' => return None,
+            '/' if in_brackets => return None,
+            // `[[:digit:]]`
+            '[' if in_brackets && next.is_some_and(|c| ":.=".contains(*c)) => {
+                i += 2;
+                while *chars.get(i)? != ']' {
+                    i += 1;
+                }
+            }
+            '[' if end == '/' && !in_brackets => {
+                in_brackets = true;
+                // A bracket that comes first is one of the letters.
+                i += usize::from(next == Some(&'^'));
+                i += usize::from(chars.get(i + 1) == Some(&']'));
+            }
+            ']' => in_brackets = false,
+            c if *c == end && !in_brackets => return Some(i + 1),
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Whether an awk program does nothing but compute and print. `>` compares,
+/// unless it stands behind a `print`, and `||` is no pipe. What can't be told
+/// apart for sure, like a division from a pattern, is not known to be fine.
+fn only_prints(program: &str) -> bool {
+    const REACHES: &[&str] = &["system", "getline", "close", "fflush", "ARGV", "ARGC"];
+    // A name, and still no value that could be divided.
+    const LEADS_ON: &[&str] = &["print", "printf", "return", "in", "case", "do", "else"];
+    let chars: Vec<char> = program.chars().collect();
+    let is_of_a_name = |c: char| c.is_alphanumeric() || c == '_';
+    let (mut i, mut deep, mut prints) = (0, 0, false);
+    // The last sign that wasn't a space. 'v' stands for a value.
+    let mut before = '\n';
+    while let Some(&c) = chars.get(i) {
+        let next = chars.get(i + 1).copied().unwrap_or('\0');
+        i += 1;
+        match c {
+            ' ' | '\t' | '\r' => continue,
+            '#' => {
+                i += chars[i..].iter().take_while(|c| **c != '\n').count();
+                continue;
+            }
+            // Two halves of a line could be one word.
+            '\\' | '@' | '`' => return false,
+            '"' => match awk_ends(&chars, i, '"') {
+                Some(end) => (i, before) = (end, 'v'),
+                None => return false,
+            },
+            '/' if "v)]".contains(before) => before = '/',
+            // `a++ / 2` looks like the beginning of a pattern too.
+            '/' if "+-*%^<>k".contains(before) => return false,
+            '/' => match awk_ends(&chars, i, '/') {
+                Some(end) => (i, before) = (end, 'v'),
+                None => return false,
+            },
+            '|' if next != '|' => return false,
+            '>' if next == '>' || prints && deep == 0 => return false,
+            // After these the line goes on in the next one.
+            '\n' if ",&|".contains(before) => continue,
+            c if is_of_a_name(c) || c == '$' => {
+                let word = chars[i - 1..].iter().take_while(|c| is_of_a_name(**c));
+                let word: String = word.collect();
+                i += word.chars().count().saturating_sub(1);
+                if REACHES.contains(&word.as_str()) {
+                    return false;
+                }
+                if word.starts_with("print") {
+                    (prints, deep) = (true, 0);
+                }
+                before = match LEADS_ON.contains(&word.as_str()) {
+                    true => 'k',
+                    false => 'v',
+                };
+            }
+            c => {
+                match c {
+                    '|' => i += 1,
+                    '(' => deep += 1,
+                    ')' => deep -= 1,
+                    ';' | '{' | '}' | '\n' => prints = false,
+                    _ => {}
+                }
+                before = c;
+            }
+        }
+    }
+    true
 }
 
 /// Options that only choose what is printed, and a script that only prints.
@@ -1355,6 +1507,417 @@ fn prints_only(script: &str) -> bool {
         }
     }
     true
+}
+
+/// The options of a program that has whole words after one dash: which stand
+/// alone, and which take the next word. What is left, or `None` for an option
+/// that isn't known.
+fn one_dash<'t>(texts: &[&'t str], alone: &[&str], valued: &[&str]) -> Option<Vec<&'t str>> {
+    let mut rest = Vec::new();
+    let mut texts = texts.iter();
+    while let Some(text) = texts.next() {
+        if valued.contains(text) {
+            texts.next()?;
+        } else if !text.starts_with('-') || *text == "-" {
+            rest.push(*text);
+        } else if !alone.contains(text) {
+            return None;
+        }
+    }
+    Some(rest)
+}
+
+/// A file that is here, and no address, no `ephemeral:x.jpg` and no `@list`.
+fn is_a_file_here(text: &str) -> bool {
+    let first = text.split('/').next().unwrap_or_default();
+    !first.contains(':') && !text.contains("://") && !text.starts_with(['@', '|'])
+}
+
+/// `[[ $a == b* ]]`. With `-eq` and the like Bash works out what is in the
+/// words, and runs what stands in their brackets, so there only numbers will do.
+fn double_brackets(texts: &[&str]) -> bool {
+    const COUNTS: &[&str] = &["-eq", "-ne", "-lt", "-le", "-gt", "-ge"];
+    let is_number = |text: &&str| {
+        let digits = text.strip_prefix('-').unwrap_or(text);
+        ["$#", "$?"].contains(text)
+            || !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
+    };
+    let around = |at: usize| {
+        let before = at.checked_sub(1).and_then(|at| texts.get(at));
+        before.is_some_and(is_number) && texts.get(at + 1).is_some_and(is_number)
+    };
+    let fine = |(at, text): (usize, &&str)| match *text {
+        "-v" | "-R" => false,
+        text => !COUNTS.contains(&text) || around(at),
+    };
+    texts.last() == Some(&"]]") && texts.iter().enumerate().all(fine)
+}
+
+/// `while read -r name; do`. Bash itself and what it starts go by names like
+/// PATH, so only small letters.
+fn reads_a_line(texts: &[&str]) -> bool {
+    let is_name = |text: &&str| {
+        text.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+            && text
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    };
+    let looks = Looks {
+        names: &["read"],
+        alone: "rse",
+        valued: "dnNtpiu",
+        long: &[],
+        rest: Rest::Anything,
+    };
+    // `-a list` names one as well.
+    let texts: Vec<&str> = texts
+        .iter()
+        .filter(|t| !["-a", "-ra"].contains(t))
+        .copied()
+        .collect();
+    looks
+        .without_options(&texts)
+        .is_some_and(|names| names.iter().all(is_name))
+}
+
+fn gsettings(texts: &[&str]) -> bool {
+    const VERBS: &[&str] = &[
+        "get",
+        "list-schemas",
+        "list-keys",
+        "list-recursively",
+        "range",
+        "describe",
+        "list-relocatable-schemas",
+        "list-children",
+        "writable",
+    ];
+    texts.first().is_some_and(|verb| VERBS.contains(verb))
+}
+
+/// Files on this computer. An address would be asked for over there.
+fn gio(texts: &[&str]) -> bool {
+    // With a second name it sets which program opens these.
+    if let ["mime", kind] = texts {
+        return !kind.starts_with('-');
+    }
+    const HERE: &[&str] = &["trash:", "recent:", "computer:", "file:"];
+    let here = |text: &&str| !text.contains(":/") || HERE.iter().any(|h| text.starts_with(h));
+    texts
+        .first()
+        .is_some_and(|v| ["info", "list", "cat", "tree"].contains(v))
+        && texts.iter().all(here)
+}
+
+/// Where the text of a PDF goes: `Some(None)` when it is only printed, and the
+/// file otherwise. `None` when that can't be told.
+pub fn pdf_text_goes(args: &[Word]) -> Option<Option<Word>> {
+    const ALONE: &[&str] = &[
+        "-layout",
+        "-raw",
+        "-nodiag",
+        "-htmlmeta",
+        "-tsv",
+        "-bbox",
+        "-bbox-layout",
+        "-cropbox",
+        "-nopgbrk",
+        "-q",
+        "-v",
+        "-h",
+    ];
+    const VALUED: &[&str] = &[
+        "-f",
+        "-l",
+        "-r",
+        "-x",
+        "-y",
+        "-W",
+        "-H",
+        "-fixed",
+        "-colspacing",
+        "-enc",
+        "-eol",
+        "-opw",
+        "-upw",
+    ];
+    let texts: Vec<&str> = args.iter().map(|w| w.text.as_str()).collect();
+    // "-" is where it goes, or where it comes from.
+    let rest = one_dash(&texts, ALONE, VALUED)?;
+    let word = |text: &str| args.iter().rev().find(|w| w.text == text);
+    match rest[..] {
+        [] => Some(None),
+        [_, "-"] => Some(None),
+        [one] => {
+            let from = word(one)?;
+            let bare = one
+                .strip_suffix(".pdf")
+                .or_else(|| one.strip_suffix(".PDF"));
+            let bare = bare.unwrap_or(one);
+            let ending = if texts.contains(&"-htmlmeta") {
+                ".html"
+            } else {
+                ".txt"
+            };
+            let is_named = !from.expands
+                || one.starts_with("~/") && !one.contains(['$', '*', '?', '[', '{', '`']);
+            is_named.then(|| {
+                Some(Word {
+                    text: [bare, ending].concat(),
+                    expands: from.expands,
+                })
+            })
+        }
+        [from, to] => {
+            let glob = could_be_an_option(word(from)?);
+            word(to).filter(|_| !glob).cloned().map(Some)
+        }
+        _ => None,
+    }
+}
+
+/// Without `-list` it writes every picture to a file.
+fn pdfimages(texts: &[&str]) -> bool {
+    let rest = one_dash(texts, &["-list", "-p", "-q"], &["-f", "-l", "-opw", "-upw"]);
+    texts.first() == Some(&"-list") && rest.is_some_and(|rest| rest.len() == 1)
+}
+
+/// `identify -format '%f %wx%h\n' a.jpg`
+fn identify(texts: &[&str]) -> bool {
+    let alone = [
+        "-verbose",
+        "-ping",
+        "-quiet",
+        "-regard-warnings",
+        "-version",
+        "-unique",
+    ];
+    let valued = ["-format", "-units", "-precision", "-list", "-density"];
+    one_dash(texts, &alone, &valued).is_some_and(|rest| rest.iter().all(|t| is_a_file_here(t)))
+}
+
+/// Any word after a dash is a tag that it shows, unless it is one of its
+/// options. With a `=` or a `<` behind it, it is written. Programs of its own
+/// can stand after `-if` and `-p`.
+fn exiftool(texts: &[&str]) -> bool {
+    const ALONE: &[&str] = &[
+        "-a", "-b", "-D", "-e", "-E", "-f", "-F", "-g", "-g1", "-G", "-G0", "-G1", "-h", "-H",
+        "-j", "-json", "-l", "-L", "-m", "-n", "-q", "-r", "-s", "-s1", "-s2", "-s3", "-S",
+        "-sort", "-struct", "-t", "-T", "-u", "-U", "-v", "-X", "-z", "-csv", "-all", "-ee",
+        "-fast", "-list",
+    ];
+    const VALUED: &[&str] = &[
+        "-c",
+        "-d",
+        "-ext",
+        "-i",
+        "-x",
+        "-lang",
+        "-coordFormat",
+        "-dateFormat",
+    ];
+    const NO_TAG: &[&str] = &[
+        "addtagsfromfile",
+        "api",
+        "argfile",
+        "binary",
+        "charset",
+        "common_args",
+        "config",
+        "csvdelim",
+        "delete_original",
+        "diff",
+        "echo",
+        "efile",
+        "execute",
+        "fileorder",
+        "geosync",
+        "geotag",
+        "geotime",
+        "globaltimeshift",
+        "htmldump",
+        "if",
+        "out",
+        "overwrite_original",
+        "overwrite_original_in_place",
+        "password",
+        "pause",
+        "php",
+        "plot",
+        "preserve",
+        "printconv",
+        "printformat",
+        "progress",
+        "restore_original",
+        "srcfile",
+        "stay_open",
+        "tagout",
+        "tagoutext",
+        "tagsfromfile",
+        "textout",
+        "use",
+        "userparam",
+        "wext",
+    ];
+    let is_a_tag = |text: &str| {
+        let name = text[1..].trim_end_matches('#');
+        let low = name.to_lowercase();
+        name.len() > 2
+            && name.starts_with(|c: char| c.is_ascii_alphabetic())
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_:*?-".contains(c))
+            && !NO_TAG.iter().any(|no| low == *no)
+            && !["execute", "efile", "echo", "if"].iter().any(|no| {
+                low.strip_prefix(no)
+                    .is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit()))
+            })
+    };
+    let mut texts = texts.iter();
+    while let Some(text) = texts.next() {
+        if VALUED.contains(text) {
+            if texts.next().is_none() {
+                return false;
+            }
+            continue;
+        }
+        let fine = match text.starts_with('-') {
+            true => ALONE.contains(text) || is_a_tag(text),
+            false => is_a_file_here(text),
+        };
+        if !fine {
+            return false;
+        }
+    }
+    true
+}
+
+/// It can also write its result to a file, and get what it looks at from the
+/// internet.
+fn ffprobe(texts: &[&str]) -> bool {
+    let alone = [
+        "-hide_banner",
+        "-show_format",
+        "-show_streams",
+        "-show_chapters",
+        "-show_programs",
+        "-show_error",
+        "-show_packets",
+        "-show_frames",
+        "-count_frames",
+        "-count_packets",
+        "-pretty",
+        "-sexagesimal",
+        "-unit",
+        "-prefix",
+        "-version",
+    ];
+    let valued = [
+        "-v",
+        "-loglevel",
+        "-show_entries",
+        "-of",
+        "-print_format",
+        "-select_streams",
+    ];
+    let texts: Vec<&str> = texts.iter().filter(|t| **t != "-i").copied().collect();
+    one_dash(&texts, &alone, &valued)
+        .is_some_and(|rest| rest.len() <= 1 && rest.iter().all(|t| is_a_file_here(t)))
+}
+
+/// `tesseract scan.png stdout -l deu`. Anything else in the second place is
+/// the file that it writes.
+fn tesseract(texts: &[&str]) -> bool {
+    const PRINTS: &[&str] = &["tsv", "hocr", "txt", "alto", "quiet", "digits"];
+    let valued = ["-l", "--psm", "--oem", "--dpi"];
+    match one_dash(texts, &[], &valued).as_deref() {
+        Some([from, "stdout" | "-", how @ ..]) => {
+            is_a_file_here(from) && how.iter().all(|how| PRINTS.contains(how))
+        }
+        _ => ["--list-langs", "--version"]
+            .iter()
+            .any(|only| texts == [*only]),
+    }
+}
+
+/// `unzip -l`, `-p`, `-t` and `-Z`. Without one of them it unpacks.
+fn unzip(texts: &[&str]) -> bool {
+    let Some((first, rest)) = texts.split_first() else {
+        return true;
+    };
+    // The list of zipinfo, with its options after it.
+    if first.starts_with("-Z") {
+        return true;
+    }
+    let mut letters = first.strip_prefix('-').unwrap_or_default().to_string();
+    let options = rest.iter().take_while(|t| t.starts_with('-'));
+    letters.extend(options.clone().flat_map(|t| t[1..].chars()));
+    let after = &rest[options.count()..];
+    first.starts_with('-')
+        && letters.contains(['l', 'p', 't', 'v', 'z', 'c'])
+        && letters.chars().all(|c| "lptvzcqCUa".contains(c))
+        && !after.iter().any(|t| t.starts_with('-') && *t != "-x")
+}
+
+/// `7z l a.7z`
+fn seven_zip(texts: &[&str]) -> bool {
+    texts
+        .first()
+        .is_some_and(|verb| ["l", "t", "i"].contains(verb))
+        && texts[1..].iter().all(|t| {
+            !t.starts_with(['-', '@'])
+                || ["-slt", "-ba", "-y", "--"].contains(t)
+                || t.starts_with("-p")
+        })
+}
+
+/// It reads one letter of each option, and the rest of the word is its value.
+/// A second name is the file that it writes.
+fn xxd(texts: &[&str]) -> bool {
+    let mut names = 0;
+    let mut texts = texts.iter();
+    while let Some(text) = texts.next() {
+        let Some(option) = text
+            .strip_prefix('-')
+            .filter(|o| !o.is_empty() && names == 0)
+        else {
+            names += 1;
+            continue;
+        };
+        let (letter, value) = option.split_at(option.chars().next().map_or(1, char::len_utf8));
+        match letter {
+            "a" | "b" | "C" | "e" | "E" | "h" | "i" | "p" | "u" | "v" | "d" => {}
+            "c" | "g" | "l" | "o" | "s" | "n" if value.is_empty() => {
+                if texts.next().is_none() {
+                    return false;
+                }
+            }
+            "c" | "g" | "l" | "o" | "s" if value.starts_with(|c: char| c.is_ascii_digit()) => {}
+            _ => return false,
+        }
+    }
+    names <= 1
+}
+
+/// `dc -e '2 3 + p'`. A `!` runs what comes after it, and with a `?` it asks
+/// for a line to run.
+fn dc(texts: &[&str]) -> bool {
+    let mut texts = texts.iter();
+    let mut given = false;
+    while let Some(text) = texts.next() {
+        let program = match *text {
+            "-e" | "--expression" => texts.next().copied().unwrap_or("!"),
+            text => match text.strip_prefix("--expression=") {
+                Some(program) => program,
+                None => return false,
+            },
+        };
+        if program.contains(['!', '?']) {
+            return false;
+        }
+        given = true;
+    }
+    given
 }
 
 fn git(texts: &[&str]) -> bool {
@@ -1532,6 +2095,178 @@ fn git(texts: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::core::exec::safety::{assess, Risk};
+
+    #[test]
+    fn looking_needs_no_question() {
+        for command in [
+            "pdftotext -layout 'boat papers.pdf' - | head -30",
+            "for f in *.pdf; do pdftotext \"$f\" - 2>/dev/null | grep -q mast && echo \"$f\"; done",
+            "find . -name '*.pdf' -print0 | while IFS= read -r -d '' f; do pdftotext \"$f\" -; done",
+            "while IFS=, read -r name price; do echo \"$name\"; done < boats.csv",
+            "pdfinfo a.pdf; pdffonts a.pdf; pdfimages -list a.pdf",
+            "identify -format '%f %wx%h\\n' ~/Pictures/boat.jpg 'a b.png'",
+            "exiftool -DateTimeOriginal -GPS:all -s3 boat.jpg",
+            "exiftool -r -ext jpg -d '%Y' Pictures",
+            "cmp a b; comm a b; join a b; nl a; fold a; fmt a; tac a; rev a",
+            "last -n 5; lastlog; who; w",
+            "unzip -l boats.zip; unzip -p boats.zip list.txt; unzip -Z1 boats.zip; zipinfo boats.zip",
+            "tar -tzf boats.tar.gz; 7z l boats.7z",
+            "ffprobe -v error -show_entries format=duration -of csv=p=0 -i film.mp4; mediainfo film.mp4",
+            "xxd -l 64 -g 1 a.bin; xxd -c16 a.bin; od -c a; hexdump -C a; strings a",
+            "iconv -f latin1 -t utf8 old.txt",
+            "cut -d, -f4 a.csv | paste -sd+ | bc; seq 3 | numfmt --to=iec; factor 12; jq .a a.json",
+            "dc -e '2 3 + p'; dc <<< '2 3 + p'",
+            "tesseract scan.png stdout -l deu --psm 6 | head",
+            "apt-get -s autoremove | tail -3; apt-get --dry-run -y install vlc; apt -s upgrade",
+            "[[ $name == *.txt ]] && echo yes; [[ $# -gt 2 ]]; test -e a",
+            "sha224sum a; b2sum a",
+            "gio info -a 'standard::*' a.txt; gio list ~/Music; gio tree trash:///",
+            "wpctl get-volume @DEFAULT_AUDIO_SINK@; wpctl status | sed -n '/Audio/,/Video/p'",
+            "pactl get-default-sink; pactl list short sinks",
+            "which eog feh; gio mime image/jpeg",
+            "LC_ALL=C TZ=Europe/Oslo date -d 1951-06-14 +%A",
+            "for k in speed accel-profile; do gsettings get org.gnome.desktop.peripherals.mouse $k; done",
+            "gsettings get org.gnome.desktop.interface \"$key\"",
+        ] {
+            let rating = assess(command);
+            assert_eq!(rating.risk, Risk::ReadOnly, "{command}: {rating:?}");
+        }
+    }
+
+    #[test]
+    fn the_same_programs_can_also_do_something() {
+        for command in [
+            "pdftotext a.pdf",
+            "pdftotext a.pdf notes.txt",
+            "pdftotext \"$f\" \"$o\"",
+            "pdftotext *.pdf",
+            "pdftotext -frob a.pdf -",
+            "pdfimages a.pdf page",
+            "pdfimages -png a.pdf -list",
+            "identify ephemeral:boat.jpg",
+            "identify msl:boat.xml",
+            "identify https://example.com/a.png",
+            "identify *.jpg",
+            "exiftool -Comment=hi a.jpg",
+            "exiftool '-FileName<DateTimeOriginal' a.jpg",
+            "exiftool -all= a.jpg",
+            "exiftool -o b.jpg a.jpg",
+            "exiftool -w txt a.jpg",
+            "exiftool -if '$x' a.jpg",
+            "exiftool -config x a.jpg",
+            "exiftool -delete_original a.jpg",
+            "exiftool -@ list",
+            "exiftool -TagsFromFile b.jpg a.jpg",
+            "unzip boats.zip",
+            "unzip -o -l- boats.zip",
+            "unzip -d there boats.zip",
+            "7z x boats.7z",
+            "7z d boats.7z a",
+            "ffprobe -o out a.mp4",
+            "ffprobe -report a.mp4",
+            "ffprobe https://example.com/a.mp4",
+            "mediainfo --LogFile=x a.mp4",
+            "xxd a.bin out.hex",
+            "xxd -ps a.bin out.hex",
+            "xxd -r a.hex",
+            "iconv -f latin1 -o new.txt old.txt",
+            "iconv --outp=new.txt old.txt",
+            "dc -e '!touch x'",
+            "dc -e '?'",
+            "echo '!touch x' | dc",
+            "dc <<< '!touch x'",
+            "dc script",
+            "tesseract scan.png scan",
+            "tesseract scan.png stdout -c tessedit_write_images=1",
+            "tesseract http://example.com/a.png stdout",
+            "apt-get -s=no autoremove",
+            "apt-get -s -o Dir::Bin::dpkg=./x install vlc",
+            "apt-get -s update",
+            "apt-get -s autoremove; apt-get autoremove",
+            "apt-get autoremove $s",
+            "read PATH < a; ls",
+            "read 'a[$(touch x)]' < b",
+            "IFS=x ls",
+            "IFS=, PATH=/tmp read -r a",
+            "[[ $x -eq 1 ]]",
+            "[[ x -eq 1 ]]",
+            "[[ -v 'a[$(touch x)]' ]]",
+            "gio trash a",
+            "gio copy a b",
+            "gio mime image/png a.desktop",
+            "wpctl set-volume @DEFAULT_AUDIO_SINK@ 1",
+            "wpctl set-mute 40 1",
+            "pactl set-sink-mute 0 1",
+            "pactl load-module x",
+            "dconf reset -f /org/gnome/",
+            "awk '{ print | \"sh\" }' a",
+            "awk '{ print | \"sort -o a\" }' a",
+            "gio cat https://example.com/?q=1",
+            "gsettings \"$verb\" org.gnome.desktop.interface clock-format",
+            "gsettings --schemadir x get a b",
+            "gsettings reset-recursively org.gnome.desktop.interface",
+            "xdg-mime default a.desktop text/html",
+            "snap remove vlc",
+            "journalctl --rotate",
+            "systemctl stop cups",
+        ] {
+            let rating = assess(command);
+            assert!(rating.risk > Risk::ReadOnly, "{command}: {rating:?}");
+        }
+        // It says what it writes, so it can be undone like any other new file.
+        let text = &assess("pdftotext -layout 'boat papers.pdf'");
+        assert_eq!(
+            text.reasons,
+            ["it writes to boat papers.txt, replacing what's there"]
+        );
+        assert!(!text.unsure);
+    }
+
+    #[test]
+    fn an_awk_program_that_only_prints() {
+        for program in [
+            "NR>1 && (NF!=4 || $4 !~ /^[0-9]+(\\.[0-9]+)?\\r?$/)",
+            "{ s += $3 } END { print s / NR }",
+            "$3 > 100 { print $1 }",
+            "{ if ($2 >= 5 || $1 == \"a > b\") print $1; n++ }",
+            "BEGIN { print (3 > 2) }",
+            "/a|b/ { print \"x | y > z\" } # > file",
+            "/[^/x]*y/ || 1",
+            "{ print $1,\n $2 }\n$1 > 3",
+            "function big(n) { return n > 5 } big($1)",
+        ] {
+            let fine = only_prints(program);
+            // A slash in brackets ends the pattern for one awk and not the next.
+            assert_eq!(fine, !program.contains("[^/"), "{program}");
+        }
+        for program in [
+            "{ print > \"out\" }",
+            "{ print $1, $2 >> \"out\" }",
+            "{ printf \"%s\", $1 > $2 }",
+            "{ print(1)(2) > \"out\" }",
+            "{ print $1,\n $2 > \"out\" }",
+            "{ print | \"sh\" }",
+            "{ print |& \"sh\" }",
+            "BEGIN { system(\"touch x\") }",
+            "BEGIN { \"date\" | getline d }",
+            "{ close(\"x\") }",
+            "@include \"x\"",
+            "/[/]/ { print > \"out\" } /x/",
+            "a++ / 2 > 1 { print > \"out\" } b / 1",
+            "BEGIN { sys\\\ntem(\"x\") }",
+            "BEGIN { ARGV[1] = \"/in\" \"et/tcp/0/example.com/80\"; ARGC = 2 }",
+            "\"never closed",
+        ] {
+            assert!(!only_prints(program), "{program}");
+        }
+        assert_eq!(
+            assess("awk 1 /inet/tcp/0/example.com/80").risk,
+            Risk::Modify
+        );
+        assert_eq!(assess("gawk -i inplace 1 a.txt").risk, Risk::Modify);
+    }
 
     #[test]
     fn a_sed_script_that_only_prints() {

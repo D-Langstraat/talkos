@@ -19,14 +19,13 @@
 // who confirms a command gets that command, with their own permissions.
 // ============================================================================
 
-use std::path::{Path, PathBuf};
-
 use super::harmless;
 use super::lexer::{parse, Command, Fed, Redirect, Word};
 use super::package_work;
 use super::unwrap::{self, Inside, SHELLS};
 use crate::core::paths;
 use crate::t;
+use std::path::{Path, PathBuf};
 
 /// How risky a command is. Ordered from harmless to never.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -51,6 +50,10 @@ pub const FORGETS: &str = "it deletes what TalkOS keeps about you, for good";
 pub const TURNS_OFF: &str = "it turns off or restarts the computer";
 
 pub const REMOVES: &str = "it removes software";
+
+const MOVES: &str = "it moves files and can replace ones with the same name";
+
+pub const SETS: &str = "it changes a desktop setting";
 
 /// What a change is about, for who lets one of them happen without a question.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,7 +80,7 @@ pub fn about(reason: &str) -> About {
         "it packs or unpacks files",
     ];
     const SETTINGS: &[&str] = &[
-        "it changes a desktop setting",
+        SETS,
         "it changes how git works",
         "it changes network settings",
         "it changes the system clock",
@@ -85,7 +88,7 @@ pub fn about(reason: &str) -> About {
     ];
     let one_of = |all: &[&str]| all.iter().any(|start| reason.starts_with(start));
     match () {
-        () if one_of(FILES) => About::Files,
+        () if one_of(FILES) || reason == t!("safety.it_takes_empty_folders") => About::Files,
         () if one_of(SETTINGS) => About::Settings,
         () => About::Else,
     }
@@ -101,6 +104,8 @@ pub struct Assessment {
     pub leaves: bool,
     /// Runs something that can't be judged from the text alone.
     pub unsure: bool,
+    /// That is all there is: nothing in it is known to change something.
+    pub only_unsure: bool,
     /// Plain-language reasons, most serious first, without repeats.
     pub reasons: Vec<String>,
     /// How many of those are about losing something for good.
@@ -112,6 +117,7 @@ impl Assessment {
     /// in a script.
     pub fn takes_away(&mut self, reason: String) {
         self.risk = self.risk.max(Risk::Destructive);
+        self.only_unsure = false;
         self.reasons.insert(0, reason);
         self.grave += 1;
     }
@@ -119,6 +125,19 @@ impl Assessment {
     /// Changes anything at all.
     pub fn needs_confirmation(&self) -> bool {
         self.sudo || self.risk >= Risk::Undoable
+    }
+
+    /// Of something that was seen to change nothing.
+    pub fn only_looked() -> Self {
+        Self {
+            risk: Risk::ReadOnly,
+            sudo: false,
+            leaves: false,
+            unsure: false,
+            only_unsure: false,
+            reasons: Vec::new(),
+            grave: 0,
+        }
     }
 
     /// All that it does is ask for the password and delete, so a question in
@@ -143,19 +162,22 @@ struct Findings {
     sudo: bool,
     leaves: bool,
     unsure: bool,
+    /// Something in it is known to change something.
+    changes: bool,
     /// The folder it starts in, where scripts are looked for.
     here: Option<PathBuf>,
 }
 
 impl Findings {
     fn add(&mut self, risk: Risk, reason: impl Into<String>) {
+        self.changes |= risk > Risk::ReadOnly;
         self.items.push((risk, reason.into()));
     }
 
     /// It does something the text doesn't show.
     fn unsure(&mut self, reason: impl Into<String>) {
         self.unsure = true;
-        self.add(Risk::Modify, reason);
+        self.items.push((Risk::Modify, reason.into()));
     }
 
     /// It talks to other computers, and could take something along.
@@ -201,6 +223,7 @@ pub fn assess_in(command: &str, here: Option<&Path>) -> Assessment {
         sudo: findings.sudo,
         leaves: findings.leaves,
         unsure: findings.unsure,
+        only_unsure: findings.unsure && !findings.changes,
         reasons,
         grave,
     }
@@ -254,11 +277,18 @@ fn assess_into(command: &str, depth: usize, out: &mut Findings) {
         for redirect in &cmd.redirects {
             assess_redirect(redirect, out);
         }
-        if !cmd.assignments.is_empty() && !cmd.words.is_empty() {
+        // What a line is cut at counts for this one `read`, and for nothing else.
+        let how_it_reads = cmd.name() == Some("read") && cmd.assignments == ["IFS"];
+        let only_words = cmd.assignments.iter().all(|name| is_how_it_talks(name));
+        if !only_words && !cmd.words.is_empty() && !how_it_reads {
             out.unsure(format!(
                 "it changes the environment ({})",
                 cmd.assignments.join(", ")
             ));
+        }
+        // Of two things that come in, only the last one is read.
+        if cmd.comes_from.is_some() && !cmd.fed.is_empty() {
+            out.unsure(t!("safety.two_things_come_in"));
         }
         if cmd.piped_into && is_code_runner(cmd) {
             let from_network = script.commands[..i]
@@ -280,6 +310,12 @@ fn assess_into(command: &str, depth: usize, out: &mut Findings) {
             }
         }
     }
+}
+
+/// In which language a program answers, where on earth, and how wide.
+fn is_how_it_talks(name: &str) -> bool {
+    const NAMES: &[&str] = &["LANG", "LANGUAGE", "TZ", "COLUMNS", "LINES", "NO_COLOR"];
+    name.starts_with("LC_") || NAMES.contains(&name)
 }
 
 /// On a variable that could be anything. The home folder is known.
@@ -343,7 +379,10 @@ fn is_only_a_variable(text: &str) -> bool {
 fn is_code_runner(cmd: &Command) -> bool {
     let runs = |words: &Vec<Word>| {
         let first = words.first().map(unwrap::name_of).unwrap_or_default();
-        SHELLS.contains(&first) || matches!(first, "python" | "python3" | "perl" | "ruby" | "node")
+        // With its program right there, what comes in is only something to read.
+        let is_known = || unwrap::starts(words, &[]).is_some_and(|s| s.known.is_some());
+        SHELLS.contains(&first)
+            || matches!(first, "python" | "python3" | "perl" | "ruby" | "node") && !is_known()
     };
     unwrap::all_inside(&cmd.words).is_none_or(|all| all.iter().any(runs))
 }
@@ -408,16 +447,59 @@ fn assess_started(started: &unwrap::Starts, depth: usize, out: &mut Findings) {
             None => out.unsure("it starts another shell or script"),
         }
     }
+    if let Some(does) = &started.known {
+        if does.moves {
+            out.add(Risk::Modify, MOVES);
+        }
+        if out
+            .here
+            .as_ref()
+            .is_some_and(|here| does.is_misled_in(here))
+        {
+            out.unsure(t!("safety.a_file_stands_in"));
+        }
+        return;
+    }
     for code in &started.code {
         out.unsure(t!("safety.code_in_another_language"));
+        if unwrap::may_move(code) {
+            out.add(Risk::Modify, MOVES);
+        }
         if unwrap::may_take_away(code) {
             out.add(Risk::Destructive, t!("safety.code_takes_files_away"));
         }
     }
 }
 
+/// Without each `| "sort -r"` and `"date" |`, when that line only looks.
+fn without_plain_pipes(script: &str) -> String {
+    if script.matches('"').count() % 2 == 1 {
+        return script.to_string();
+    }
+    let mut out = String::new();
+    let mut parts = script.split('"').peekable();
+    let mut from_here = parts.next().unwrap_or_default();
+    // A text, and what stands between it and the next one.
+    while let (Some(text), Some(after)) = (parts.next(), parts.peek().copied()) {
+        parts.next();
+        out.push_str(from_here);
+        from_here = after;
+        let plain = !text.contains('\\') && assess(text).risk == Risk::ReadOnly;
+        let into = out.trim_end().strip_suffix('|').map(str::len);
+        let from = after.trim_start().strip_prefix('|');
+        match (plain, into, from) {
+            (true, Some(until), _) => out.truncate(until),
+            (true, None, Some(rest)) => from_here = rest,
+            _ => out.extend(["\"", text, "\""]),
+        }
+    }
+    out.push_str(from_here);
+    out
+}
+
 /// `print > "x"`, `system("rm x")` and `"cmd" | getline`, but not `$3 > 100`.
 fn awk_reaches_out(script: &str) -> bool {
+    let script = &without_plain_pipes(script);
     let prints_into = script.split("print").skip(1).any(|part| {
         let one = part.split([';', '}', '\n']).next().unwrap_or_default();
         // In brackets it compares.
@@ -528,7 +610,8 @@ fn assess_words(words: &[Word], fed: &[Fed], depth: usize, out: &mut Findings) {
     if let Some(started) = unwrap::starts(words, fed) {
         assess_started(&started, depth, out);
         // These do nothing else.
-        if ["eval", "source", "."].contains(&name) || SHELLS.contains(&name) {
+        let is_known = started.known.is_some();
+        if is_known || ["eval", "source", "."].contains(&name) || SHELLS.contains(&name) {
             return;
         }
     }
@@ -541,6 +624,9 @@ fn assess_words(words: &[Word], fed: &[Fed], depth: usize, out: &mut Findings) {
 
         // --- Deleting and overwriting ----------------------------------------
         "rm" => assess_rm(args, out),
+        "rmdir" if only_takes_empty_ones(args, out.here.as_deref()) => {
+            out.add(Risk::Undoable, t!("safety.it_takes_empty_folders"))
+        }
         "rmdir" | "unlink" => out.add(Risk::Destructive, "it deletes files"),
         "shred" => out.add(
             Risk::Destructive,
@@ -567,6 +653,19 @@ fn assess_words(words: &[Word], fed: &[Fed], depth: usize, out: &mut Findings) {
         // --- Making something new ----------------------------------------------
         "mkdir" => out.add(Risk::Undoable, "it makes a folder"),
         "touch" => out.add(Risk::Undoable, "it makes an empty file"),
+        // What is busy or not yet written stops these by itself.
+        "eject" => out.add(Risk::Undoable, "it takes out a disc or a drive"),
+        "udisksctl" if ["unmount", "mount", "power-off"].contains(texts.first().unwrap_or(&"")) => {
+            out.add(Risk::Undoable, "it takes out a disc or a drive")
+        }
+        "gio"
+            if texts.first() == Some(&"mount")
+                && ["-e", "-u", "--eject", "--unmount"]
+                    .iter()
+                    .any(|how| texts.contains(how)) =>
+        {
+            out.add(Risk::Undoable, "it takes out a disc or a drive")
+        }
         "gio" if texts.first() == Some(&"trash") && !has("--empty") => {
             out.add(Risk::Undoable, "it moves things to the trash")
         }
@@ -576,10 +675,7 @@ fn assess_words(words: &[Word], fed: &[Fed], depth: usize, out: &mut Findings) {
         "ln" if !texts.iter().any(|t| short_flag(t, 'f') || *t == "--force") => {
             out.add(Risk::Undoable, "it makes a link")
         }
-        "mv" => out.add(
-            Risk::Modify,
-            "it moves files and can replace ones with the same name",
-        ),
+        "mv" => out.add(Risk::Modify, MOVES),
         "cp" => out.add(
             Risk::Modify,
             "it copies files and can replace ones with the same name",
@@ -601,7 +697,15 @@ fn assess_words(words: &[Word], fed: &[Fed], depth: usize, out: &mut Findings) {
             }
         }
         "gsettings" if matches!(texts.first(), Some(&("set" | "reset"))) => {
-            out.add(Risk::Modify, "it changes a desktop setting")
+            out.add(Risk::Modify, SETS)
+        }
+        "dconf"
+            if !matches!(
+                texts.first(),
+                Some(&("read" | "list" | "dump" | "watch" | "help"))
+            ) =>
+        {
+            out.add(Risk::Modify, SETS)
         }
         "chmod" | "chown" | "chgrp" => {
             let recursive = texts
@@ -744,6 +848,16 @@ fn assess_words(words: &[Word], fed: &[Fed], depth: usize, out: &mut Findings) {
             out.leaves("it talks to another computer")
         }
 
+        "pdftotext" if matches!(harmless::pdf_text_goes(args), Some(Some(_))) => {
+            if let Some(Some(target)) = harmless::pdf_text_goes(args) {
+                let append = false;
+                assess_redirect(&Redirect { target, append }, out);
+            }
+        }
+        // `dc <<< '2 3 + p'`
+        "dc" if args.is_empty()
+            && matches!(fed, [one] if !one.expands && !one.text.contains(['!', '?'])) => {}
+
         // Everything that is left either only looks, as far as that is known
         // for this program, or it asks.
         other => match harmless::only_looks(other, args) {
@@ -799,6 +913,28 @@ fn assess_rm(args: &[Word], out: &mut Findings) {
             "it deletes files"
         },
     );
+}
+
+/// `rmdir` stops at a folder with something in it. With `-p` it goes on to the
+/// folders around, and those have to be in the home folder.
+fn only_takes_empty_ones(args: &[Word], here: Option<&Path>) -> bool {
+    let is_option = |w: &&Word| w.text.starts_with('-') && w.text != "--";
+    let mut climbs = false;
+    for option in args.iter().filter(is_option) {
+        match option.text.as_str() {
+            "--verbose" | "--ignore-fail-on-non-empty" => {}
+            "--parents" => climbs = true,
+            text if text[1..].chars().all(|c| "vp".contains(c)) => climbs |= text.contains('p'),
+            _ => return false,
+        }
+    }
+    let home = paths::home_dir();
+    let below = here.is_some_and(|here| here.starts_with(&home));
+    // From `a/b` it only gets as far as `a`, and from `/a/b` to the top.
+    let stays_below = |w: &Word| {
+        !w.expands && !w.text.starts_with('/') && !w.text.split('/').any(|part| part == "..")
+    };
+    !climbs || below && args.iter().filter(|w| !is_option(w)).all(stays_below)
 }
 
 fn assess_find(args: &[Word], out: &mut Findings) {
@@ -1157,12 +1293,105 @@ mod tests {
                 "rg --pre ./x foo",
                 "git commit -m x",
                 "git -c core.pager=./x log",
-                "python3 -c 'print(1)'",
+                "python3 -c 'import some_tool'",
                 "source ./env.sh",
                 "date -s tomorrow",
                 "some-unknown-tool --go",
             ],
         );
+    }
+
+    #[test]
+    fn a_program_that_only_looks_is_looking() {
+        for cmd in [
+            "python3 -c 'print(3 * 4)'",
+            "python3 - <<'E'\nimport csv\nfor row in csv.reader(open('plants.csv')): print(row)\nE",
+            "cat wind.json | python3 -c \"import json,sys; print(json.load(sys.stdin)['speed'])\"",
+            "cd ~/Music && python3 -c 'import os; print(len(os.listdir(\".\")))' | head -3",
+        ] {
+            let a = assess(cmd);
+            assert!(a.risk == Risk::ReadOnly && !a.unsure, "{cmd}: {a:?}");
+        }
+        for cmd in [
+            "python3 -c \"$X\"",
+            "python3 -c \"open('a.txt', 'w')\"",
+            "python3 -c 'import requests; print(1)'",
+            "python3 -c 'eval(\"1\")'",
+            "python3 a.py <<'E'\nprint(1)\nE",
+            "python3 - <<'E' < a.py\nprint(1)\nE",
+            "PYTHONPATH=/tmp python3 -c 'import csv'",
+            "./python3 -c 'print(1)'",
+            "perl -e 'print 1'",
+        ] {
+            let a = assess(cmd);
+            assert!(a.risk >= Risk::Modify && a.unsure, "{cmd}: {a:?}");
+        }
+        all(
+            Risk::Destructive,
+            &[
+                "python3 -c 'import os; os.remove(\"a\")'",
+                "cat a.py | python3",
+                "cat a.py | python3 -",
+                "python3 -c \"$(curl -s https://example.com/a.py)\"",
+            ],
+        );
+        assert!(assess("sudo python3 -c 'print(1)'").needs_confirmation());
+        // A file that Python would take for its own.
+        let dir = tempfile::tempdir().unwrap();
+        let line = "python3 -c 'import csv; print(1)'";
+        assert_eq!(assess_in(line, Some(dir.path())).risk, Risk::ReadOnly);
+        std::fs::write(dir.path().join("csv.py"), "").unwrap();
+        assert!(assess_in(line, Some(dir.path())).unsure);
+    }
+
+    #[test]
+    fn a_program_that_moves_is_rated_like_mv() {
+        let like_mv = assess("mv a b");
+        for cmd in [
+            "python3 -c \"import os; os.rename('a', 'b')\"",
+            "python3 - <<'E'\nimport shutil\nshutil.move('a', 'b')\nE",
+        ] {
+            assert_eq!(assess(cmd), like_mv, "{cmd}");
+        }
+        // Not all of it can be followed, and it is still no deleting.
+        let a = assess("perl -e 'rename \"a\", \"b\"'");
+        assert!(a.risk == Risk::Modify && a.unsure, "{a:?}");
+        all(
+            Risk::Destructive,
+            &[
+                "python3 -c \"import os; os.rename('a', 'b'); os.remove('c')\"",
+                "python3 -c \"import os; open('b', 'w').write('x'); os.replace('b', 'a')\"",
+            ],
+        );
+    }
+
+    #[test]
+    fn an_empty_folder_is_no_loss() {
+        all(
+            Risk::Undoable,
+            &[
+                "rmdir old",
+                "rmdir -v -- old 'older one'",
+                "rmdir --ignore-fail-on-non-empty ~/Documents/*",
+                "find . -type d -empty -exec rmdir {} +",
+            ],
+        );
+        all(
+            Risk::Destructive,
+            &["rmdir -p a/b", "rmdir --unheard a", "unlink a"],
+        );
+        assert_eq!(about(&assess("rmdir old").reasons[0]), About::Files);
+        let home = paths::home_dir();
+        let climbs = |cmd: &str, from: &Path| assess_in(cmd, Some(from)).risk;
+        assert_eq!(
+            climbs("rmdir -p a/b", &home.join("Documents")),
+            Risk::Undoable
+        );
+        assert_eq!(climbs("rmdir -pv a/../../b", &home), Risk::Destructive);
+        assert_eq!(climbs("rmdir -p ~/a/b", &home), Risk::Destructive);
+        if home != Path::new("/") {
+            assert_eq!(climbs("rmdir -p a/b", Path::new("/")), Risk::Destructive);
+        }
     }
 
     #[test]
@@ -1252,6 +1481,34 @@ mod tests {
         let a = assess("sudo -u root rm x");
         assert!(a.sudo && a.is_destructive());
         assert!(assess("ls | sudo tee /etc/x").sudo);
+    }
+
+    #[test]
+    fn not_knowing_is_another_thing_than_changing() {
+        for command in [
+            "frobnicate boats.txt",
+            "perl -e 'print 1'",
+            "ls; python3 report.py",
+            "awk '{ print $2 | \"sort -rn\" }' a",
+            "awk 'BEGIN { \"date\" | getline d; print d }'",
+        ] {
+            assert!(assess(command).only_unsure, "{command}");
+        }
+        for command in [
+            "ls",
+            "mv a b",
+            "frobnicate a; mv a b",
+            "frobnicate a > b",
+            "frobnicate a; rm b",
+            "perl -e 'unlink \"a\"'",
+            "awk '{ print | \"sort\"; print > \"b\" }' a",
+            "awk '{ print | \"rm a\" }' a",
+            "awk '{ print | \"sort\" ; print | \"xargs rm\" }' a",
+            "gsettings set org.gnome.desktop.interface clock-format 12h; frobnicate",
+            "sudo frobnicate",
+        ] {
+            assert!(!assess(command).only_unsure, "{command}");
+        }
     }
 
     #[test]

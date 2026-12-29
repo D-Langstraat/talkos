@@ -9,6 +9,8 @@
 //!
 //! Or it stays open for a while, when that is what they want: see [`Kept`].
 
+use super::answers::{From as Source, Screen, Terminal};
+use super::{keeper, lock, only_sudo};
 use std::cell::{Cell, RefCell};
 use std::io::{BufRead, BufReader, PipeReader, Read};
 use std::os::fd::AsRawFd;
@@ -21,9 +23,6 @@ use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
-
-use super::answers::{From as Source, Screen, Terminal};
-use super::{keeper, lock, only_sudo};
 
 thread_local! {
     static DEEP: Cell<usize> = const { Cell::new(0) };

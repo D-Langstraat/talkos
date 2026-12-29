@@ -3,15 +3,14 @@
 //! Each check is about something that would certainly go wrong, and where the
 //! right command follows from the facts, it is worked out here.
 
-use crate::t;
-use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
-
 use super::lexer::{self, Command, Script};
 use super::plan::quote;
 use super::safety;
 use super::situation::{self, Admin, Holder, Situation};
 use crate::core::text::{edit_distance, is_typo_of};
+use crate::t;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 /// Installing something needs a little more than the thing itself.
 const ROOM_TO_INSTALL: u64 = 500 * 1024 * 1024;

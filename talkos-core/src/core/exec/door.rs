@@ -4,9 +4,8 @@
 //! it can't be left out: what starts Bash here and what opens a terminal with a
 //! command in it take a [`Checked`], and only this file makes one.
 
-use std::path::Path;
-
 use super::floor::{self, Fallen};
+use std::path::Path;
 
 /// A command that may start.
 #[derive(Debug)]
@@ -58,6 +57,7 @@ mod tests {
     fn nothing_starts_a_shell_around_the_door() {
         const KNOWN: &[(&str, &str)] = &[
             ("exec/runner.rs", "takes a Checked"),
+            ("exec/only_looking/mod.rs", "takes a Checked"),
             (
                 "exec/keeper.rs",
                 "holds the rights, and its lines come from the runner",
@@ -67,6 +67,7 @@ mod tests {
             ("exec/witness.rs", "in its tests"),
             ("exec/their_shell.rs", "in its tests"),
             ("exec/copies.rs", "in its tests"),
+            ("exec/written_over.rs", "in its tests"),
             ("desktop/gnome.rs", "fixed lines for the desktop"),
             ("assistant/sends.rs", "in its tests"),
             ("assistant/speech.rs", "plays a sound of its own"),

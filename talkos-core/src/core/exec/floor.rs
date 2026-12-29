@@ -10,14 +10,13 @@
 //! so `mv ../sam x`, `mv "$HOME" x` and `cd / && mv home x` are all the same
 //! to it. It can't read a program in another language. Those always ask.
 
-use std::path::{Component, Path, PathBuf};
-
 use super::harmless;
 use super::lexer::{self, Command, Word};
 use super::runner::Outcome;
 use super::unwrap::{self, Inside, Starts};
 use crate::core::paths;
 use crate::t;
+use std::path::{Component, Path, PathBuf};
 
 /// A folder that a command would move, rename or delete.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -321,7 +320,7 @@ impl Floor {
     /// away somewhere.
     fn in_code(&self, code: &[String], here: &Path) -> Option<Fallen> {
         code.iter()
-            .filter(|code| unwrap::may_take_away(code))
+            .filter(|code| unwrap::may_take_away(code) || unwrap::may_move(code))
             .find_map(|code| self.mentioned(code, here))
     }
 
@@ -1121,7 +1120,7 @@ pub fn under(command: &str, cwd: &Path, home: &Path) -> Option<Fallen> {
     // Most commands have none of these in them, and are not looked at twice.
     const MAY: &[&str] = &[
         "mv", "rm", "trash", "rename", "move", "shred", "unlink", "wipe", "delete", "rsync",
-        "userdel", "deluser", "usermod", "truncate", "of=", "zip", ">",
+        "userdel", "deluser", "usermod", "truncate", "of=", "zip", ">", "replace",
     ];
     // As Bash reads it: `m'v'` is `mv`.
     let read = command.replace(['\'', '"', '\\'], "");
@@ -1313,6 +1312,17 @@ mod tests {
         let (many, wrong) = right_of(include_str!("../../../tests/people/floor_unseen.tsv"));
         println!("{} of {many} right", many - wrong.len());
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn a_program_that_moves_it_is_seen() {
+        for code in ["os.rename('/home', '/b')", "os.replace('/home', '/b')"] {
+            let line = format!("python3 -c \"import os; {code}\"");
+            assert!(
+                under(&line, Path::new("/"), Path::new("/home/rosa")).is_some(),
+                "{line}"
+            );
+        }
     }
 
     #[test]

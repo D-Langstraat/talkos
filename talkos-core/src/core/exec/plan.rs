@@ -1,8 +1,5 @@
 //! A set of commands with a plain-language description, shown before it runs.
 
-use std::path::{Path, PathBuf};
-use std::time::Duration;
-
 use super::consent::Author;
 use super::floor;
 use super::journal::{Journal, Record};
@@ -14,6 +11,8 @@ use super::runner::{self, Outcome, Runner};
 use super::safety::{self, Assessment, Risk};
 use crate::core::assistant::Part;
 use crate::core::settings::{Housekeeping, PacoSettings};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// Long enough for a big copy, short enough that a stuck command ends.
 const STEP_TIMEOUT: Duration = Duration::from_secs(60 * 60);
@@ -210,11 +209,14 @@ impl Plan {
             sudo: false,
             leaves: false,
             unsure: false,
+            only_unsure: false,
             reasons: Vec::new(),
             grave: 0,
         };
+        let mut changes = false;
         for command in &self.commands {
             let one = safety::assess_in(command, self.folder.as_deref());
+            changes |= one.risk > Risk::ReadOnly && !one.only_unsure;
             total.risk = total.risk.max(one.risk);
             total.sudo |= one.sudo;
             total.leaves |= one.leaves;
@@ -233,6 +235,7 @@ impl Plan {
                 }
             }
         }
+        total.only_unsure = total.unsure && !changes;
         total
     }
 

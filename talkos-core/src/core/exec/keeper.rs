@@ -7,6 +7,7 @@
 //! nobody can open from outside. A pipe or a file could be opened, or changed
 //! between writing and reading.
 
+use super::lock;
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -16,8 +17,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
-
-use super::lock;
 
 /// What the program is started with to be the keeper of a session.
 pub const KEEP: &str = "--keep-a-session";
