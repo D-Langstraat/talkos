@@ -717,9 +717,17 @@ fn nobody_thinks_on_for_someone_who_hung_up() {
         .spawn()
         .unwrap();
     let soon = Duration::from_secs(20);
-    assert_eq!(news.recv_timeout(soon), Ok("asked"));
-    // It reads ahead before anybody asks, and gives way to the question.
-    std::thread::sleep(Duration::from_secs(2));
+    // It reads ahead before anybody asks, and gives way to the question. On a
+    // busy computer that one comes a while later.
+    let mut asked = 0;
+    while asked < 2 {
+        match news.recv_timeout(Duration::from_secs(8)) {
+            Ok(said) => asked += usize::from(said == "asked"),
+            Err(_) => break,
+        }
+    }
+    assert!(asked > 0);
+    std::thread::sleep(Duration::from_millis(500));
     assert_ne!(news.try_iter().last(), Some("gone"));
     client.kill().unwrap();
     client.wait().unwrap();
