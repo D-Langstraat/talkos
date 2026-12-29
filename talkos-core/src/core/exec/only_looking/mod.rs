@@ -637,6 +637,8 @@ s, _ = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM); s.sendto(b'x', 'run
     ("", "ulimit -n; ulimit -Hu", "\n"),
     ("", "ps -eLo user= | sort | uniq -c", " "),
     ("", "ps aux | grep -c .", ""),
+    ("top", "HOME=$PWD top -bn1 | head -5", "Tasks"),
+    ("", "mkdir -p \"$PWD\"; mkdir \"$PWD\" 2>/dev/null; echo \"code $?\"", "code 1"),
     ("", "for f in *.txt; do wc -l < \"$f\"; done", "3"),
     ("", "find . -name '*.txt' | while read -r f; do echo \"$f: $(grep -c o \"$f\")\"; done", "notes.txt: 2"),
     ("", "for p in $(find . -name '*.csv' -print0 | tr '\\0' '\\n'); do sha256sum $p | cut -c1-12; done", ""),

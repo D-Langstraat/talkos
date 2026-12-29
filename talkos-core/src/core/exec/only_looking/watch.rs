@@ -229,7 +229,7 @@ impl Watch<'_> {
         if let Ok(inside) = named.strip_prefix("/proc") {
             if self.is_hidden(inside) {
                 // They ask it of everybody, wanted or not, and are used to a no.
-                return match TELL_WHO_RUNS.iter().any(|name| call.is_called(name)) {
+                return match call.tells_who_runs() {
                     true => Fails(libc::EACCES),
                     false => Stops(shown(named)),
                 };
@@ -266,7 +266,13 @@ impl Watch<'_> {
             let named = call.place_as_written(*folder, *name)?;
             let place = in_its_folder(&named);
             if !self.is_own(&place) || place == self.own {
-                return Ok(Stops(shown(&place)));
+                return Ok(match makes_a_folder(call) {
+                    // The kernel would say the same, and nothing would change.
+                    true if place.is_dir() => Fails(libc::EEXIST),
+                    // A place for settings that nobody made. They do without.
+                    true if call.tells_who_runs() => Fails(libc::EACCES),
+                    _ => Stops(shown(&place)),
+                });
             }
         }
         Ok(GoesOn)
@@ -306,6 +312,14 @@ fn opens(call: &Call) -> Option<(c_int, u64, c_int)> {
         libc::SYS_readlink => Some((HERE, first, libc::O_RDONLY)),
         _ => None,
     }
+}
+
+fn makes_a_folder(call: &Call) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    if call.number == libc::SYS_mkdir {
+        return true;
+    }
+    call.number == libc::SYS_mkdirat
 }
 
 /// The names that it makes, takes away or cuts off. Landlock holds these too.
@@ -465,9 +479,9 @@ fn shown(place: &Path) -> String {
 }
 
 impl Call {
-    fn is_called(&self, name: &str) -> bool {
+    fn tells_who_runs(&self) -> bool {
         let is = std::fs::read_to_string(format!("/proc/{}/comm", self.who));
-        is.is_ok_and(|is| is.trim_end() == name)
+        is.is_ok_and(|is| TELL_WHO_RUNS.contains(&is.trim_end()))
     }
 
     /// From the memory of the one who called.

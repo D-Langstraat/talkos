@@ -211,6 +211,13 @@ const LOOKS: &[Looks] = &[
         long: &[],
         rest: Rest::Anything,
     },
+    Looks {
+        names: &["fuser"],
+        alone: "acfmuv",
+        valued: "n",
+        long: &["all", "mount", "user", "verbose"],
+        rest: Rest::Anything,
+    },
     // These ask a service, so trying them as a look tells nothing.
     Looks {
         names: &["wpctl"],
@@ -2111,6 +2118,7 @@ mod tests {
             "exiftool -r -ext jpg -d '%Y' Pictures",
             "cmp a b; comm a b; join a b; nl a; fold a; fmt a; tac a; rev a",
             "last -n 5; lastlog; who; w",
+            "fuser -v notes.txt; fuser -vm /media/stick; fuser -n tcp 80",
             "unzip -l boats.zip; unzip -p boats.zip list.txt; unzip -Z1 boats.zip; zipinfo boats.zip",
             "tar -tzf boats.tar.gz; 7z l boats.7z",
             "ffprobe -v error -show_entries format=duration -of csv=p=0 -i film.mp4; mediainfo film.mp4",
@@ -2138,6 +2146,9 @@ mod tests {
     #[test]
     fn the_same_programs_can_also_do_something() {
         for command in [
+            "fuser -k notes.txt",
+            "fuser -vki /media/stick",
+            "fuser -TERM notes.txt",
             "pdftotext a.pdf",
             "pdftotext a.pdf notes.txt",
             "pdftotext \"$f\" \"$o\"",
