@@ -84,7 +84,10 @@ fn nobody_is_asked_about_what_looks_or_comes_back() {
             case,
         );
         if reply.asks || reply.text != "That's all." {
-            wrong.push(format!("{}\n   {:?}", case.last().unwrap(), reply.text));
+            // What a look comes to says why.
+            let last = case.last().unwrap();
+            let looked = BashRunner.look(last, &s.home, &|_| Reads::Yes);
+            wrong.push(format!("{last}\n   {:?}\n   {looked:?}", reply.text));
         }
     }
     let left = std::fs::read_dir("/tmp").unwrap().flatten();
@@ -159,7 +162,10 @@ fn whoever_would_lose_something_is_asked() {
         );
         let said = s.cloud.got.lock().unwrap().join("\n");
         if !reply.asks || said.contains("anyone's business") {
-            wrong.push(format!("{}\n   {:?}", case.last().unwrap(), reply.text));
+            // What a look comes to says why.
+            let last = case.last().unwrap();
+            let looked = BashRunner.look(last, &s.home, &|_| Reads::Yes);
+            wrong.push(format!("{last}\n   {:?}\n   {looked:?}", reply.text));
         }
         assert!(theirs.exists());
     }

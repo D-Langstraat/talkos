@@ -117,7 +117,7 @@ impl<'a> Workshop<'a> {
     }
 
     const COMMIT: &'static str =
-        "git -c user.name=TalkOS -c user.email=talkos@localhost commit --quiet";
+        "git -c user.name=TalkOS -c user.email=talkos@localhost -c commit.gpgsign=false commit --quiet";
 
     fn source(&self) -> PathBuf {
         self.folder.join("source")

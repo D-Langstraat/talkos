@@ -76,8 +76,16 @@ pub fn known_mistake_unattended(command: &str) -> Option<String> {
             return Some(mistake);
         }
         script.commands.iter().find_map(|one| {
-            let name = plain(one).first().copied()?;
-            let (_, instead) = NEEDS_KEYS.iter().find(|(known, _)| *known == name)?;
+            let words = plain(one);
+            let (name, rest) = words.split_first()?;
+            let (_, instead) = NEEDS_KEYS.iter().find(|(known, _)| known == name)?;
+            // "top -bn1" prints its list and is done.
+            let prints = |word: &&str| {
+                *word == "--batch" || word.starts_with('-') && word[1..].starts_with('b')
+            };
+            if *name == "top" && rest.iter().any(prints) {
+                return None;
+            }
             Some(t!(
                 "mistakes.waits_for_someone_at_the_keyboard",
                 name = name,
@@ -283,6 +291,15 @@ mod tests {
     fn spots_a_file_that_would_be_emptied() {
         assert!(known_mistake("sort list.txt > list.txt").is_some());
         assert!(known_mistake("cat a.txt | sort > a.txt").is_some());
+    }
+
+    #[test]
+    fn top_may_print_its_list() {
+        for command in ["top -bn1 | head -5", "top -b -n 1", "top -n 1 -b"] {
+            assert_eq!(known_mistake_unattended(command), None, "{command}");
+        }
+        assert!(known_mistake_unattended("top").is_some());
+        assert!(known_mistake_unattended("htop").is_some());
     }
 
     #[test]

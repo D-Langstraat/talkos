@@ -119,6 +119,19 @@ fn one_that_goes_round_in_circles_comes_to_an_end() {
     );
     let got = it_got(&s).pop().unwrap();
     assert!(got.contains("You did that already"), "{got}");
+    // And whoever keeps at it has to answer. What couldn't be worked out is no
+    // step of the way.
+    let sum = call(
+        "calculate",
+        json!({ "expressions": ["20 * 2 / 5", "3 bananas of 4"] }),
+    );
+    let all = [sum.clone(), sum.clone(), sum, "Eight.".into()];
+    let reply = does(&mut s, "what is a fifth of twice twenty", &all);
+    assert_eq!(reply.text, "Eight.", "{reply:?}");
+    let got = it_got(&s).pop().unwrap();
+    assert!(got.contains("no more tools for this one"), "{got}");
+    assert!(got.contains("can't be read as a sum"), "{got}");
+    assert_eq!(reply.details.as_deref(), Some("20 * 2 / 5 = 8"));
 }
 
 #[test]
@@ -211,7 +224,8 @@ fn a_question_about_his_timers_ends_at_his_timers() {
         does(&mut s, "what timers are running", &[asks, "One.".into()]);
         let got = it_got(&s);
         let new = got[1].strip_prefix(&got[0]).unwrap();
-        assert!(new.contains("20"), "{new}");
+        // The clock runs meanwhile.
+        assert!(new.contains("20 min") || new.contains("19 min"), "{new}");
     }
 }
 

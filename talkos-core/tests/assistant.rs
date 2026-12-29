@@ -37,7 +37,7 @@ use talkos_core::core::exec::consent::Approved;
 use talkos_core::core::exec::copies::Copies;
 use talkos_core::core::exec::journal::{Journal, Record};
 use talkos_core::core::exec::preflight::{ThisComputer, World};
-use talkos_core::core::exec::runner::{BashRunner, Looked, MayRead, Outcome, Runner};
+use talkos_core::core::exec::runner::{BashRunner, Looked, MayRead, Outcome, Reads, Runner};
 use talkos_core::core::exec::situation::Holder;
 use talkos_core::core::exec::situation::{Admin, Place as RunsIn, Situation};
 use talkos_core::core::files::index::FileIndex;

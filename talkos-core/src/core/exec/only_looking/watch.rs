@@ -194,7 +194,13 @@ impl Watch<'_> {
     }
 
     fn open(&self, call: &Call, folder: c_int, name: u64, flags: c_int) -> io::Result<Verdict> {
-        let named = call.place_as_written(folder, name)?;
+        let named = match call.place_as_written(folder, name) {
+            // The folder went meanwhile, like that of a program that ended.
+            Err(gone) if gone.kind() == io::ErrorKind::NotFound => {
+                return Ok(Fails(libc::ENOENT));
+            }
+            named => named?,
+        };
         // Bash and others look for their terminal when they start. Here is none.
         if named == Path::new("/dev/tty") {
             return Ok(Fails(libc::ENXIO));

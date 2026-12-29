@@ -652,21 +652,25 @@ fn calculate(input: &Value) -> Ran {
     if all.is_empty() {
         return Err("\"expressions\" is missing".into());
     }
-    let lines: Vec<String> = all
-        .iter()
-        .map(|sum| {
-            let is = super::lookups::comes_to(sum);
-            let is = is.unwrap_or_else(|| t!("tools.not_a_sum").to_string());
-            [sum, " = ", &is].concat()
-        })
-        .collect();
-    let text = lines.join("\n");
+    let line = |sum: &str, is: &str| [sum, " = ", is].concat();
+    let mut facts = Vec::new();
+    // One that can't be read is no step of the way.
+    let mut steps = Vec::new();
+    for sum in all {
+        match super::lookups::comes_to(sum) {
+            Some(is) => {
+                facts.push(line(sum, &is));
+                steps.push(line(sum, &is));
+            }
+            None => facts.push(line(sum, t!("tools.not_a_sum"))),
+        }
+    }
     Ok(Found {
-        shown: Some(Shown {
-            text: text.clone(),
+        shown: (!steps.is_empty()).then(|| Shown {
+            text: steps.join("\n"),
             when_used: false,
         }),
-        ..Found::facts(text)
+        ..Found::facts(facts.join("\n"))
     })
 }
 
@@ -1143,8 +1147,10 @@ impl Assistant {
         let mut pictures = messages.iter().any(|m| !m.pictures.is_empty());
         let mut looked_at = 0;
         let mut was_sent_back = false;
+        let mut repeats = 0;
         let answer = loop {
-            if used.len() >= most_calls || stopping() {
+            // Whoever does the same again after being told goes round in circles.
+            if used.len() >= most_calls || repeats > 1 || stopping() {
                 match here {
                     // Without them the model here would read it all anew.
                     true if !no_more => {
@@ -1266,7 +1272,10 @@ impl Assistant {
             let mut to_see: Vec<LlmChatMessage> = Vec::new();
             for call in &answer.calls {
                 let mut ran = match read_here::is_the_same_again(&used, &call.name, &call.input) {
-                    true if here => Err(t!("tools.same_again").to_string()),
+                    true if here => {
+                        repeats += 1;
+                        Err(t!("tools.same_again").to_string())
+                    }
                     _ => self.use_one(session, call, progress),
                 };
                 if let Ok(Some((says, seen))) = ran.as_mut().map(|found| found.pictures.take()) {
