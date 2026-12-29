@@ -1190,10 +1190,10 @@ checks = [
 
 [how_do_you_learn_how_i_say_things]
 asks = ["how do you learn how i say things"]
-says = "I read what your words stand for, so you don't have to know mine. When I had to work out what you meant, or you told me, I keep your way of saying it, on this computer only. The next request like it then comes at once. \"Show how I say things\" lists them, and \"forget how I say things\" drops them. It never skips a question that I'd ask anyway."
+says = "The AI works out what you mean, so you don't have to know my words. When I had to work out what you meant, or you told me, I keep your way of saying it, on this computer only. The same words then work at once the next time. \"Show how I say things\" lists them, and \"forget how I say things\" drops them. It never skips a question that I'd ask anyway."
 words = "learn learns words way say saying speak speech understand understands phrase phrases slang wording adapt mean meant personal"
 checks = [
-    ["talkos-core/src/core/assistant/sense.rs", "What each word"],
+    ["talkos-core/src/core/assistant/straight.rs", "One line, one order, and it worked"],
     ["talkos-core/src/core/assistant/manner.rs", "on this computer only"],
     ["talkos-core/src/core/assistant/learned.rs", "pub fn pick_up"],
 ]

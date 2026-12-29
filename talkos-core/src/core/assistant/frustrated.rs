@@ -10,14 +10,12 @@
 //! of it is learned there too. This only keeps the record, so that they can
 //! look at it and so that the same mistake shows when it is made twice.
 
-use super::ambiguity::Reason;
 use super::engine::Assistant;
 use super::manner::telling_words;
 use super::meant::{correction, Correction};
 use super::menu::{self, Kind, Row, Section};
 use super::read_in::date_in_words;
 use super::reply::Reply;
-use super::righted;
 use super::yes_or_no::{confirmation, Confirmation};
 use crate::core::exec::journal::redact;
 use crate::core::frustrations::{Frustration, Happened, Sign, State};
@@ -27,7 +25,7 @@ use crate::t;
 
 pub(super) const PAGE: &str = "what-went-wrong";
 const FORGET: &str = "forget frustration ";
-const FORGET_ALL: &str = "clear the frustration log";
+pub(super) const FORGET_ALL: &str = "clear the frustration log";
 const ON_THE_PAGE: usize = 100;
 /// So often the same wish came to nothing before it counts.
 const SAID_IN_VAIN: usize = 2;
@@ -54,7 +52,6 @@ pub(super) struct Shaky {
     pub did: String,
     /// The order that he made of it.
     pub took_for: String,
-    pub decided: Option<Reason>,
     /// He picked something in it himself, or didn't follow at all.
     pub his_pick: bool,
     /// So many lines in a row came to nothing.
@@ -82,12 +79,15 @@ fn sign_in(text: &str, before: &Shaky) -> Option<Sign> {
     if before.asks && matches!(confirmation(text), Some(Confirmation::No)) {
         return None;
     }
-    let read = righted::read(text);
-    let says_so = matches!(
-        correction(text),
-        Some(Correction::NotThat | Correction::Meant(_))
-    ) || read.says_so
-        || read.against && read.wishes.is_empty();
+    // Nobody asked them anything, and they say no.
+    let just_no = !before.asks
+        && !before.did.trim_end().ends_with('?')
+        && matches!(confirmation(text), Some(Confirmation::No));
+    let says_so = just_no
+        || matches!(
+            correction(text),
+            Some(Correction::NotThat | Correction::Meant(_))
+        );
     if says_so {
         return Some(Sign::ToldHim);
     }
@@ -96,15 +96,6 @@ fn sign_in(text: &str, before: &Shaky) -> Option<Sign> {
         .iter()
         .any(|word| words.contains(word));
     (before.in_vain >= SAID_IN_VAIN && akin).then_some(Sign::SaidAgain)
-}
-
-/// Whether he picked something himself. "No, blue" after a plain order that he
-/// carried out is a change of mind, and no mistake of his.
-fn is_his_pick(decided: Option<Reason>) -> bool {
-    !matches!(
-        decided,
-        None | Some(Reason::Named | Reason::Taught | Reason::ForGood)
-    )
 }
 
 impl Assistant {
@@ -154,9 +145,8 @@ impl Assistant {
                 true => String::new(),
                 false => whole.to_string(),
             },
-            decided: self.decided,
             asks: reply.asks,
-            his_pick: is_his_pick(self.decided) || reply.missed,
+            his_pick: reply.missed || !reply.used.is_empty(),
             in_vain,
         });
     }
@@ -184,7 +174,7 @@ impl Assistant {
             asked: &redact(&before.asked),
             did: &shorten(&redact(&before.did), 400),
             took_for: &redact(&before.took_for),
-            grounds: before.decided.map_or("", |reason| reason.in_words()),
+            grounds: "",
             said,
         };
         match self.frustrations.note(&what, sign) {
@@ -195,13 +185,6 @@ impl Assistant {
                 self.went_wrong = Some(id);
             }
             Err(e) => self.log("WARN", &format!("what went wrong wasn't kept: {e}")),
-        }
-    }
-
-    /// It was put right, and he learned what it should have been.
-    pub(super) fn it_should_have_been(&mut self, order: &str) {
-        if let Some(id) = self.went_wrong.take() {
-            let _ = self.frustrations.ends(id, Some(order));
         }
     }
 
@@ -228,7 +211,9 @@ impl Assistant {
             return Reply::say(t!("went_wrong.nothing"));
         }
         let lines: Vec<String> = some.iter().map(in_a_line).collect();
-        Reply::say(t!("went_wrong.lately", count = self.frustrations.count()))
+        let mut reply = Reply::say(t!("went_wrong.lately", count = self.frustrations.count()));
+        reply.about_them = true;
+        reply
             .details(lines.join("\n"))
             .choice(t!("went_wrong.show_all"), PAGE)
     }
@@ -314,7 +299,6 @@ mod tests {
             asked: "draw the curtains".into(),
             did: "Opening Drawing.".into(),
             took_for: "open Drawing".into(),
-            decided: None,
             his_pick: true,
             in_vain: 0,
         }

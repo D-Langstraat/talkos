@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use talkos_core::core::assistant::folder_levels;
+use talkos_core::core::assistant::{folder_levels, self_test};
 use talkos_core::core::exec::{keeper, lock};
 use talkos_core::core::paths;
 use talkos_core::core::settings::Settings;
@@ -15,6 +15,10 @@ fn main() {
     if std::env::args().any(|a| a == "--version") {
         println!("talkosd {}", env!("CARGO_PKG_VERSION"));
         return;
+    }
+    if std::env::args().nth(1).as_deref() == Some(self_test::FLAG) {
+        // Before anything of the person's is opened.
+        std::process::exit(talkos_service::self_test::run(std::env::args().nth(2)));
     }
     // Whatever it opens starts where the person is at home.
     let _ = std::env::set_current_dir(talkos_core::core::paths::home_dir());

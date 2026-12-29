@@ -7,13 +7,12 @@
 //! easy to turn back. What comes from the user's own things stays with the
 //! voice here until the user says otherwise.
 
-use std::time::{Duration, Instant};
-
 use super::engine::{Assistant, OnProgress, Pending, Session};
 use super::everyday::together;
 use super::gate::Refused;
 use super::intent::Intent;
 use super::reply::{Progress, Reply};
+use super::search_key::SearchWish;
 use crate::core::ai_router::{LlmChatMessage, LlmError, LlmRequest};
 use crate::core::desktop::{apps, Level};
 use crate::core::keys::{self, Secret};
@@ -21,7 +20,9 @@ use crate::core::paths;
 use crate::core::settings::{AiMode, CloudSettings, Settings, CARE};
 use crate::core::tts::loudness::STEP;
 use crate::core::tts::openai_backend::{CloudVoice, Trouble, DEFAULT_VOICE, VOICES};
+use crate::core::web_search::Site;
 use crate::t;
+use std::time::{Duration, Instant};
 
 /// Where someone makes a key.
 const KEY_PAGE: &str = "https://platform.openai.com/api-keys";
@@ -59,35 +60,8 @@ pub enum KeyFor {
     Model(AiMode),
     /// They only want to hand it over. What for comes after.
     Later,
-}
-
-/// "Louder", and nothing else. Right after he spoke it is about his voice.
-pub(super) fn only_louder(text: &str) -> Option<Level> {
-    let low = text.to_lowercase().replace('\u{2019}', "'");
-    let words: Vec<&str> = low
-        .split(|c: char| !c.is_alphanumeric() && c != '\'')
-        .filter(|w| !w.is_empty())
-        .collect();
-    let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
-    let around = &[
-        "a", "bit", "little", "much", "please", "ok", "okay", "it's", "that's", "that", "was",
-        "it", "is", "still", "too", "way", "make", "even", "again", "paco", "hey",
-    ];
-    let up = &["louder"];
-    let down = &["quieter", "softer"];
-    let level = &["loud", "quiet", "soft"];
-    let fits = words.iter().all(|w| {
-        [&around[..], up, down, level]
-            .iter()
-            .any(|list| list.contains(w))
-    });
-    if !fits || words.len() > 6 {
-        return None;
-    }
-    if has(up) || has(&["too"]) && has(&["quiet", "soft"]) {
-        return Some(Level::Up);
-    }
-    (has(down) || has(&["too"]) && has(&["loud"])).then_some(Level::Down)
+    /// To search the web.
+    Search,
 }
 
 /// "Talk louder", "speak a bit softer", "voice at 70", "I can't hear you".
@@ -564,15 +538,16 @@ impl Assistant {
             // Pasted into the chat without being asked.
             _ => self.what_the_key_is_for(),
         };
-        if !keys::is_a_key(secret.reveal()) {
+        if what_for == KeyFor::Search || Site::of_key(secret.reveal()).is_some() {
+            return self.start_searching(session, secret, progress);
+        }
+        if !keys::is_for_the_cloud(secret.reveal()) {
             session.pending = Some(Pending::Key(what_for));
             return key_box(t!("cloud_voice.that_doesnt_look_like_a_key"));
         }
         match what_for {
             KeyFor::Voice => self.start_cloud_voice(session, secret, progress),
-            KeyFor::Model(_) | KeyFor::Later => {
-                self.start_cloud_model(session, what_for, secret, progress)
-            }
+            _ => self.start_cloud_model(session, what_for, secret, progress),
         }
     }
 
@@ -806,7 +781,10 @@ impl Assistant {
     }
 
     /// Ask for the key, and say why when there should have been one.
-    pub(super) fn ask_for_key(&self, session: &mut Session, what_for: KeyFor) -> Reply {
+    pub(super) fn ask_for_key(&mut self, session: &mut Session, what_for: KeyFor) -> Reply {
+        if what_for == KeyFor::Search {
+            return self.about_search_key(session, SearchWish::Replace);
+        }
         let home = paths::home_dir();
         if !home.is_dir() {
             return Reply::sorry(t!(
@@ -839,7 +817,7 @@ fn ask_for_key(session: &mut Session, what_for: KeyFor) -> Reply {
         KeyFor::Model(_) => {
             t!("cloud_voice.thinking_in_the_cloud_uses_a")
         }
-        KeyFor::Later => {
+        KeyFor::Later | KeyFor::Search => {
             t!("cloud_voice.paste_your_key_from_openai_it")
         }
     })

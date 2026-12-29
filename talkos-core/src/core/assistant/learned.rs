@@ -5,11 +5,6 @@
 //! delete. Facts are noticed in ordinary talk as well as after "remember that",
 //! and noticing one is always said out loud. Recall needs no model.
 
-use crate::t;
-use chrono::{Datelike, NaiveDate};
-use rusqlite::Connection;
-use serde::{Deserialize, Serialize};
-
 use super::facts::{self, Fact, Statement, Tense};
 use super::manner;
 use super::order_about;
@@ -17,9 +12,12 @@ use super::speaking_up::Topic;
 use super::told;
 use crate::core::boxes::Kind;
 use crate::core::memory::MemoryCache;
-use crate::core::semantic_search::meaning::Embedder;
+pub(super) use crate::core::ways::Way;
 use crate::core::ways::{tidy, How, New, Ways};
-pub(super) use crate::core::ways::{Questions, Way};
+use crate::t;
+use chrono::{Datelike, NaiveDate};
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
 
 const KEY: &str = "assistant.learned";
 
@@ -921,59 +919,6 @@ impl Learned {
         }
     }
 
-    /// What they said with one of the same words in it, what it stood for,
-    /// and whether it did: those that share the most first.
-    pub fn said_like(&self, text: &str) -> Vec<(String, String, bool)> {
-        const MOST: usize = 4;
-        let akin = self.akin(text).into_iter();
-        akin.filter(Way::is_their_own)
-            .take(MOST)
-            .map(|way| (way.said, way.meant, way.works))
-            .collect()
-    }
-
-    /// What they said that means nearly this in other words, the nearest
-    /// first. Only as an example for whoever reads the sentence.
-    pub fn said_nearly(&self, vector: &[f32], most: usize) -> Vec<Way> {
-        /// Below this it is only about the same kind of thing.
-        const NEAR: f32 = 0.78;
-        let ways = self.ways.as_ref();
-        let near = ways.map_or_else(Vec::new, |ways| ways.nearest(vector, most));
-        near.into_iter()
-            .filter(|(way, near)| *near >= NEAR && way.is_their_own())
-            .map(|(way, _)| way)
-            .collect()
-    }
-
-    /// Give some of the newest phrases their place among those that mean
-    /// nearly the same. How many got one.
-    pub fn place_some(&self, model: &dyn Embedder) -> Result<usize, String> {
-        const AT_A_TIME: usize = 16;
-        let Some(ways) = &self.ways else {
-            return Ok(0);
-        };
-        let waiting = ways.without_a_place(AT_A_TIME);
-        if waiting.is_empty() {
-            return Ok(0);
-        }
-        ways.is_placed_by(model.model())?;
-        let texts: Vec<String> = waiting.iter().map(|(_, said)| said.clone()).collect();
-        let vectors = model.embed(&texts)?;
-        for ((id, _), vector) in waiting.iter().zip(&vectors) {
-            ways.place(*id, vector)?;
-        }
-        Ok(waiting.len())
-    }
-
-    /// What something said nearly like this turned out to mean, the newest
-    /// first.
-    pub fn nearly_wants(&self, text: &str) -> Option<String> {
-        let akin = self.akin(text).into_iter();
-        akin.filter(|way| way.works && way.is_their_own())
-            .find(|way| manner::near(&way.said, text))
-            .map(|way| way.meant)
-    }
-
     /// Keep what a request in their own words turned out to mean.
     pub fn pick_up(
         &mut self,
@@ -1011,10 +956,9 @@ impl Learned {
 
     pub fn is_known_wrong(&self, text: &str, request: &str) -> bool {
         let akin = self.akin(text);
-        akin.iter().filter(|way| !way.works).any(|way| {
-            manner::read(&way.said, &way.meant, text)
-                .is_some_and(|guess| guess.eq_ignore_ascii_case(request))
-        })
+        akin.iter()
+            .filter(|way| !way.works)
+            .any(|way| manner::same(&way.said, text) && way.meant.eq_ignore_ascii_case(request))
     }
 
     fn keep_the_way(&self, lesson: &Lesson, how: How, memory: &MemoryCache) -> Result<(), String> {
@@ -1023,18 +967,6 @@ impl Learned {
         };
         let chat = memory.get_or_create_active_conversation().ok();
         keep_way(ways, lesson, how, chat).map(|_| ())
-    }
-
-    /// What this may mean, going by how they said other things. What shares
-    /// the most words with it first.
-    pub fn in_their_way(&self, text: &str) -> Vec<String> {
-        let mut all = Vec::new();
-        for way in self.akin(text) {
-            if way.works && way.is_their_own() {
-                all.extend(manner::read(&way.said, &way.meant, text).filter(|m| !all.contains(m)));
-            }
-        }
-        all
     }
 
     /// What I keep quiet about, the newest last.
@@ -1075,20 +1007,6 @@ impl Learned {
         all.map(|way| (way.said, way.meant)).collect()
     }
 
-    /// What came of the questions he asked, by their kind.
-    pub fn questions(&self) -> Vec<Questions> {
-        self.ways.as_ref().map_or_else(Vec::new, Ways::questions)
-    }
-
-    pub fn answered(&self, kind: &str, right: bool) -> Result<(), String> {
-        let ways = self.ways.as_ref();
-        ways.map_or(Ok(()), |ways| ways.answered(kind, right))
-    }
-
-    pub fn forget_questions(&self) -> Result<(), String> {
-        self.ways.as_ref().map_or(Ok(()), Ways::forget_questions)
-    }
-
     pub fn forget_ways(&mut self) -> Result<usize, String> {
         self.ways.as_ref().map_or(Ok(0), Ways::forget_all)
     }
@@ -1096,16 +1014,6 @@ impl Learned {
     /// Forget one of them.
     pub fn forget_way(&mut self, id: i64) -> Result<(), String> {
         self.ways.as_ref().map_or(Ok(()), |ways| ways.forget(&[id]))
-    }
-
-    /// Forget the newest of those, and say which it was.
-    pub fn forget_meaning(&mut self) -> Result<Option<String>, String> {
-        let mut all = self.ways_from(0, MOST_IN_A_LIST).into_iter();
-        let Some(way) = all.find(|way| way.works) else {
-            return Ok(None);
-        };
-        self.forget_way(way.id)?;
-        Ok(Some(way.said))
     }
 
     /// Answer a question from what the user has told, word for word. Only for
@@ -1216,39 +1124,6 @@ impl Learned {
             in_the_past_with_date = past.in_the_past_with_date(),
             now = now
         ))
-    }
-
-    /// What was told in other chats, as if it had been kept then. What was said
-    /// later wins.
-    pub fn from_talk(said: Vec<(i64, String)>) -> Self {
-        let mut kept: Vec<Kept> = Vec::new();
-        for (learned_ms, note) in said {
-            let lesson = Lesson::Note(note);
-            let fact = lesson.statement().map(|s| s.fact);
-            kept.retain(|old| {
-                old.lesson != lesson
-                    && match (&old.fact, &fact) {
-                        (Some(old), Some(new)) => !old.same_question(new),
-                        _ => true,
-                    }
-            });
-            kept.push(Kept {
-                lesson,
-                since: String::new(),
-                learned_ms,
-                fact,
-                ended: None,
-                chat: None,
-                picked_up: false,
-                before: Vec::new(),
-            });
-        }
-        Self { kept, ways: None }
-    }
-
-    /// When the newest of them was told.
-    pub fn last_told(&self) -> Option<i64> {
-        self.kept.iter().map(|k| k.learned_ms).max()
     }
 
     /// Everything kept about someone or something with a name, or the part of
@@ -1410,6 +1285,12 @@ impl Learned {
     /// The few lines worth telling a model for this question.
     pub fn for_prompt(&self, question: &str) -> String {
         const ENOUGH: usize = 5;
+        self.told(question, ENOUGH)
+    }
+
+    /// The same, as many as `most`: those that share words with the question
+    /// first, and then the newest.
+    pub fn told(&self, question: &str, most: usize) -> String {
         let wanted = key_words(question);
         let mut notes: Vec<(usize, &Kept)> = self
             .kept
@@ -1430,13 +1311,18 @@ impl Learned {
         if let Some(name) = self.name() {
             lines.push(format!("- The user goes by {name}."));
         }
-        lines.extend(notes.iter().take(ENOUGH).map(|(_, kept)| {
-            match (&kept.lesson, &kept.ended) {
-                (_, Some(_)) => format!("- No longer true: {}", kept.in_the_past_with_date()),
-                (Lesson::Note(note), None) => format!("- The user said: {note} ({})", kept.since),
-                (other, None) => format!("- {}", other.describe()),
-            }
-        }));
+        lines.extend(
+            notes
+                .iter()
+                .take(most)
+                .map(|(_, kept)| match (&kept.lesson, &kept.ended) {
+                    (_, Some(_)) => format!("- No longer true: {}", kept.in_the_past_with_date()),
+                    (Lesson::Note(note), None) => {
+                        format!("- The user said: {note} ({})", kept.since)
+                    }
+                    (other, None) => format!("- {}", other.describe()),
+                }),
+        );
         lines.join("\n")
     }
 }

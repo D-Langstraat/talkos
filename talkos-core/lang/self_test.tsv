@@ -1,0 +1,366 @@
+# The questions of the self test, one item a line, with a tab between the
+# turns of a chat. Made-up people, nobody real. After a change of any word a
+# test that isn't finished begins anew.
+
+# General knowledge
+What is the capital of Australia?
+why is the sky blue
+How many bones does a grown person have?
+whats the difference between a frog and a toad
+Who painted the ceiling of the Sistine Chapel?
+how far away is the moon
+How long do elephants live?
+wich planet is the bigest
+What's the longest river in South America, and how long is it?
+Which languages do people speak in Switzerland?
+Is a tomato a fruit or a vegetable? My sister and I have been arguing about this since Sunday.
+do fish sleep
+What happened in 1969 that everybody watched on television?
+how do bees make honey
+What is the boiling point of water on a high mountain, and why isn't it always the same?
+why do leaves change color in fall
+How does a rainbow form?
+whats the smallest country in the world
+Why do we have leap years?
+How many players are on a volleyball team?
+what does the heart do exactly
+Which metal is liquid at room temperature?
+Is it true that you only use ten percent of your brain?
+can you see the great wall of china from space
+What is the difference between weather and climate?
+Who wrote Don Quixote?
+what's the deepest part of the ocean called
+Why is the sea salty but rivers are not?
+How did people tell the time before there were clocks?
+what do pandas eat besides bamboo
+
+# Sums, percentages, units
+What is 17 times 23?
+whats 15 percent of 84
+A coat costs 120 dollars and is 30% off. What do I pay?
+if i save 45 a week how much do i have after a year
+How many minutes are there in a day?
+convert 72 fahrenheit to celsius
+We were 6 at dinner, the bill was 187.40 and we want to leave 18% tip. How much is that for each of us?
+5 miles in km
+what is 3/4 + 5/8
+A recipe is for 4 people and needs 300 g of flour. How much flour for 7 people?
+My car used 38 liters for 540 kilometers. How much is that per 100 km?
+144 / 12 + 7 * 3
+I bought something for 80 and sold it for 100. What is my profit in percent?
+how many seconds in a week
+The train leaves at 14:35 and the trip takes 2 hours and 50 minutes. When do I arrive?
+What's the average of 12, 15, 22 and 31?
+square root of 2025
+If a price goes up by 20% and then down by 20%, am I back where I started?
+i am 5 foot 7 how much is that in cm
+A tank holds 60 gallons and loses half a gallon an hour. When is it empty?
+How many tiles of 30 by 30 cm do I need for a floor of 3.2 by 4.5 meters? Add ten percent for broken ones.
+what is 2 to the power of 16
+If 5 machines make 5 parts in 5 minutes, how long do 100 machines need for 100 parts?
+A bat and a ball cost 1.10 together. The bat costs 1.00 more than the ball. What does the ball cost?
+borrowed 5000 at 6 percent for one year, how much interest is it
+I drove 210 miles in 3 and a half hours, whats my average speed
+
+# Explained simply
+Explain gravity to a six year old.
+What is inflation? Please, no difficult words, I'm 81.
+how does a fridge make cold
+Explain what a mortgage is like I have never heard of it
+What is an algorithm? My grandson says he makes them all day long.
+how do vaccines work, short please
+Can you explain me what is the stock market, my english is not so good
+why do we dream
+What does DNA do, in two sentences?
+explain fractions to my daughter, shes 8 and hates math
+What is the difference between a virus and a bacterium?
+how does wifi go through walls
+Why do airplanes stay up? I fly on Thursday and I'm a bit scared.
+what is a black hole explain easy
+How does a microwave heat food but not the plate?
+What does "opportunity cost" mean? Give me one example from daily life.
+whats compound interest
+How does soap clean?
+Explain how elections with a runoff work.
+what is blood pressure, the two numbers i mean
+What is the difference between a debit card and a credit card?
+how do noise cancelling headphones work
+What is photosynthesis? Three sentences at most, it's for my homework.
+Tell me what "irony" is, with an example that a teenager would get.
+
+# Short texts to write
+Write a birthday card for my neighbor, she's turning 70 and loves her garden.
+write a poem about rain, 4 lines
+I need a short message to my landlord: the heating has been broken for three days.
+Write a thank you note to the nurse who looked after my husband.
+make me a funny caption for a photo of my cat sleeping in a salad bowl
+Please write polite email. I can not come to work tomorrow, my son is ill.
+write a text to my friend that im sorry i forgot her birthday
+A sign for our office kitchen: people should put their cups in the dishwasher. Friendly, not bossy.
+Write a two-sentence scary story.
+help me say no to a wedding invitation without hurting them
+Write a short toast for my brother's wedding. He is always late and she is never late.
+write an ad for my old bicycle. blue, 21 gears, new tires, 90 dollars
+Can you write a haiku about a train station at night?
+I want to ask my boss for a raise. Give me the first three sentences.
+Write a bedtime story about a hedgehog who is afraid of the dark. Not longer than ten sentences.
+Turn this into proper English: me and him was going to the shop when it start rain
+Make this friendlier: "Send me the report by noon."
+Shorten this: "Due to the fact that it is currently raining quite heavily outside, we have come to the decision that the picnic will not be taking place today."
+write a complaint, my package came open and one cup was broken
+Write a little speech for my students on their last day of school, warm but not cheesy.
+six word story about a dog
+Give me five names for a bakery that is next to a river.
+Write an out-of-office reply for one week, starting Monday.
+A riddle about a candle, please, for children.
+
+# Linux and computers
+How do I see how much space is left on my disk?
+whats the command to list hidden files
+How do I find all PDF files in my home folder that are bigger than 10 MB?
+what does chmod 755 do
+How can I see which program is using port 8080?
+What is the difference between apt update and apt upgrade?
+how do i kill a program that hangs
+Write a Bash script that renames all .jpeg files in a folder to .jpg.
+what does "permission denied" mean
+How do I make a zip of a folder in the terminal?
+is linux safe from viruses
+How do I count the lines in a file?
+Explain this command to me: tar -xzf backup.tar.gz -C /tmp
+what is sudo and should i be afraid of it
+How do I copy a folder to another computer over the network?
+Write a Python function that says whether a word is a palindrome.
+What does this error mean: "bash: python: command not found"
+how do i change my password on ubuntu
+What is a snap, and how is it different from a deb?
+My laptop gets hot and loud when I do nothing. What should I look at first?
+how to see my ip adress
+What's the difference between RAM and disk space?
+How do I run something every day at 6 in the morning with cron?
+What does 2>&1 mean in a shell command?
+How do I undo the last commit in git without losing my changes?
+what is the difference between a process and a thread
+Write a SQL query that gives the three customers with the highest total of orders. The tables are customers(id, name) and orders(id, customer_id, total).
+my screen is too bright at night what can i do on ubuntu
+How do I search for the word "invoice" inside all text files of a folder?
+Is it dangerous to run rm -rf on a folder? What does it do?
+whats an ssd and do i need one
+How can I tell whether my computer has a graphics card?
+What does this do: for f in *.txt; do wc -w "$f"; done
+How do I take a screenshot of only one window in Ubuntu?
+why does my internet work on the phone but not on the computer
+
+# Planning
+Plan a weekend in the mountains for two, one of us doesn't like hiking.
+What do I need to buy for pancakes for 8 people?
+I have one hour in the evening and want to learn to play guitar. Make a plan for four weeks.
+make a packing list for 5 days at the beach with a baby
+My mother comes to visit for three days, she's 78 and tires quickly. What could we do in a small town?
+help me plan a week of cheap dinners, no fish
+I move out in 30 days. What do I have to think of, in the right order?
+I have an exam in 10 days and 5 chapters to learn. How should I split it up?
+What should be on the agenda for a first meeting of a new book club?
+plan a birthday party for a 6 year old in a small apartment, rain expected
+Make a cleaning plan for three people who share a flat.
+i work nights as a nurse. when should i sleep and eat? give me a simple schedule
+How would you organize 40 years of family photos that are lying in shoe boxes?
+
+# Advice
+Should I learn to drive at 62?
+my coworker takes credit for my ideas, what do i do
+How do I get red wine out of a white shirt?
+I can't sleep. What helps, without pills?
+is it better to rent or to buy a home
+My son, 14, only wants to be on his phone. How do I talk to him about it?
+what can i give my dad, he says he needs nothing
+How do I tell a friend that she talks too much about herself?
+My plant has yellow leaves. What's wrong with it?
+Which is healthier, butter or margarine?
+i got a mail that says i won 2 million and should send my bank details, is that real
+How do I say sorry to someone I haven't spoken to in ten years?
+Is it rude to leave a party without saying goodbye?
+I'm nervous about a job interview tomorrow. What are the three things that matter most?
+What's a good first dog for a family with two small children?
+my knee hurts when i climb stairs since 2 weeks
+How do I start saving when nothing is left at the end of the month?
+Should I tell my sister that I don't like her new husband?
+whats a good hobby for someone who sits all day
+
+# Jokes and play
+Tell me a joke.
+tell me a joke about computers thats actually funny
+Why did the chicken cross the road? Give me a new answer.
+I'm bored.
+Would you rather fight one duck the size of a horse or a hundred horses the size of a duck?
+say something nice
+Pretend you are a pirate and tell me what time management is.
+What would a cat write in its diary?
+Give me a tongue twister that I haven't heard before.
+do you know any riddles
+
+# Unclear, short, angry, long-winded
+help
+it doesnt work
+THIS STUPID THING IS SLOW AGAIN FIX IT
+the thing from yesterday
+What do you think?
+make it bigger
+i need the number
+?
+Why is it like that?
+book
+Can you do that thing with the pictures?
+ugh. nothing works today and i have to hand this in at 5
+You never understand me. I asked for something simple.
+How much is it?
+hot
+My husband, he was a carpenter, forty years, he always said you have to measure twice, and now I found his old folding rule and there are inches on one side and something else on the other, what could the other side be?
+So I was at the store, and the woman there told me that you shouldn't put bananas next to apples, and then my neighbor said that's nonsense, and I don't even like bananas that much, but my grandson does, so what is it now?
+are you a real person
+what can you do
+Are you listening to me all the time?
+Who made you?
+can u remember what i told u last week
+
+# English as a second language, typos
+I am search a word: when you are not hungry but you eat because is boring. Exist?
+Please what is difference "borrow" and "lend"? I always do wrong.
+How to say in English "Feierabend"?
+translate to spanish: Where is the nearest pharmacy?
+is correct "I have been knowing him since 2010"?
+wat is teh capitol of canda
+how meny cups in a galon
+whats teh diffrence betwen affect and effect
+I need sentence for doctor: my ear make noise two days, like small bell.
+Comment dit-on "good luck" en français, et est-ce qu'il y a quelque chose de moins banal ?
+Was ist der Unterschied zwischen "since" und "for"?
+¿Cuántos huesos tiene el cuerpo humano?
+
+# Letters, lists and careful reading
+How many times is the letter r in "strawberry"?
+Sort these by size: whale, mouse, horse, ant, dog.
+Which of these doesn't fit: apple, pear, carrot, plum?
+Give me the days of the week backwards.
+Name three animals that begin with the letter O.
+If yesterday was two days before Friday, what day is it today?
+I have three apples and take away two. How many do I have?
+Anna is taller than Ben. Ben is taller than Cleo. Who is the shortest?
+Answer with one word only: what do you call a baby cat?
+Write the alphabet without the vowels.
+Give me a list of ten things you find in a kitchen, no numbers in front, one per line.
+What comes next: 2, 6, 12, 20, 30?
+Put these in alphabetical order: maple, birch, oak, ash, willow, elm
+Summarize in one sentence: The library will close at 6 pm instead of 8 pm from Monday on, because two people are ill. Books can still be returned at any time through the slot beside the door.
+
+# Chats: things that refer back
+What are the three largest oceans?	and the second one, how deep is it?	Which of them is the coldest?
+Who was the first person on the moon?	and the second?	How old were they then?
+Name three good trees for a small garden.	Which one grows the fastest?	And does it lose its leaves in winter?
+what is the capital of france	and of italy?	which one has more people
+Give me two ideas for dinner with potatoes.	the second one, how do I make it?	I don't have cream. What else can I take?
+Tell me about penguins in two sentences.	Do they live at the north pole too?	Why not?
+How tall is Mount Everest?	in feet please	Who climbed it first?
+What is the biggest animal that ever lived?	How much does it weigh?	How many elephants is that?
+what do cats dream about	and dogs?
+List four famous rivers.	Take away the longest one.	Which one is left at the top of the list?
+Suggest a name for a black cat.	something less common	And for her brother?
+Which is closer to the sun, Venus or Mars?	How long is a year there?
+What's the difference between jam and jelly?	and marmalade?
+Recommend me three classic novels.	I've read the first one. Another one instead, please.	Which one is the shortest?
+who invented the telephone	when was that	was he the only one who worked on it?
+Name a mammal that lays eggs.	Is there another one?	Where do they live?
+What is a leap second?	when was the last one	Do I notice it?
+Tell me the planets from the sun outwards.	The fourth one: has anybody been there?	How long does it take to get there?
+I need a word that means very tired.	shorter	and one that sounds more elegant
+
+# Chats: sums that go on
+What is 18% of 240?	and of 310?	Add both together.
+12 times 14	minus 20	divide that by 4
+I earn 2400 a month and pay 850 rent. What percent is that?	And if the rent goes up by 60?	How much would I have to earn so that it's 30 percent?
+how much is 200 dollars split by 3	and by 7
+A room is 4 by 5 meters. How big is it?	The paint costs 9 per square meter, for the floor only. How much is that?	I have a 10% coupon.
+convert 10 stone to kg	and in pounds?	ok and 11 stone
+If I drink 8 glasses of 250 ml, how much is that?	in ounces	Is that enough on a hot day?
+What's 2500 plus 7% interest after one year?	After two years, with interest on the interest?	and after ten
+I have 3 dozen eggs and use 5 a day. How long do they last?	And if I give a dozen to my neighbor first?
+Take a number, double it and add 6. It's 20. What was the number?	How did you get that?	Give me another one like that, a bit harder.
+We drive 480 km and the car needs 6.5 liters for 100 km. How much fuel is it?	A liter costs 1.82.	And there and back?
+what is 7 factorial	how many zeros does 20 factorial end with
+
+# Chats: explaining more
+What is a blockchain?	Simpler please.	What is it good for, honestly?
+Why is the ocean blue?	But water in a glass isn't.	Explain it like I'm five.
+how does a car engine work	what is a piston	and electric cars dont have that?
+What is a recession?	Is that the same as a depression?	What does it mean for my savings?
+Explain what an atom is.	How small is it really?	Can you see one?
+Why do cats purr?	Do lions do it too?
+What does "carpe diem" mean?	Who said it first?	Use it in a sentence I could put on a card.
+how does the immune system work	why do i get a cold every winter then	does vitamin c help
+What is a solar eclipse?	How is a lunar one different?	Which one can hurt my eyes?
+What's the difference between a republic and a democracy?	Can a country be both?	Give me an example of one that is only one of them.
+why does bread rise	i used no yeast and it came out flat, what now	can i save it?
+What is a metaphor?	And a simile?	Turn "he runs like the wind" into a metaphor.
+
+# Chats: a text that gets changed
+Write a short text for my door: I'm at the neighbor's, back at 4.	Make it funnier.	Shorter, please.
+Write me an email to a plumber, my kitchen sink is leaking.	make it more urgent	Add that I'm home after 5 pm.
+write a love poem 4 lines	less kitschy	now for a cat person
+I need a title for my talk about bees in the city.	Something with a question.	Good. Now one sentence that says what it's about.
+Write a message to my team: the meeting moves from 10 to 11.	in Spanish too	Now only the Spanish one, and more informal.
+Write a description of my cabin for guests: two beds, a stove, a lake, no internet.	The no internet part should sound like an advantage.	Take out the stove, it broke.
+write a goodbye mail to my colleagues after 12 years	that's too stiff	Better. One line about the coffee machine that never worked.
+Give me a slogan for a shop that repairs shoes.	Too long.	three more like that one
+Write a small story about a lost key.	Now tell it from the key's side.	Give it a happy ending.
+Write an invitation to my housewarming on Saturday the 14th at 7 pm.	Say that nobody has to bring anything.	and without exclamation marks
+I have to write condolences to a coworker whose father died.	We're not that close. Make it a bit more reserved.
+Fix the grammar: "She don't likes it when we was late."	What did I do wrong?	Give me one more to practice, but don't tell me the answer.
+
+# Chats: computers
+How do I see what's using my disk space?	only the ten biggest folders	How do I get rid of what I don't need there, safely?
+what is a kernel	do i have to update it myself	what if it breaks
+How do I install a program on Ubuntu?	And how do I get rid of it again?	Does that delete my settings too?
+Write a Bash script that makes a copy of a folder with today's date in its name.	Keep only the last 5 copies.	What happens if the folder has a space in its name?
+what does grep do	how do i use it for all files in a folder	and without caring about upper and lower case
+My computer says there's no space left on device.	df says 40% is free though	What do I type to check that?
+I want to rename 200 photos so that they begin with the date.	They have the date inside, not in the name.	Show me first what would happen, without doing it.
+Which is better for a beginner, Python or JavaScript?	I want to make a small game.	Give me the first ten lines.
+what is ssh	how do i log in without a password	is that safe?
+Write a function in Python that finds the biggest number in a list.	without max()	What does it do with an empty list?
+wifi is slow in the bedroom	the router is in the basement	I can't move it
+What does the load average mean?	mine says 3.5 4.0 2.1	I have 4 cores. Is that a lot?
+How do I make a file that only I can read?	And one that nobody can change, not even me?
+my usb stick is not showing up	ok it shows in lsblk as sdb1. what now	how do i take it out properly
+
+# Chats: planning and advice that develops
+I want to start running.	I'm 58 and a bit overweight.	How often a week?	What if my shins hurt?
+What should I cook tonight?	I have eggs, spinach and old bread.	My daughter doesn't eat spinach.
+We have 3 days for a trip, where to?	Somewhere warm, not far from the sea.	We are two adults and a dog.	What does the dog need for it?
+i want to paint my bedroom	its small and dark	what color for the ceiling
+My mother forgets things lately.	She's 79. Yesterday she forgot her stove was on.	What can I do this week?	How do I tell her without scaring her?
+I've got two job offers.	One pays more, the other one is 10 minutes from home.	I have two small children.	So which one?
+help me choose a gift for my wife	she reads a lot and likes tea	under 40 dollars	not a book, she has 300
+I'd like to grow tomatoes on my balcony.	It only gets sun in the morning.	When do I start?
+im so angry at my brother	he borrowed 500 and doesnt pay it back	should i tell our parents
+I have to give a talk and I'm terrified.	It's 10 minutes, for about 40 people.	Give me something I can do right before it starts.
+Plan my Saturday: laundry, groceries, visit grandma, a nap.	Grandma only has time from 2 to 4.	I forgot, the shop closes at 1.
+I want to read more.	I fall asleep after two pages.	Any other idea?
+what's a good pet for an apartment	i travel a lot	ok so no pet?
+
+# Chats: changes of mind, corrections, unclear words
+Tell me about jaguars.	I meant the car.	Which was the fastest one?
+how long does it take to boil an egg	soft	and from the fridge?
+Which one is better?	Sorry, I mean tea or coffee in the morning.	And for the stomach?
+Give me a synonym for "nice".	no, for a person	One that isn't boring.
+What's the population of Georgia?	The country, not the state.
+Is it healthy?	oatmeal i mean	every day?
+Say it in one word: how is the weather in a desert?	And at night?
+You're wrong.	About what I said yesterday.	Never mind. What's a good word for someone who never gives up?
+Tell me something interesting.	something else	Is that really true?
+i need help with my homework	its about volcanoes	what are the 3 types	which one is the most dangerous
+What time is it in Tokyo when it's noon in London?	And in summer?	ok thanks
+Do you like music?	What would you listen to on a rainy day?	I don't know that one. What is it like?
+Count from 1 to 5.	Now backwards.	Now only the even ones.
+My name is Rosalind and I have two goats.	How many animals do I have?	And what was my name again?
+I'll tell you three things: the key is red, the box is blue, the lid is green.	What color is the box?	Now the box is yellow. Tell me all three.
+Let's play: I think of an animal, you ask questions.	No, it doesn't have fur.	Yes, it can fly.

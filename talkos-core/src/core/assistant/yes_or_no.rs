@@ -2,9 +2,9 @@
 //! stands: "no, don't ask again" has the words of a yes in it, and it isn't
 //! one. What isn't clearly a yes is asked again, and nothing happens on it.
 
+use super::commands;
 use super::engine::{pick, Assistant, Pending, Session};
 use super::understand::understand;
-use super::{commands, meant};
 
 /// An answer, while a question that takes a yes or a no is open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -399,6 +399,7 @@ pub(super) enum Confirmation {
 
 /// Read a yes or no. Only a whole answer counts: "yesterday" is not a yes.
 pub(super) fn confirmation(text: &str) -> Option<Confirmation> {
+    const MOST_OF_AN_ANSWER: usize = 12;
     let mut words: Vec<String> = text
         .to_lowercase()
         .replace('\'', "")
@@ -406,9 +407,15 @@ pub(super) fn confirmation(text: &str) -> Option<Confirmation> {
         .filter(|w| !w.is_empty() && *w != "please" && *w != "thanks")
         .map(str::to_string)
         .collect();
+    // "No no no" is one, only louder.
+    words.dedup();
     // "Sure, why not." A bare "why not" can be a question.
     if words.len() > 2 && words[words.len() - 2..] == ["why", "not"] {
         words.truncate(words.len() - 2);
+    }
+    // "Removing it is always wrong. Is that fine or no" is nobody's answer.
+    if words.len() > MOST_OF_AN_ANSWER {
+        return None;
     }
     let said = words.join(" ");
     let always = said.contains("dont ask again") || said.contains("dont ask me again");
@@ -527,15 +534,6 @@ impl Assistant {
             }
             _ if picked && confirmation(text).is_none() => return Answer::Else,
             Pending::SeeTerminal if commands::answer(text).is_some() => return Answer::Else,
-            // What they correct has a no in it.
-            Pending::Meant(_) if meant::correction(text).is_some() => return Answer::Else,
-            Pending::Meant(_) => {
-                return match confirmation(text) {
-                    Some(answer) => Answer::Clear(answer),
-                    None if heard == Heard::No && !asks_for_more => Answer::Clear(Confirmation::No),
-                    None => Answer::Else,
-                }
-            }
             Pending::When(draft) if draft.clone().settle(text) => return Answer::Else,
             // The next thing said is a name, a place or a time.
             Pending::Setup(_)

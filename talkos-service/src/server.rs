@@ -57,13 +57,15 @@ const AWAY_AFTER: Duration = Duration::from_secs(5 * 60);
 /// How long the names of apps and files count as fresh.
 const FRESH: Duration = Duration::from_secs(20);
 /// How much of the conversation someone sees who comes back to it.
-pub const SHOWN_BEFORE: usize = 30;
+pub const SHOWN_BEFORE: usize = 2_000;
 /// A line longer than this is not a person talking.
 const MAX_LINE: u64 = 256 * 1024;
 
 struct Shared {
     download: Arc<Download>,
     assistant: Mutex<Assistant>,
+    /// What was asked while something ran, until that is over.
+    asides: Mutex<Vec<(String, Reply)>>,
     /// Holds the words of a private chat in memory.
     off_disk: Mutex<OffDisk>,
     /// The window that a private chat is in.
@@ -177,6 +179,7 @@ pub fn serve(listener: UnixListener, assistant: Assistant) {
         corner: Corner::default(),
         download: assistant.download(),
         assistant: Mutex::new(assistant),
+        asides: Mutex::default(),
         off_disk: Mutex::default(),
         private_with: Mutex::default(),
         matcher: RwLock::default(),
@@ -236,6 +239,9 @@ pub fn serve(listener: UnixListener, assistant: Assistant) {
 }
 
 fn quiet_work(shared: &Shared) {
+    // A model without a graphics card takes a minute for what every question
+    // begins with, so it begins before anybody asks.
+    shared.assistant().get_ready();
     // Once soon after start, so the indexes are ready for the first question.
     std::thread::sleep(FIRST_AFTER);
     let mut more = true;
@@ -248,9 +254,6 @@ fn quiet_work(shared: &Shared) {
         let here = shared.quiet_for() < QUIET_AFTER;
         if here {
             more = true;
-            if shared.quiet_for() > A_MOMENT {
-                runner::quietly(|| shared.assistant().reads_one_alone());
-            }
         } else if more {
             more = one_piece(shared);
         } else if shared.quiet_for() > AWAY_AFTER {
@@ -504,6 +507,7 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
                     version: env!("CARGO_PKG_VERSION").to_string(),
                 })?;
                 assistant.get_ready();
+                assistant.sweep_pictures();
             }
             // Said once, so it goes to the window or stays for later.
             ToService::ByTheWay => {
@@ -584,11 +588,15 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
             // no use once that is over.
             ToService::Aside(text) => {
                 let answer = while_it_runs::answer(&text).map(Box::new);
+                if let (Some(reply), Ok(mut asides)) = (&answer, shared.asides.lock()) {
+                    asides.push((text, (**reply).clone()));
+                }
                 send(&FromService::Aside(answer))?;
             }
             ToService::Say(_)
             | ToService::Again(_)
             | ToService::Here(_)
+            | ToService::With(..)
             | ToService::Secret(_)
             | ToService::Pick(_)
             | ToService::AskThere(..) => {
@@ -612,6 +620,9 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
                         assistant.run_again(&mut session, text, &mut on_progress)
                     }
                     ToService::Here(files) => assistant.is_here(&mut session, files),
+                    ToService::With(pictures, text) => {
+                        assistant.handle_with(&mut session, pictures, text, &mut on_progress)
+                    }
                     ToService::Pick(say) => {
                         assistant.picked_in_the_menu(&mut session, say, &mut on_progress)
                     }
@@ -621,6 +632,13 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
                     _ => continue,
                 };
                 drop(over);
+                let asides = shared
+                    .asides
+                    .lock()
+                    .map(|mut all| std::mem::take(&mut *all));
+                for (asked, reply) in asides.unwrap_or_default() {
+                    assistant.said_aside(&asked, &reply);
+                }
                 let status = assistant.status_in(&session);
                 shared.keep_off_disk(status.private, who);
                 drop(assistant);

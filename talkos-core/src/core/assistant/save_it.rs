@@ -3,8 +3,6 @@
 //! they like best. Both make a copy, so the file stays where it was, and
 //! nothing that is already there is ever written over.
 
-use std::path::{Path, PathBuf};
-
 use super::engine::{pick, Assistant};
 use super::reply::{Choice, Reply};
 use super::the_file::Wanted;
@@ -12,6 +10,7 @@ use crate::core::exec::plan::quote;
 use crate::core::files::find::Kind;
 use crate::core::paths;
 use crate::t;
+use std::path::{Path, PathBuf};
 
 /// Asks where with the desktop's own window, where there is one.
 pub const WHERE: &str = " as…";

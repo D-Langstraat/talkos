@@ -4,12 +4,11 @@
 //! Only what is known for certain is said. Any other command gets a sentence
 //! about how it ended, and never its own text or its output read out.
 
-use std::path::{Path, PathBuf};
-
 use crate::core::exec::lexer::{self, Command};
 use crate::core::exec::package_work;
 use crate::core::paths;
 use crate::t;
+use std::path::{Path, PathBuf};
 
 /// The words of one plain command without `sudo` and its assignments. None
 /// for anything with a pipe, a list or something the shell fills in.

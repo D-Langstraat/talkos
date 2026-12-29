@@ -44,6 +44,8 @@ pub enum ToService {
     /// Files and folders that were let go over TalkOS, by where they are.
     /// Answered like something said.
     Here(Vec<String>),
+    /// Something said with pictures beside it, by where they are.
+    With(Vec<String>, String),
     /// Typed into a hidden box. Answered like something said, and kept out of
     /// the chat and the logs.
     Secret(Secret),

@@ -3,15 +3,14 @@
 //! layout on". What it changes is one thing to undo, however many pieces there
 //! are.
 
-use crate::t;
-use std::path::PathBuf;
-
 use super::engine::Assistant;
 use super::icons;
 use super::place::Place;
 use super::reply::Reply;
 use crate::core::desktop::pieces::{Side, Wish as Piece};
 use crate::core::undo::{Change, NEWEST};
+use crate::t;
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Layout {

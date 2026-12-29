@@ -4,14 +4,9 @@
 //! asked: they fit the versions that are installed, and nothing of the
 //! question leaves the computer. The answer says which page it is from.
 
+use super::engine::Assistant;
 use std::path::PathBuf;
 
-use super::brain::{json_in, Carries, Question, Task};
-use super::engine::{asks_how, Assistant, OnProgress};
-use super::front;
-use super::looked_up::is_said_in;
-use super::reply::{Progress, Reply};
-use crate::core::ai_router::LlmChatMessage;
 use crate::core::manual::{self, Found, Kind, Shelf};
 use crate::core::semantic_search::meaning::Embedder;
 use crate::t;
@@ -103,128 +98,22 @@ fn source(found: &Found) -> String {
     }
 }
 
-/// Whether an answer could stand in a manual: how something is done, what a
-/// thing is, or what is best. Not how this computer is now.
-pub(super) fn may_be_in_them(text: &str) -> bool {
-    let low = text.trim().to_lowercase().replace('\'', "");
-    let begins = |starts: &[&str]| starts.iter().any(|start| low.starts_with(start));
-    let what = begins(&[
-        "what is a ",
-        "what is an ",
-        "whats a ",
-        "whats an ",
-        "what are ",
-        "what does ",
-        "what do ",
-    ]);
-    // "What command" wants the command, and that is made for this computer.
-    let how = asks_how(text) && !low.contains(" command ");
-    front::asks_for_advice(text) || how || what
-}
-
-/// As close as this, a page of the help is about what they said.
-const ABOUT_IT: f32 = 0.67;
-
 impl Assistant {
-    /// "My prints come out with streaks" is no question, and there is a page
-    /// about it all the same. Small talk lies further from every page.
-    pub(super) fn help_with(&mut self, text: &str, progress: OnProgress) -> Option<Reply> {
+    /// What Ubuntu's own help and the manuals say about something, page by
+    /// page, for whoever answers.
+    pub(super) fn pages_about(&mut self, question: &str) -> Option<String> {
         let shelf = self.parts.manuals.open(&|| true).ok()?;
-        let found = shelf.ask(text, self.parts.embedder.as_deref(), PAGES);
-        drop(shelf);
-        let close = |page: &Found| page.fits && page.kind == Kind::Help && page.alike >= ABOUT_IT;
-        if !found.iter().any(close) {
-            return None;
-        }
-        self.ask_the_manuals(text, progress)
-    }
-
-    /// An answer out of the pages on this computer, or `None` when none of
-    /// them says it.
-    pub(super) fn ask_the_manuals(
-        &mut self,
-        question: &str,
-        progress: OnProgress,
-    ) -> Option<Reply> {
-        // Once is enough for a question that no page answers.
-        if self.not_in_manuals.as_deref() == Some(question) {
-            return None;
-        }
-        self.not_in_manuals = Some(question.to_string());
-        let shelf = match self.parts.manuals.open(&|| true) {
-            Ok(shelf) => shelf,
-            Err(e) => {
-                self.log("WARN", &format!("the manuals can't be read: {e}"));
-                return None;
-            }
-        };
         let found = shelf.ask(question, self.parts.embedder.as_deref(), PAGES);
-        let first = found.iter().find(|page| page.fits)?;
-        progress(Progress::Doing(t!(
-            "in_manuals.reading",
-            title = first.page
-        )));
-        let pages: Vec<String> = found
-            .iter()
-            .enumerate()
-            .map(|(at, page)| {
-                let title = match page.part.is_empty() {
-                    true => page.page.clone(),
-                    false => format!("{}, {}", page.page, page.part),
-                };
-                let nth = at + 1;
-                t!(
-                    "in_manuals.a_page",
-                    nth = nth,
-                    title = title,
-                    text = page.text
-                )
-            })
-            .collect();
-        let whole = Question {
-            task: Task::Explain,
-            messages: vec![
-                LlmChatMessage::new("system", t!("in_manuals.how_to_read")),
-                LlmChatMessage::new(
-                    "user",
-                    t!(
-                        "in_manuals.the_question",
-                        pages = pages.join("\n"),
-                        question = question
-                    ),
-                ),
-            ],
-            schema: Some(serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "page": { "type": "integer" },
-                    "answer": { "type": "string" }
-                },
-                "required": ["page", "answer"]
-            })),
-            max_tokens: Some(320),
-            ..Question::with(Carries::OnlyTheirWords)
-        };
-        let said = self.brain.ask_once(&whole, false, &mut |_| {}).ok()?;
-        let said = json_in(&said.text);
-        let nth = said["page"].as_u64()? as usize;
-        let page = found.get(nth.checked_sub(1)?)?;
-        let answer = said["answer"].as_str().unwrap_or_default().trim();
-        if answer.is_empty() {
-            return None;
-        }
-        // The names and numbers of an answer stand on a page, or it is made up.
-        let there: Vec<&str> = found.iter().map(|page| page.text.as_str()).collect();
-        if !is_said_in(answer, &there.join("\n"), question) {
-            self.log("WARN", "not what the manual says, not said");
-            return None;
-        }
-        let mut reply = Reply::say(answer).credit(source(page)).for_anyone();
-        if let Some(opens) = opens(page) {
-            reply = reply.choice(t!("in_manuals.open_the_page"), opens);
-        }
-        self.not_in_manuals = None;
-        Some(reply)
+        let fits = found.iter().filter(|page| page.fits);
+        let each = fits.map(|page| {
+            let mut one = format!("{}:\n{}", source(page), page.text);
+            if let Some(opens) = opens(page) {
+                one.push_str(&t!("tools.opens_with", order = opens));
+            }
+            one
+        });
+        let all = each.collect::<Vec<_>>().join("\n\n");
+        (!all.is_empty()).then_some(all)
     }
 }
 

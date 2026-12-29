@@ -6,9 +6,8 @@
 //! that command, and a line that isn't known is called just that.
 
 use crate::t;
-use std::collections::BTreeMap;
-
 use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
+use std::collections::BTreeMap;
 
 use crate::core::exec::journal::Record;
 use crate::core::text::shorten;

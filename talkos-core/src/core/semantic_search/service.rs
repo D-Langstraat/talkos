@@ -15,10 +15,6 @@
 // ST-0206: Implements build_index() for persistent semantic index.
 // ============================================================================
 
-use std::collections::HashMap;
-use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use crate::core::semantic_search::chunker::chunk_file;
 use crate::core::semantic_search::database;
 use crate::core::semantic_search::history_indexer::{
@@ -31,11 +27,16 @@ use crate::core::semantic_search::log_chunker::{
 use crate::core::semantic_search::log_discovery::{discover_logs, LogDiscoveryConfig};
 use crate::core::semantic_search::log_indexer::build_log_chunk;
 use crate::core::semantic_search::log_ingestion::safe_read_log;
+use crate::core::semantic_search::meaning::MeaningIndex;
 use crate::core::semantic_search::tokenizer;
 use crate::core::semantic_search::vectorizer::{vectorize_text, VECTOR_DIMS, VECTOR_VERSION};
 use crate::interprocess_communication::messages::{
     SearchOptions, SearchResult, SearchScope, SearchSource,
 };
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Semantic Search Service
@@ -44,7 +45,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// designed to be shared across threads via Arc.
 pub struct SemanticSearchService {
     /// Vectors by meaning, kept in memory between questions.
-    meaning: std::sync::Mutex<super::meaning::MeaningIndex>,
+    meaning: Arc<Mutex<MeaningIndex>>,
     // Future: database handles, vector backend, config, etc.
     // For ST-0103, we keep it minimal as a stub.
     /// Query counter to verify service instance is shared (ST-0103 test)
@@ -262,7 +263,8 @@ impl SemanticSearchService {
         // so rare words count by themselves too.
         let by_rare = by_rare_words(&conn, query, &sources);
         let by_meaning = model.and_then(|model| {
-            let mut index = self.meaning.lock().unwrap_or_else(|e| e.into_inner());
+            const AT_ONCE: usize = 1_000;
+            let mut index = self.ready(&conn, model.model(), AT_ONCE)?;
             match index.read(&conn, model, query) {
                 Ok(question) => {
                     let near = index.nearest(&question, &sources, wide.top_k);
@@ -326,6 +328,53 @@ impl SemanticSearchService {
             })
             .take(options.top_k)
             .collect()
+    }
+
+    /// Take in what was read for its meaning since, before anybody asks.
+    pub fn get_ready(&self, model: &str) {
+        const WORTH_IT: usize = 50;
+        if let Ok(conn) = database::open_database() {
+            let _ = self.ready(&conn, model, WORTH_IT);
+        }
+    }
+
+    /// The index by meaning, unless more than `at_once` is still missing in it.
+    /// With years of chats it takes a while to link them all. That happens
+    /// beside, and until then the words have to do.
+    fn ready(
+        &self,
+        conn: &rusqlite::Connection,
+        model: &str,
+        at_once: usize,
+    ) -> Option<MutexGuard<'_, MeaningIndex>> {
+        let index = self.within_a_moment()?;
+        if index.is_behind(conn, model) <= at_once {
+            return Some(index);
+        }
+        drop(index);
+        let (shared, model) = (self.meaning.clone(), model.to_string());
+        std::thread::spawn(move || {
+            let mut index = shared.lock().unwrap_or_else(|e| e.into_inner());
+            let done = database::open_database().map_err(|e| e.to_string());
+            if let Err(e) = done.and_then(|conn| index.refresh(&conn, &model)) {
+                log::debug!("the index by meaning isn't ready: {e}");
+            }
+        });
+        None
+    }
+
+    fn within_a_moment(&self) -> Option<MutexGuard<'_, MeaningIndex>> {
+        const MOMENTS: usize = 20;
+        for _ in 0..MOMENTS {
+            match self.meaning.try_lock() {
+                Ok(index) => return Some(index),
+                Err(TryLockError::Poisoned(e)) => return Some(e.into_inner()),
+                Err(TryLockError::WouldBlock) => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+        }
+        None
     }
 
     /// Whether searching by meaning does what it should, tried on what is here.

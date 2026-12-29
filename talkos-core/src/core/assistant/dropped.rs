@@ -6,10 +6,8 @@
 //! nothing in them is read before someone asks. What a file says is read as
 //! what it is, and never as something to do.
 
-use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
-
 use super::again::CHATTER;
+use super::brought::AT_MOST as AT_MOST_AT_ONCE;
 use super::documents;
 use super::engine::{looks_secret, out_of_the_trash, readable, Assistant, OnProgress, Session};
 use super::everyday;
@@ -17,16 +15,17 @@ use super::explain::Evidence;
 use super::pictures;
 use super::reply::Reply;
 use super::what_it_is;
-use super::work::Job;
 use crate::core::exec::plan::{quote, Plan};
 use crate::core::exec::right_name::is_an_installer;
 use crate::core::paths;
 use crate::core::text::shorten;
 use crate::t;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 const FADES: Duration = Duration::from_secs(20 * 60);
 /// How long a question right after a picture is taken to be about it.
-const IN_VIEW: Duration = Duration::from_secs(5 * 60);
+const IN_VIEW: Duration = Duration::from_secs(10 * 60);
 /// Requests about something else, after which "this" could be anything again.
 const FADES_AFTER: usize = 3;
 /// More than this is a mistake of the mouse, or a job for a folder.
@@ -169,6 +168,9 @@ fn points_at_it(words: &[&str]) -> bool {
         "desktop",
         "app",
         "program",
+        "chat",
+        "conversation",
+        "window",
         "how",
         "why",
         "what",
@@ -558,7 +560,7 @@ pub fn read(text: &str, folder: bool) -> Option<Deed> {
 }
 
 /// A file from another program comes as an address.
-fn place_of(said: &str) -> Option<PathBuf> {
+pub(super) fn place_of(said: &str) -> Option<PathBuf> {
     let said = said.trim();
     let Some(rest) = said.strip_prefix("file://") else {
         return said.starts_with('/').then(|| PathBuf::from(said));
@@ -587,7 +589,7 @@ fn name_of(path: &Path) -> String {
 }
 
 /// "a.txt, b.txt and 4 more"
-fn names_of(files: &[PathBuf]) -> String {
+pub(super) fn names_of(files: &[PathBuf]) -> String {
     let mut names: Vec<String> = files.iter().map(|p| name_of(p)).collect();
     if names.len() > 4 {
         let more = names.len() - 3;
@@ -663,6 +665,24 @@ pub fn shown(said: &[String]) -> String {
     names_of(&files)
 }
 
+/// When they are pictures and nothing else: these stand above the typing line
+/// until something is said with them.
+pub fn all_pictures(said: &[String]) -> Option<Vec<super::reply::InSight>> {
+    let files: Vec<PathBuf> = said.iter().filter_map(|one| place_of(one)).collect();
+    let fits = |path: &PathBuf| pictures::is_one(path) && path.is_file();
+    let few = !files.is_empty() && files.len() <= AT_MOST_AT_ONCE;
+    (few && files.iter().all(fits)).then(|| {
+        let shown = files.iter().map(|path| super::reply::InSight {
+            path: path.to_string_lossy().into_owned(),
+            what: match crate::core::boxes::was_pasted(path) {
+                true => t!("pictures.yours_pasted").to_string(),
+                false => name_of(path),
+            },
+        });
+        shown.collect()
+    })
+}
+
 /// While they are held over the window: which ones, and what letting go does.
 pub fn held(said: &[String]) -> (String, &'static str) {
     let files: Vec<PathBuf> = said.iter().filter_map(|one| place_of(one)).collect();
@@ -724,7 +744,6 @@ impl Assistant {
                 self.at_hand.note(path);
             }
             self.at_hand.is_new();
-            self.subject_before = self.subject.take();
             self.lies_here(found);
         }
         let reply = self.with_ways_to_save(reply);
@@ -742,6 +761,18 @@ impl Assistant {
             asks: 0,
             read: false,
         });
+    }
+
+    /// Where they are, for the one who answers. The chat only has their names,
+    /// and there can be more than one file with that name.
+    pub(super) fn where_it_lies(&self) -> String {
+        let fresh = self.dropped.as_ref();
+        let fresh = fresh.filter(|one| one.since.elapsed() < FADES);
+        let Some(files) = fresh.and_then(|one| one.places.last()) else {
+            return String::new();
+        };
+        let all: Vec<String> = files.iter().map(|one| paths::friendly(one)).collect();
+        t!("tools.lies_here", files = all.join(", "))
     }
 
     fn say_it_is_here(&self, found: &[PathBuf]) -> Reply {
@@ -786,13 +817,13 @@ impl Assistant {
 
     /// The picture that was dropped or looked at just now, if there are eyes
     /// for it and not more than so many other things were asked since.
-    pub(super) fn picture_in_view(&self, asks: usize) -> Option<PathBuf> {
+    pub(super) fn pictures_in_view(&self, asks: usize) -> Option<Vec<PathBuf>> {
         let lies_here = self.dropped.as_ref()?;
-        let [one] = lies_here.places.last()?.as_slice() else {
-            return None;
-        };
+        let all = lies_here.places.last()?;
         let now = lies_here.asks <= asks && lies_here.since.elapsed() < IN_VIEW;
-        (now && pictures::is_one(one) && one.is_file() && self.brain.can_see()).then(|| one.clone())
+        let seen = |one: &PathBuf| pictures::is_one(one) && one.is_file();
+        let few = (1..=AT_MOST_AT_ONCE).contains(&all.len());
+        (now && few && all.iter().all(seen) && self.brain.can_see()).then(|| all.clone())
     }
 
     /// "Move it to Documents", right after something was dropped. `None` when
@@ -831,13 +862,7 @@ impl Assistant {
         // "My heating letter, what does it say" names another one.
         let deed =
             deed.filter(|deed| *deed != Deed::Read || self.a_paper_they_mean(text).is_none());
-        // Something else came up since, and "it" is that, as far as it can be.
-        let other = self
-            .subject
-            .as_ref()
-            .is_some_and(|s| s.kind != super::subject::Kind::File);
-        let sure = !matches!(deed, Some(Deed::Read | Deed::Else | Deed::Nothing));
-        let Some(deed) = deed.filter(|_| !other || sure) else {
+        let Some(deed) = deed else {
             if let Some(lies_here) = &mut self.dropped {
                 lies_here.asks += 1;
             }
@@ -930,20 +955,7 @@ impl Assistant {
                 Some(self.look_at(session, &files, text, progress))
             }
             Deed::Read => Some(self.read_dropped(session, &files, text, progress)),
-            Deed::Else => {
-                let list: Vec<String> = files
-                    .iter()
-                    .take(40)
-                    .map(|p| quote(&p.to_string_lossy()))
-                    .collect();
-                let goal = t!(
-                    "dropped.what_this_is_about",
-                    text = text,
-                    files = list.join(" ")
-                );
-                session.cwd = files[0].parent().map(Path::to_path_buf);
-                Some(self.work_on(session, Job::new(&goal), progress))
-            }
+            Deed::Else => None,
         }
     }
 

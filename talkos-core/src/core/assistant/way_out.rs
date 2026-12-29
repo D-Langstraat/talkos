@@ -67,9 +67,12 @@ impl Assistant {
     ) -> Reply {
         // A chat, a private one or a deleted one began since: nothing to go
         // back to, because the question isn't in the chat either.
-        match self.reads_for.as_deref() == Some(question) {
-            true => self.answer(session, question, progress),
-            false => self.chat(session, question, progress),
+        let was_read = self.reads_for.as_deref() == Some(question) && self.knows(question);
+        match self.has_tools() {
+            // His own reader puts all of it in front of the one who answers.
+            _ if was_read => self.as_settled(session, question, progress),
+            true => self.straight_to_the_ai(session, question, progress),
+            false => self.without_an_ai(session, question, progress),
         }
     }
 }

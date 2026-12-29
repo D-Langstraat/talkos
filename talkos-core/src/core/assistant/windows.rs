@@ -5,18 +5,16 @@
 //! about unsaved work. Stopping one by force is separate and always asks.
 
 use crate::t;
-use std::time::Duration;
-
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
 use super::engine::{Assistant, OnProgress, Pending, Session};
 use super::open_parts;
 use super::reply::Reply;
 use super::voice;
-use crate::core::text::shorten;
-
 use crate::core::desktop::apps::{self, Found};
 use crate::core::desktop::spoken_key;
+use crate::core::text::shorten;
 
 /// What to do with a window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -132,23 +130,6 @@ pub fn list_command() -> String {
 
 pub(super) fn act_command(id: u64, action: &str) -> String {
     call("Act", &format!(" {id} {action}"))
-}
-
-/// What the desktop is only asked: its windows, where we are, and all of it at
-/// once. A name on the bus that only tells something is one too.
-pub(super) fn only_looks(command: &str) -> bool {
-    let asks = |rest: &str| {
-        let end = rest.find([';', '&', '|', '\n']).unwrap_or(rest.len());
-        let one = rest[..end].trim();
-        end == rest.len()
-            && (one == "Windows \"$key\""
-                || one == "State \"$key\""
-                || one == "Workspace \"$key\" here")
-    };
-    match command.split_once("org.talkos.Desktop.") {
-        Some((_, rest)) => asks(rest),
-        None => false,
-    }
 }
 
 impl Assistant {
@@ -322,17 +303,10 @@ impl Assistant {
         }
     }
 
-    /// "This window", typed here, is the one it is typed in, unless an app was
-    /// just talked about. "The terminal" is this one when no other is open.
+    /// "This window", typed here, is the one it is typed in. "The terminal" is this one when no other is open.
     fn is_my_window(&self, which: &Which, open: &[Window]) -> bool {
-        let another = || {
-            let about = self.subject.as_ref().filter(|s| s.is_fresh());
-            about.is_some_and(|s| {
-                s.kind == super::subject::Kind::Window && !self.named(open, &s.name).is_empty()
-            })
-        };
         match which {
-            Which::This => !another(),
+            Which::This => true,
             Which::Named(said) if ["terminal", "the terminal"].contains(&said.as_str()) => {
                 self.named(open, "terminal").is_empty()
             }
@@ -383,7 +357,6 @@ impl Assistant {
             return None;
         }
         // "On the right" is used, and isn't left over.
-        self.whole = None;
         let parts = open_parts::read(&format!("open {said} {place}"), &(self.parts.apps)())?;
         self.open_in_parts(&parts)
     }

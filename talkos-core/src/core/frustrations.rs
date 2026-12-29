@@ -282,16 +282,6 @@ impl Frustrations {
         count.map_or(0, |count| count as usize)
     }
 
-    /// Whether he once took something for this order that wasn't. It counts as
-    /// a correction, so he asks first.
-    pub fn went_wrong_with(&self, order: &str) -> bool {
-        let ask = "SELECT 1 FROM frustrations WHERE took_for = ?1 LIMIT 1";
-        let there = self
-            .open()
-            .and_then(|db| db.query_row(ask, [order], |_| Ok(())).optional());
-        !order.is_empty() && matches!(there, Ok(Some(())))
-    }
-
     pub fn forget(&self, id: i64) -> Done<()> {
         let gone = self
             .open()
@@ -349,23 +339,6 @@ mod tests {
         assert_eq!(one.state, State::Learned);
         assert_eq!(one.should, "lock the screen");
         assert_eq!(one.why, "I was in a call");
-    }
-
-    #[test]
-    fn the_same_mistake_is_counted() {
-        let (_dir, list) = list();
-        let id = list.note(&curtains(), Sign::ToldHim).unwrap();
-        list.ends(id, None).unwrap();
-        let again = Happened {
-            asked: "draw the curtains please!",
-            ..curtains()
-        };
-        assert_eq!(list.note(&again, Sign::TakenBack).unwrap(), id);
-        let one = list.one(id).unwrap();
-        assert_eq!((one.times, one.state), (2, State::Open));
-        assert_eq!(list.count(), 1);
-        assert!(list.went_wrong_with("open Drawing"));
-        assert!(!list.went_wrong_with("open Files"));
     }
 
     #[test]

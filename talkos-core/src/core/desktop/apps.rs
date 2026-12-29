@@ -3,13 +3,12 @@
 //! Only applications that are actually installed can be started. A name that
 //! matches nothing is reported back; it is never handed to a shell.
 
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-
 use super::handed_over;
 use crate::core::exec::plan::quote;
 use crate::core::paths;
 use crate::core::text::{edit_distance, is_jumble_of, is_typo_of};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct App {

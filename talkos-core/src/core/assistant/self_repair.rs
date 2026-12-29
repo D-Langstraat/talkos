@@ -5,13 +5,6 @@
 //! keep it. One step undoes it. No change is ever applied unattended, and the
 //! parts that keep the user safe cannot be changed this way at all.
 
-use crate::t;
-use std::path::{Component, Path, PathBuf};
-use std::time::Duration;
-
-use serde::{Deserialize, Serialize};
-use serde_json::json;
-
 use super::brain::{NoAnswer, Task};
 use super::engine::{readable, Assistant, OnProgress, Pending, Session};
 use super::explain::{self, Evidence};
@@ -24,6 +17,11 @@ use crate::core::settings::SelfSettings;
 use crate::core::text::shorten;
 use crate::core::undo::{Change, PutBack};
 use crate::interprocess_communication::messages::{SearchOptions, SearchScope, SearchSource};
+use crate::t;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(60);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(20 * 60);

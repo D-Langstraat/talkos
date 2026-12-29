@@ -23,11 +23,6 @@
 // Everything else connects here.
 // ============================================================================
 
-use std::sync::{Arc, Mutex};
-
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-
 use crate::core::ai_router::arg_extract::{extract_args, ArgExtractionResult};
 use crate::core::ai_router::embedding::match_skills;
 use crate::core::ai_router::{self, AiRouterBackend, AiRouterConfig};
@@ -37,6 +32,9 @@ use crate::core::memory::MemoryCache;
 use crate::core::skills::registry::SkillRegistry;
 use crate::core::skills::skill::SkillResult;
 use crate::interprocess_communication::messages::{CoreToShellMessage, ShellToCoreMessage};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::sync::{Arc, Mutex};
 
 // ============================================================================
 // Helper Functions

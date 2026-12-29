@@ -13,10 +13,9 @@
 //   - Byte offset conversion with overflow handling
 // ============================================================================
 
-use std::path::Path;
-
 use crate::core::semantic_search::chunker::Chunk;
 use crate::interprocess_communication::messages::SearchSource;
+use std::path::Path;
 
 pub const CHUNKER_VERSION_LOG: &str = "logs_v1";
 

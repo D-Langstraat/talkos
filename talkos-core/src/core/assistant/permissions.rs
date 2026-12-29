@@ -6,8 +6,6 @@
 //! Also here: whether any Bash runs at all, and what the page about all of
 //! this shows.
 
-use std::collections::BTreeMap;
-
 use super::engine::{Assistant, Session};
 use super::menu::{self, Kind, Row, Section};
 use super::reply::Reply;
@@ -20,6 +18,7 @@ use crate::core::paths;
 use crate::core::settings::{Settings, Typos};
 use crate::core::stores;
 use crate::t;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The page with everything that somebody said "always" to.
 pub(super) const ALWAYS: &str = "always";
@@ -130,29 +129,35 @@ pub(super) fn understand(text: &str) -> Option<BashWish> {
     }
 }
 
+/// How things stood before an AI used a skill.
+pub(super) struct AsItWas {
+    settings: Settings,
+    always: BTreeSet<Allowed>,
+}
+
 impl Assistant {
-    /// Do what someone may have meant. If that would let him do more than
-    /// before, it is taken back: such a thing they say themselves.
-    pub(super) fn on_a_guess(&mut self, work: impl FnOnce(&mut Self) -> Reply) -> Reply {
-        let (settings, always) = (self.settings.clone(), self.parts.always.all());
-        let before = std::mem::replace(&mut self.sensing, true);
-        let reply = work(self);
-        self.sensing = before;
-        let more = self.parts.always.all().difference(&always).next().is_some();
-        if !more && !opens(&settings, &self.settings) {
-            return reply;
+    pub(super) fn as_it_is(&self) -> AsItWas {
+        AsItWas {
+            settings: self.settings.clone(),
+            always: self.parts.always.all(),
         }
-        self.log("INFO", "taken back: a guess opens nothing");
-        let back = settings.save().and_then(|()| {
-            let now = self.parts.always.all();
-            now.difference(&always)
-                .try_for_each(|one| self.parts.always.take_off(one))
-        });
-        self.settings = settings;
-        match back {
-            Ok(()) => Reply::say(t!("permissions.say_it_yourself")),
-            Err(e) => Reply::sorry(t!("engine.i_couldnt_save_that", e = e)),
+    }
+
+    /// Whether what an AI just did lets it do more than before. Then it is
+    /// taken back: such a thing they say themselves.
+    pub(super) fn opened_more_and_went_back(&mut self, was: AsItWas) -> Result<bool, String> {
+        let now = self.parts.always.all();
+        let more: Vec<&Allowed> = now.difference(&was.always).collect();
+        if more.is_empty() && !opens(&was.settings, &self.settings) {
+            return Ok(false);
         }
+        self.log("INFO", "taken back: only they open something");
+        was.settings.save().map_err(|e| e.to_string())?;
+        for one in more {
+            self.parts.always.take_off(one).map_err(|e| e.to_string())?;
+        }
+        self.settings = was.settings;
+        Ok(true)
     }
 
     /// Whether a step would change what he may do. Only for steps that a model
@@ -368,6 +373,14 @@ mod tests {
     }
 
     #[test]
+    fn a_line_of_the_list_names_itself() {
+        for words in ["updating programs", "git push \"it\" --dry-run", "x"] {
+            assert_eq!(named(&again(words)), Some(words));
+        }
+        assert_eq!(named("ask me again before updates"), None);
+    }
+
+    #[test]
     fn whatever_lets_him_do_more_is_noticed() {
         let closed = Settings::default();
         let with = |change: fn(&mut Settings)| {
@@ -394,13 +407,5 @@ mod tests {
         }
         let no_bash = with(|s| s.commands.no_bash = true);
         assert!(opens(&no_bash, &closed) && !opens(&closed, &no_bash));
-    }
-
-    #[test]
-    fn a_line_of_the_list_names_itself() {
-        for words in ["updating programs", "git push \"it\" --dry-run", "x"] {
-            assert_eq!(named(&again(words)), Some(words));
-        }
-        assert_eq!(named("ask me again before updates"), None);
     }
 }

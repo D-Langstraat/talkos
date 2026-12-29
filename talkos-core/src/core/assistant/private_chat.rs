@@ -276,8 +276,6 @@ impl Assistant {
         self.acted = None;
         self.deeds.clear();
         self.forget_what_was_shaky();
-        self.subject = None;
-        self.subject_before = None;
         self.before = None;
         self.brain.forget_answers();
         let mut said = t!("private_chat.this_chat_is_private_i_write").to_string();
@@ -321,6 +319,11 @@ impl Assistant {
             if let Some(sent) = &mut turn.sent {
                 wipe(sent);
             }
+            for one in turn.as_read.iter_mut().flat_map(|read| &mut read.messages) {
+                wipe(&mut one.content);
+                one.as_it_came.clear();
+                one.calls.clear();
+            }
         }
         for deed in &mut self.deeds {
             wipe(&mut deed.asked);
@@ -346,8 +349,6 @@ impl Assistant {
         self.parts.gate.write_no_words(false);
         self.brain.private = false;
         self.acted = None;
-        self.subject = None;
-        self.subject_before = None;
         self.before = None;
         self.brain.forget_answers();
         // The model still has the last conversation in mind.
@@ -415,7 +416,7 @@ impl Assistant {
             Later::LearnAll(lessons, says) => self.keep_all(lessons, &says),
             Later::Plan(draft) => self.schedule(session, draft),
             Later::Setup(name, wish) => self.setup(session, &name, wish),
-            Later::Say(text) => self.first_answer(session, &text, &mut |_| {}),
+            Later::Say(text) => self.answer(session, &text, &mut |_| {}),
         }
     }
 

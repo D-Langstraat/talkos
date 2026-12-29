@@ -3,7 +3,7 @@
 //! On Wayland only the desktop may place a window, so the TalkOS extension
 //! does it, and remembers it. Dragging and resizing work without it.
 
-use super::engine::{is_plain_undo, Assistant};
+use super::engine::Assistant;
 use super::reply::Reply;
 use super::windows::call;
 use crate::core::desktop::pieces::{self, Side};
@@ -30,94 +30,6 @@ pub(super) enum Place {
     AlongTheDock,
     /// On the other side of the screen.
     OppositeTheDock,
-}
-
-/// Less or more of this window is wanted, in words no rule accounts for to the
-/// last one: what to ask back about. "Compact yourself a little so my letters
-/// have some air".
-pub(super) fn roughly(text: &str) -> Option<&'static str> {
-    let low = text.to_lowercase().replace('\u{2019}', "'");
-    let words: Vec<&str> = low
-        .split(|c: char| !(c.is_alphanumeric() || c == '\''))
-        .filter(|w| !w.is_empty())
-        .collect();
-    let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
-    if let Some((number, _)) = goes_to_a_desktop(&low) {
-        const DESKTOPS: &[&str] = &[
-            "go to desktop 1",
-            "go to desktop 2",
-            "go to desktop 3",
-            "go to desktop 4",
-            "go to desktop 5",
-            "go to desktop 6",
-        ];
-        return DESKTOPS.get(number as usize - 1).copied();
-    }
-    // Its answers, its letters and its voice have a size of their own.
-    const ELSE: &[&str] = &[
-        "how",
-        "why",
-        "what",
-        "when",
-        "who",
-        "did",
-        "was",
-        "were",
-        "don't",
-        "not",
-        "never",
-        "font",
-        "letters",
-        "text",
-        "words",
-        "icon",
-        "icons",
-        "voice",
-        "answer",
-        "answers",
-        "reply",
-        "replies",
-        "sentences",
-        "picture",
-        "photo",
-        "file",
-        "files",
-        "folder",
-        "dock",
-        "bar",
-        "clock",
-        "volume",
-        "louder",
-        "quieter",
-        "write",
-        "everything",
-    ];
-    let own = has(&[
-        "paco", "paco's", "yourself", "talkos", "talkos's", "chatbox", "chat",
-    ]) || low.contains("smart terminal")
-        || low.contains("this window")
-        || low.contains("your window");
-    // "So I can see my files" is only the reason.
-    let wish = words
-        .iter()
-        .position(|w| ["so", "because", "to"].contains(w))
-        .filter(|at| *at > 1)
-        .unwrap_or(words.len());
-    let elsewhere = words[..wish].iter().any(|w| ELSE.contains(w));
-    if !own || elsewhere || words.len() > 30 {
-        return None;
-    }
-    let less = has(&[
-        "shrink", "smaller", "compact", "reduce", "slimmer", "narrower",
-    ]);
-    let more = has(&[
-        "enlarge", "bigger", "larger", "expand", "grow", "wider", "taller",
-    ]);
-    match (less, more) {
-        (true, false) => Some("make this window smaller"),
-        (false, true) => Some("make this window bigger"),
-        _ => None,
-    }
 }
 
 pub(super) fn understand(text: &str) -> Option<Place> {
@@ -617,27 +529,6 @@ fn which_desktop(words: &[&str]) -> bool {
             && (at > 0 && before.contains(&words[at - 1])
                 || words.get(at + 1).is_some_and(a_number))
     })
-}
-
-/// "Go back", "take me back please", and nothing about where.
-fn only_back(text: &str) -> bool {
-    let low = text.to_lowercase();
-    let mut words = low
-        .split(|c: char| !(c.is_alphanumeric() || c == '\''))
-        .filter(|w| !w.is_empty())
-        .peekable();
-    let known = [
-        "go", "back", "take", "me", "return", "to", "the", "one", "before", "again", "please",
-        "where", "i", "we", "was", "were", "now", "ok", "and", "switch", "get", "bring", "can",
-        "you", "last", "previous",
-    ];
-    let mut turns = false;
-    words.peek().is_some()
-        && words.all(|w| {
-            turns |= ["back", "return"].contains(&w);
-            known.contains(&w)
-        })
-        && turns
 }
 
 /// A desktop with a number, in a sentence about where someone wants to be:
@@ -1204,41 +1095,6 @@ fn on_every_desktop(low: &str) -> Option<Place> {
 }
 
 impl Assistant {
-    /// "Restore", "back to your normal size": only while the window fills the
-    /// screen. Else it is about something else.
-    pub(super) fn only_smaller_again(&self, text: &str) -> bool {
-        const KNOWN: &[&str] = &[
-            "restore", "window", "this", "the", "it", "size", "back", "to", "normal", "usual",
-            "old", "smaller", "again", "make", "get", "go", "small", "your", "yourself", "you",
-            "down", "please", "be", "were", "was", "how", "where", "a",
-        ];
-        let low = text.to_lowercase();
-        let mut words = low
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|w| !w.is_empty())
-            .peekable();
-        let mut back = false;
-        let known = words.peek().is_some()
-            && words.all(|w| {
-                back |= ["restore", "normal", "usual", "again"].contains(&w);
-                KNOWN.contains(&w)
-            });
-        known
-            && back
-            && self
-                .look_up(&call("Place", " is-big"))
-                .stdout
-                .contains("true")
-    }
-
-    /// "Go back", right after another desktop was asked for, is the one before.
-    pub(super) fn the_desktop_before(&self, text: &str) -> Option<Place> {
-        let (from, asked) = self.came_from?;
-        let right_after = asked + 1 == self.asked_so_far;
-        (right_after && (only_back(text) || is_plain_undo(text)))
-            .then_some(Place::WorkspaceNumber(from))
-    }
-
     fn switch_workspace(&mut self, place: Place) -> Reply {
         let which = match place {
             Place::WorkspaceNumber(number) => number.to_string(),

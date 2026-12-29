@@ -11,6 +11,7 @@ pub mod off_disk;
 mod on_air;
 pub mod protocol;
 mod ring;
+pub mod self_test;
 pub mod server;
 pub mod setup;
 pub mod terminal;
@@ -80,6 +81,10 @@ pub fn assistant() -> Result<Assistant, String> {
             .map(|client| Arc::new(client) as Arc<dyn CloudModel>)
     };
     let cloud = cloud_from(&settings.cloud, cloud_key());
+    if cloud.is_some() {
+        // Known before the first question goes out, so none has to wait.
+        talkos_core::core::assistant::stays_here::get_ready();
+    }
     let embedder = OllamaEmbedder::from_settings(&settings.local)
         .map(|model| Arc::new(model) as Arc<dyn Embedder>);
     let local = Arc::new(OllamaClient::from_settings(&settings.local));
@@ -111,6 +116,7 @@ pub fn assistant() -> Result<Assistant, String> {
         },
         always: Always::at(stores::at("always.json")),
         episodes_from: talkos_core::core::assistant::episodes::SITE.to_string(),
+        searches_at: None,
         reads_from: talkos_core::core::encyclopedia::SITE.to_string(),
         pictures_from: talkos_core::core::picture_site::SITE.to_string(),
         pictures_second: talkos_core::core::picture_site::SECOND_SITE.to_string(),

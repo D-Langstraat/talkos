@@ -2,15 +2,13 @@
 //! is left?", "start a stopwatch". Alarms are planned with the reminders, and
 //! ring like a timer.
 
-use chrono::{DateTime, Duration, Local};
-
-use crate::core::timers::{Kind, State, Timer, Timers};
-use crate::t;
-
 use super::engine::{Assistant, Session};
 use super::reply::Reply;
 use super::said_at;
 use super::schedule::{self, Draft};
+use crate::core::timers::{Kind, State, Timer, Timers};
+use crate::t;
+use chrono::{DateTime, Duration, Local};
 
 /// Which one is meant.
 #[derive(Debug, Clone, PartialEq)]
@@ -363,6 +361,17 @@ const MORE_AROUND: &[&str] = &[
 ];
 
 fn name_in(rest: &[String]) -> Option<String> {
+    // "25 min timer, call it break": they say what its name is.
+    let calls = |two: &[String]| {
+        matches!(two[0].as_str(), "call" | "name")
+            && matches!(two[1].as_str(), "it" | "this" | "that")
+    };
+    if let Some(at) = rest.windows(2).position(calls) {
+        let name: Vec<&str> = rest[at + 2..].iter().map(String::as_str).collect();
+        if (1..=4).contains(&name.len()) {
+            return Some(name.join(" "));
+        }
+    }
     let mut words: Vec<&str> = rest.iter().map(String::as_str).collect();
     while words.first().is_some_and(|w| AROUND.contains(w)) {
         words.remove(0);

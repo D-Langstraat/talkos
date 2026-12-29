@@ -1,10 +1,9 @@
 //! Find files and folders by name, kind and age.
 
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
-
-use serde::{Deserialize, Serialize};
 
 use crate::core::text::is_typo_of;
 

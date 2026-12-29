@@ -6,10 +6,9 @@
 //! them is fetched. Openverse finds pictures on many other sites and hands them
 //! on itself, so none of those is ever asked.
 
+use super::web_page::{self, Follow, Trouble, MOST_BYTES};
 use serde::Deserialize;
 use std::collections::BTreeMap;
-
-use super::web_page::{self, Follow, Trouble, MOST_BYTES};
 
 use crate::t;
 

@@ -5,11 +5,6 @@
 //! before. Keeping quiet about something changes nothing in what is kept, and
 //! asking still gets the whole answer.
 
-use crate::core::todos::{self, State, Todo};
-use crate::t;
-use chrono::{DateTime, Local};
-use serde::{Deserialize, Serialize};
-
 use super::engine::{confirmation, Assistant, Confirmation, OnProgress, Session};
 use super::learned::Lesson;
 use super::reply::Reply;
@@ -18,6 +13,13 @@ use super::stays;
 use crate::core::exec::journal::Record;
 use crate::core::exec::lexer;
 use crate::core::settings::BringsUp;
+use crate::core::todos::{self, State, Todo};
+use crate::t;
+use chrono::{DateTime, Local};
+use serde::{Deserialize, Serialize};
+
+/// On the button right after he was told to be quiet, and good at any time.
+pub(super) const TELL_ME_AGAIN: &str = "you can tell me about that again";
 
 const MINUTE: i64 = 60_000;
 /// Right after it stopped they know.
@@ -484,6 +486,12 @@ impl Assistant {
     }
 
     /// An answer to what he brought up a moment ago.
+    /// A yes, a no or a "not that again", right after he brought something up.
+    pub(super) fn answers_what_came_up(&self, text: &str) -> bool {
+        let just_now = self.brought_up.borrow().is_some();
+        just_now && (confirmation(text).is_some() || understand(text) == Some(Wish::Quiet))
+    }
+
     pub(super) fn about_what_came_up(
         &mut self,
         session: &mut Session,
@@ -548,10 +556,7 @@ impl Assistant {
                 let lesson = Lesson::Hush(topic);
                 Some(match self.learned.add(lesson, false, &self.parts.memory) {
                     Ok(_) => Reply::say(t!("speaking_up.i_wont_bring_up_any_more", what = what))
-                        .choice(
-                            t!("speaking_up.do_tell_me"),
-                            "you can tell me about that again",
-                        ),
+                        .choice(t!("speaking_up.do_tell_me"), TELL_ME_AGAIN),
                     Err(e) => Reply::sorry(t!("speaking_up.i_couldnt_keep_that", e = e)),
                 })
             }

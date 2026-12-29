@@ -6,7 +6,6 @@
 
 use crate::t;
 use chrono::{Datelike, Days, Local, NaiveDate, Weekday};
-
 use serde::{Deserialize, Serialize};
 
 use super::engine::{Assistant, Pending, Session};

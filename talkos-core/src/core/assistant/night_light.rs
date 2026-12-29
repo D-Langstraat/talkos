@@ -1,12 +1,11 @@
 //! "Run night light from 9 pm to 6 am", and from sunset to sunrise.
 
-use chrono::{NaiveTime, Timelike};
-
 use super::engine::Assistant;
 use super::reply::Reply;
 use super::schedule::time_of_day;
 use crate::core::undo::{Hand, Place};
 use crate::t;
+use chrono::{NaiveTime, Timelike};
 
 const WHERE: &str = "org.gnome.settings-daemon.plugins.color";
 

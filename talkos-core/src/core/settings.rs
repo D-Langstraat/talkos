@@ -4,12 +4,11 @@
 //! default is the most private choice there is. The cloud key is deliberately
 //! not a setting (see `keys.rs`), so sharing the settings never leaks it.
 
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 use std::str::FromStr;
-
-use serde::{Deserialize, Serialize};
 
 use super::exec::consent::{Approved, Asking};
 use super::paths;
@@ -74,7 +73,7 @@ pub struct Settings {
 }
 
 /// Looking things up on the web.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WebSettings {
     /// "ask", "always" or "never": what he does when nobody here knows.
@@ -85,6 +84,25 @@ pub struct WebSettings {
     /// A picture he got opens right away. Otherwise it is small in his answer,
     /// and a press opens it.
     pub open_pictures: bool,
+    /// How often he searches the web in a month with a key of yours. It stays
+    /// under what is given away, so nobody gets a bill by accident.
+    pub most_searches: u32,
+}
+
+impl WebSettings {
+    /// Both sites give about 1,000 away each month.
+    pub const USUAL_MOST: u32 = 950;
+}
+
+impl Default for WebSettings {
+    fn default() -> Self {
+        Self {
+            look_up: LookUp::default(),
+            site: String::new(),
+            open_pictures: false,
+            most_searches: Self::USUAL_MOST,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -127,6 +145,9 @@ pub struct PacoSettings {
     pub counts_like_excel: bool,
     /// Several things stand under each other, one a line.
     pub makes_lists: bool,
+    /// Whether he sounds like himself, or like nobody in particular. It is
+    /// only about the tone.
+    pub character: bool,
 }
 
 impl Default for PacoSettings {
@@ -144,6 +165,7 @@ impl Default for PacoSettings {
             math_in_words: true,
             counts_like_excel: true,
             makes_lists: true,
+            character: true,
         }
     }
 }
@@ -189,11 +211,19 @@ pub struct AiSettings {
     pub max_answer_tokens: u32,
 }
 
+impl AiSettings {
+    /// Room for a letter, a story or a program. How long an answer gets is for
+    /// the question to say, and this only stops one that never ends.
+    pub const LONGEST: u32 = 2_000;
+    /// What it was, and what a file from then says.
+    const LONGEST_ONCE: u32 = 512;
+}
+
 impl Default for AiSettings {
     fn default() -> Self {
         Self {
             mode: AiMode::Local,
-            max_answer_tokens: 512,
+            max_answer_tokens: Self::LONGEST,
         }
     }
 }
@@ -218,6 +248,11 @@ pub struct LocalSettings {
 }
 
 impl LocalSettings {
+    /// Room for the rules, the skills, some of the chat and an answer.
+    pub const USUAL_ROOM: u32 = 8192;
+    /// What it was, and what a file from then says.
+    const USUAL_ROOM_ONCE: u32 = 4096;
+
     /// Fits a laptop or a virtual machine without a graphics card.
     pub fn small() -> Self {
         Self {
@@ -227,7 +262,7 @@ impl LocalSettings {
             explain_model: String::new(),
             code_model: String::new(),
             embedding_model: "nomic-embed-text".to_string(),
-            context_tokens: 4096,
+            context_tokens: Self::USUAL_ROOM,
             timeout_secs: 180,
         }
     }
@@ -281,7 +316,7 @@ impl Default for CloudSettings {
             share_personal_context: false,
             offer_it: true,
             ask_first: false,
-            timeout_secs: 60,
+            timeout_secs: 120,
         }
     }
 }
@@ -660,9 +695,9 @@ pub const CARE: &[Care] = &[
     },
     Care {
         key: "cloud.share_personal_context",
-        about: "sending your own things along without asking",
+        about: "what I know about you and our older chats go along to the cloud",
         private: "false",
-        say: "local only",
+        say: "keep what you know about me and our older chats out of the cloud",
     },
     Care {
         key: "files.indexed_folders",
@@ -785,6 +820,15 @@ impl Settings {
         let path = Self::path();
         match std::fs::read_to_string(&path) {
             Ok(text) => toml::from_str(&text)
+                .map(|mut read: Self| {
+                    if read.ai.max_answer_tokens == AiSettings::LONGEST_ONCE {
+                        read.ai.max_answer_tokens = AiSettings::LONGEST;
+                    }
+                    if read.local.context_tokens == LocalSettings::USUAL_ROOM_ONCE {
+                        read.local.context_tokens = LocalSettings::USUAL_ROOM;
+                    }
+                    read
+                })
                 .map_err(|e| format!("{} is not valid: {}", path.display(), e.message())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(format!("cannot read {}: {}", path.display(), e)),
@@ -794,9 +838,6 @@ impl Settings {
     /// Write the settings through a temporary file, so an interrupted save
     /// leaves the old ones intact.
     pub fn save(&self) -> Result<(), String> {
-        if super::hands_off::stay_off() {
-            return Err("only asked about".into());
-        }
         let path = Self::path();
         let dir = paths::config_dir();
         let body = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
@@ -832,6 +873,8 @@ mod tests {
             // Which encyclopedia, not when.
             "web.site",
             "web.open_pictures",
+            // How often, when it may.
+            "web.most_searches",
             // Less than what a yes to reading allows, or files changed here.
             "files.may",
             // Since when, and nothing is read because of it.
@@ -869,6 +912,7 @@ mod tests {
             // How his answers look.
             "paco.math_in_words",
             "paco.makes_lists",
+            "paco.character",
             "paco.counts_like_excel",
             // Off until someone says yes, with their password.
             "paco.housekeeping",
@@ -950,7 +994,7 @@ mod tests {
         assert_eq!(settings.ai.mode, AiMode::Auto);
         assert_eq!(settings.cloud.model, "some-model");
         assert_eq!(settings.local, LocalSettings::small());
-        assert_eq!(settings.ai.max_answer_tokens, 512);
+        assert_eq!(settings.ai.max_answer_tokens, AiSettings::LONGEST);
     }
 
     #[test]

@@ -6,11 +6,10 @@
 //! program without any conditions goes to the desktop's own list instead, see
 //! `defaults.rs`, and "what starts by itself?" shows both.
 
+use chrono::{DateTime, Datelike, Local};
 use std::collections::VecDeque;
 use std::path::Path;
 use std::time::{Duration, Instant};
-
-use chrono::{DateTime, Datelike, Local};
 
 use super::engine::{Assistant, Session};
 use super::everyday::{capital, together};

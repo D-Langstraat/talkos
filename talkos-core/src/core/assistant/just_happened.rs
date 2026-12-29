@@ -31,12 +31,6 @@ const TO_READ_IT: &str = "Someone looks at what a command just printed on this c
     \"it\" is what it is about. When they ask why, give the cause that stands in there: what was \
     wrong, not how it ended.";
 
-/// What there is to read, and whether the question is about it.
-pub(super) struct JustHappened {
-    pub text: String,
-    pub is_meant: bool,
-}
-
 /// Words for something that was there before the question.
 fn points_back(text: &str) -> bool {
     const BACK: &[&str] = &[
@@ -145,29 +139,6 @@ fn asks_for_an_older(text: &str) -> bool {
         .any(|w| OLDER.contains(&w))
 }
 
-/// "What's wrong with it?", "which one is off?": right after an output there
-/// is little else that could be meant, so that is read before anything that
-/// only knows some of the words. "What time is it?" points at nothing.
-pub(super) fn points_right_at_it(text: &str) -> bool {
-    const THINGS: &[&str] = &["that", "that's", "those", "these", "them", "this"];
-    const BEFORE_IT: &[&str] = &[
-        "with", "in", "of", "about", "for", "to", "on", "from", "did", "does", "say", "says",
-    ];
-    const WHICH: &[&str] = &["one", "first", "second", "third", "last"];
-    let low = text.to_lowercase().replace('\u{2019}', "'");
-    let words: Vec<&str> = low
-        .split(|c: char| !c.is_alphanumeric() && c != '\'')
-        .filter(|w| !w.is_empty())
-        .collect();
-    let it = words
-        .windows(2)
-        .any(|two| two[1] == "it" && BEFORE_IT.contains(&two[0]));
-    let which = words
-        .windows(2)
-        .any(|two| ["which", "the"].contains(&two[0]) && WHICH.contains(&two[1]));
-    it || which || words.iter().any(|w| THINGS.contains(w))
-}
-
 fn ago(seconds: i64) -> String {
     match seconds / 60 {
         i64::MIN..=0 => "Just now".into(),
@@ -262,7 +233,7 @@ impl Assistant {
         let ran = self.commands_that_ran();
         let an_older = !named(&newest) && ran.iter().rev().skip(1).take(OLDER).any(named);
         let last = match an_older || asks_for_an_older(text) {
-            true => self.just_happened(text, room)?.text,
+            true => self.just_happened(text, room)?,
             false => nearly_whole(&Evidence::command(&newest).text, 60, room),
         };
         progress(Progress::Doing(t!("engine.reading_what_it_printed").into()));
@@ -357,7 +328,7 @@ impl Assistant {
     }
 
     /// `room` is how many tokens it may take.
-    pub(super) fn just_happened(&self, text: &str, room: usize) -> Option<JustHappened> {
+    pub(super) fn just_happened(&self, text: &str, room: usize) -> Option<String> {
         let now = chrono::Utc::now().timestamp();
         let low = text.to_lowercase();
         let words: Vec<&str> = low
@@ -447,32 +418,13 @@ impl Assistant {
             "What happened here last, the newest at the end. {how}\n{}\n[End of what happened]\n",
             parts.join("\n")
         );
-        Some(JustHappened {
-            text,
-            is_meant: points && (!talk_is_newer || shown.is_some() || named),
-        })
+        Some(text)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn right_at_it_is_more_than_an_it() {
-        for (text, wanted) in [
-            ("is anything odd about it?", true),
-            ("which one is the oldest", true),
-            ("who of them is late?", true),
-            ("what time is it?", false),
-            ("is it going to rain?", false),
-            ("how much memory do I have?", false),
-        ] {
-            assert_eq!(points_right_at_it(text), wanted, "{text}");
-        }
-        assert!(wants_it_explained("what does that mean?") && !wants_it_explained("which is it?"));
-        assert!(asks_something("is it whole?") && !asks_something("can you copy that?"));
-    }
 
     #[test]
     fn a_word_that_both_have_is_no_small_one() {

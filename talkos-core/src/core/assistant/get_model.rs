@@ -11,18 +11,6 @@
 //! while and TalkOS has to stay usable meanwhile. Whatever has come in stays
 //! on the disk, so starting again goes on where it stopped.
 
-use crate::t;
-use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
-
-use reqwest::blocking::Client;
-use reqwest::header::{ACCEPT, CONTENT_LENGTH, CONTENT_RANGE, LOCATION, RANGE};
-use serde::{Deserialize, Serialize};
-
 use super::brain::{StillDown, Trouble};
 use super::engine::{Assistant, OnProgress, Pending, Session};
 use super::everyday::together;
@@ -33,6 +21,16 @@ use crate::core::exec::plan::{quote, Plan};
 use crate::core::exec::runner::{self, Runner};
 use crate::core::files::find::human_size;
 use crate::core::settings::LocalSettings;
+use crate::t;
+use reqwest::blocking::Client;
+use reqwest::header::{ACCEPT, CONTENT_LENGTH, CONTENT_RANGE, LOCATION, RANGE};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 /// The user service that the package brings along.
 const SERVICE: &str = "talkos-ollama";
@@ -179,6 +177,19 @@ pub(super) fn loaded_models(endpoint: &str) -> Vec<Loaded> {
         .and_then(|http| http.get(format!("{endpoint}/api/ps")).send().ok());
     let running = answer.and_then(|answer| answer.json::<Running>().ok());
     running.map_or(Vec::new(), |r| r.models)
+}
+
+/// Whether this one is there to be asked. No answer means no.
+pub(super) fn has_the_model(places: &Places, runner: &Arc<dyn Runner>, model: &str) -> bool {
+    let there = Getter::new(places.clone(), Arc::clone(runner))
+        .ok()
+        .and_then(|getter| getter.models());
+    // One without a tag is the latest.
+    let whole = |name: &str| match name.contains(':') {
+        true => name.to_string(),
+        false => [name, ":latest"].concat(),
+    };
+    there.is_some_and(|all| all.iter().any(|name| whole(name) == whole(model)))
 }
 
 /// Whether it takes a connection and then says nothing. A busy one answers

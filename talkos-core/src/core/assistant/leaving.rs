@@ -2,16 +2,14 @@
 //! still come back, and then it is gone from everywhere, also when TalkOS
 //! stops in between.
 
-use crate::t;
-use std::path::PathBuf;
-
-use chrono::Local;
-use serde::{Deserialize, Serialize};
-
 use super::chats::Doomed;
 use super::engine::Assistant;
 use super::reply::Reply;
 use crate::core::{keep, stores};
+use crate::t;
+use chrono::Local;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
 /// How long "undo" works.
 const SECONDS: i64 = 10;

@@ -5,17 +5,21 @@
 //! failing drive once on the desktop too. Everything else can wait for the
 //! question.
 
-use std::collections::BTreeMap;
-
-use chrono::Local;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-
 use super::engine::Assistant;
 use super::schedule::notification;
 use super::speaking_up::{Kind, Topic};
 use crate::core::files::find::human_size;
 use crate::t;
+use chrono::Local;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+/// The disks that can run out of room. An install disc is always full, and so
+/// is anything else that is only read.
+pub(super) const WHAT_FILLS_UP: &str = "df -P -l -x tmpfs -x squashfs -x overlay -x devtmpfs \
+     -x efivarfs -x iso9660 -x udf -x erofs -x cramfs \
+     | awk 'NR == FNR { if ($4 ~ /^ro(,|$)/) ro[$2] = 1; next } !($6 in ro)' /proc/mounts -";
 
 const KEY: &str = "trouble on this computer";
 const AN_HOUR: i64 = 60 * 60 * 1000;
@@ -238,7 +242,7 @@ impl Assistant {
         if (0..LOOK_AGAIN).contains(&(now - seen.at_ms)) {
             return;
         }
-        let df = self.look_up("df -P -l -x tmpfs -x squashfs -x overlay -x devtmpfs -x efivarfs");
+        let df = self.look_up(WHAT_FILLS_UP);
         seen.at_ms = now;
         seen.now = self.trouble_with_drives();
         seen.now.extend(full(&df.stdout));

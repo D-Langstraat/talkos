@@ -5,9 +5,6 @@
 //! one is picked, it is said which version is in now and which one was found,
 //! and after one yes it is installed. The same or an older one is only told.
 
-use std::cmp::Ordering;
-use std::path::{Path, PathBuf};
-
 use super::engine::{Assistant, OnProgress, Pending, Session};
 use super::reply::{Progress, Reply};
 use crate::core::exec::lexer;
@@ -15,6 +12,8 @@ use crate::core::exec::plan::{quote, Plan};
 use crate::core::exec::right_name::{is_an_installer, LINKS};
 use crate::core::paths;
 use crate::t;
+use std::cmp::Ordering;
+use std::path::{Path, PathBuf};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const US: &str = "talkos";
@@ -390,6 +389,14 @@ fn put_in_by(plan: &Plan) -> Option<(String, String)> {
     Some((parts.next()?.to_string(), parts.next()?.to_string()))
 }
 
+/// What the button says for whoever doesn't log out right away. By then he has
+/// restarted, so it has to say all of it.
+const LATER: &str = "finish the update when i sign in again";
+
+pub(super) fn finishes_later(text: &str) -> bool {
+    text.trim().eq_ignore_ascii_case(LATER)
+}
+
 impl Assistant {
     /// One file, and that it is an installer has been seen.
     pub(super) fn install_this(
@@ -707,6 +714,12 @@ impl Assistant {
             };
             reply.choices.retain(|choice| choice.say != "always");
         }
+        if us && reply.asks {
+            reply.text.push_str(match self.needs_a_new_sign_in.get() {
+                true => t!("installers.log_out_after"),
+                false => t!("installers.no_log_out"),
+            });
+        }
         if only_looks && reply.asks {
             reply.text = [t!("installers.yes_there_is"), &reply.text].concat();
         }
@@ -722,11 +735,14 @@ impl Assistant {
                     .choice(t!("engine.uninstall_it"), format!("uninstall {package}")),
             );
         }
-        let mut text = t!("installers.i_am_in", version = version);
-        if self.needs_a_new_sign_in.get() {
-            text.push_str(t!("installers.sign_in_again"));
-        }
-        Some(Reply::say(text).choice(t!("news.whats_new"), "what's new"))
+        // One message with one thing to do, or with none.
+        Some(match self.needs_a_new_sign_in.get() {
+            true => Reply::say(t!("installers.in_after_a_log_out", version = version))
+                .choice(t!("installers.log_out_now"), "log out")
+                .choice(t!("installers.later"), LATER),
+            false => Reply::say(t!("installers.i_am_in", version = version))
+                .choice(t!("news.whats_new"), "what's new"),
+        })
     }
 }
 

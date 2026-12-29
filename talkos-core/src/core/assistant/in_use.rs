@@ -4,12 +4,11 @@
 //! whoever holds the camera open. Nothing is kept about it, so a question
 //! about yesterday gets that as an answer.
 
-use serde_json::Value;
-
 use super::engine::Assistant;
 use super::everyday::together;
 use super::reply::Reply;
 use crate::t;
+use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Wish {

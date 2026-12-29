@@ -13,13 +13,11 @@
 // This allows TalkOS to capture microphone input on all major platforms.
 // ============================================================================
 
-use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
-
+use super::{AudioFrame, VoiceInputBackend, VoiceInputError};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, Host, Stream, StreamConfig};
-
-use super::{AudioFrame, VoiceInputBackend, VoiceInputError};
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 // ----------------------------------------------------------------------------
 // Configuration

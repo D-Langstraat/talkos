@@ -47,7 +47,7 @@ pub(super) fn understand(text: &str) -> bool {
 }
 
 /// What each version brought, the newest first and the most useful on top.
-fn all() -> [(&'static str, Vec<&'static str>); 17] {
+fn all() -> [(&'static str, Vec<&'static str>); 18] {
     let long = vec![
         t!("news.long_pages"),
         t!("news.where_from"),
@@ -184,7 +184,20 @@ fn all() -> [(&'static str, Vec<&'static str>); 17] {
         t!("news.tab_goes"),
         t!("news.errors_are_said"),
     ];
+    let the_web = vec![
+        t!("news.straight"),
+        t!("news.any_file"),
+        t!("news.asks_less"),
+        t!("news.older_talk"),
+        t!("news.character_off"),
+        t!("news.full_answers"),
+        t!("news.pictures_stay"),
+        t!("news.whole_web"),
+        t!("news.its_key"),
+        t!("news.log_out"),
+    ];
     [
+        ("0.5.25", the_web),
         ("0.5.24", pictures),
         ("0.5.23", bothers),
         ("0.5.22", numbers),
@@ -207,7 +220,7 @@ fn all() -> [(&'static str, Vec<&'static str>); 17] {
 
 /// The buttons under it: things that the newest version brought.
 fn to_try() -> [&'static str; 1] {
-    [t!("news.try_picture")]
+    [t!("news.try_key")]
 }
 
 /// "0.5.10" is newer than "0.5.9".
@@ -243,7 +256,7 @@ impl Assistant {
             .flat_map(|(version, lines)| {
                 let head = several.then(|| format!("{version}:"));
                 head.into_iter()
-                    .chain(lines.into_iter().map(str::to_string))
+                    .chain(lines.into_iter().map(|line| format!("- {line}")))
             })
             .collect();
         let reply = Reply::say(t!("news.in_this_version", version = VERSION));

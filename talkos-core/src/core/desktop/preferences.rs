@@ -8,11 +8,10 @@
 //! Each change goes into the undo journal ([`crate::core::undo`]).
 
 use crate::t;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::OnceLock;
-
-use serde::{Deserialize, Serialize};
 
 use super::apps::App;
 use super::what_they_do;
@@ -2324,10 +2323,15 @@ pub fn from_model(target: &str) -> Option<Ask> {
     let (name, value) = target.split_once(['=', ':'])?;
     let name = name.trim().to_lowercase();
     let value = value.trim().to_lowercase();
-    let setting = SETTINGS.iter().find(|s| s.name == name)?;
+    let setting = SETTINGS
+        .iter()
+        .find(|s| s.name.eq_ignore_ascii_case(&name))?;
+    let is_a_choice = |word: &str| matches!(&setting.kind, Kind::Choice(all) if all.iter().any(|(say, _)| *say == word));
     let to = match value.as_str() {
+        // One of them can be called "usual".
+        word if is_a_choice(word) => To::Exactly(word.to_string()),
         "on" | "true" => To::On,
-        "off" | "false" => To::Off,
+        "off" | "false" | "never" => To::Off,
         word if MORE.contains(&word) => To::More,
         word if LESS.contains(&word) => To::Less,
         word if USUAL.contains(&word) => To::Usual,
@@ -2336,6 +2340,37 @@ pub fn from_model(target: &str) -> Option<Ask> {
     // Wrong pairs, like a size that is "blue", go no further.
     setting.kind.value(&to, "0").ok()?;
     Some(Ask { setting: name, to })
+}
+
+/// Each setting with what it can be: "text size: 75 to 200, bigger, smaller,
+/// normal".
+pub fn with_their_values() -> impl Iterator<Item = String> {
+    const STEPS: &str = "bigger, smaller, normal";
+    SETTINGS.iter().map(|setting| {
+        let values = match &setting.kind {
+            Kind::Switch(..) => "on, off".to_string(),
+            Kind::Choice(choices) => {
+                let all: Vec<&str> = choices.iter().map(|(say, _)| *say).collect();
+                all.join(", ")
+            }
+            Kind::Percent(low, high, ..) => {
+                let [low, high] = [low, high].map(|one| format!("{:.0}", one * 100.0));
+                [&low, " to ", &high, ", ", STEPS].concat()
+            }
+            Kind::Speed => format!("-100 to 100, {STEPS}"),
+            Kind::Sizes(sizes) => {
+                let all: Vec<String> = sizes.iter().map(u32::to_string).collect();
+                format!("{}, {STEPS}", all.join(", "))
+            }
+            Kind::Steps(steps, _) => {
+                let all: Vec<&str> = steps.iter().map(|(say, _)| *say).collect();
+                format!("{}, {STEPS}", all.join(", "))
+            }
+            Kind::Minutes(ALWAYS_SOME) => "a number of minutes".to_string(),
+            Kind::Minutes(_) => "a number of minutes, off".to_string(),
+        };
+        format!("{}: {values}", setting.name)
+    })
 }
 
 /// How to ask for this change, when that would be understood.
@@ -2434,43 +2469,6 @@ pub fn names_of(name: &str) -> Vec<String> {
         .collect()
 }
 
-/// Each way each setting can be, as a request that is understood, with the
-/// names that people have for it.
-pub fn every_way() -> Vec<(String, Vec<String>)> {
-    let mut all = Vec::new();
-    for setting in SETTINGS {
-        let ways = match &setting.kind {
-            Kind::Switch(..) => vec![To::On, To::Off],
-            Kind::Choice(choices) => choices
-                .iter()
-                .map(|(say, _)| To::Exactly(say.to_string()))
-                .collect(),
-            Kind::Percent(..) | Kind::Sizes(_) | Kind::Steps(..) | Kind::Speed => {
-                vec![To::More, To::Less]
-            }
-            Kind::Minutes(_) => Vec::new(),
-        };
-        for to in ways {
-            let ask = Ask {
-                setting: setting.name.to_string(),
-                to,
-            };
-            let Some(request) = in_words(&ask) else {
-                continue;
-            };
-            let named = VALUES
-                .iter()
-                .filter(|(_, of, way)| *of == setting.name && way.to(true) == ask.to);
-            let names = named.map(|(name, ..)| name.to_string());
-            let mut words: Vec<String> = setting.said.iter().map(|s| s.to_string()).collect();
-            words.extend(names);
-            words.push(request.clone());
-            all.push((request, words));
-        }
-    }
-    all
-}
-
 /// Whether two words are one, however each ends: "dim" and "dimming", "warmer"
 /// and "warmth".
 fn same_root(a: &str, b: &str) -> bool {
@@ -2498,112 +2496,6 @@ fn telling(text: &str) -> Vec<String> {
         .filter(|w| w.len() > 2 && !FILLER.contains(w) && !SMALL.contains(w))
         .map(str::to_string)
         .collect()
-}
-
-/// The settings that this sentence may be about, each with what it can be, as
-/// requests that are understood. Empty when what it was taken for says all of
-/// it already.
-///
-/// `near` are settings that lie close to it in meaning, closest first.
-pub fn ones_about(text: &str, taken_for: &str, near: &[&str]) -> Vec<&'static str> {
-    const SETTINGS_SHOWN: usize = 7;
-    let said = telling(text);
-    let taken = telling(taken_for);
-    let in_any = |word: &String, all: &[String]| all.iter().any(|other| same_root(word, other));
-    let nothing_new = said.iter().all(|word| in_any(word, &taken));
-    // A word that many settings have says little about which one it is.
-    let names: Vec<Vec<Vec<String>>> = SETTINGS
-        .iter()
-        .map(|s| {
-            let as_said = said_as().filter(|(_, name, _)| *name == s.name);
-            let as_said = as_said.map(|(said, ..)| said);
-            let all = s.said.iter().copied().chain([s.name]).chain(as_said);
-            all.map(telling).collect()
-        })
-        .collect();
-    let weight = |word: &String| {
-        let with = names.iter().filter(|s| s.iter().any(|n| in_any(word, n)));
-        1.0 / with.count().max(1) as f64
-    };
-    let score = |setting: &Vec<Vec<String>>| -> f64 {
-        let of = |name: &Vec<String>| {
-            let hits: Vec<&String> = name.iter().filter(|w| in_any(w, &said)).collect();
-            // Half of a name is enough when no other setting has that word.
-            let own = hits.iter().any(|word| weight(word) >= 1.0);
-            let half = hits.len() * 2 == name.len();
-            match !hits.is_empty() && (hits.len() * 2 > name.len() || half && own) {
-                true => hits.into_iter().map(weight).sum::<f64>(),
-                false => 0.0,
-            }
-        };
-        setting.iter().map(of).fold(0.0, f64::max)
-    };
-    let mut order: Vec<(f64, &Setting)> = names.iter().map(score).zip(SETTINGS).collect();
-    order.retain(|(score, _)| *score > 0.0);
-    order.sort_by(|a, b| b.0.total_cmp(&a.0));
-    // "Turn off the screen after 10 minutes" names a setting by all of it.
-    let whole = forbidden(&split(text));
-    if let Some(ask) = &whole {
-        order.retain(|(_, setting)| setting.name != ask.setting);
-        let named = SETTINGS.iter().find(|setting| setting.name == ask.setting);
-        order.splice(0..0, named.map(|setting| (1.0, setting)));
-    }
-    // One by its words, one by its meaning, and so on.
-    let by_words: Vec<&Setting> = order.into_iter().map(|(_, setting)| setting).collect();
-    let by_meaning = near
-        .iter()
-        .filter_map(|name| SETTINGS.iter().find(|s| s.name == *name));
-    let by_meaning: Vec<&Setting> = by_meaning.collect();
-    let mut order: Vec<&Setting> = Vec::new();
-    for at in 0..by_words.len().max(by_meaning.len()) {
-        for one in [by_words.get(at), by_meaning.get(at)].into_iter().flatten() {
-            if !order.iter().any(|there| there.name == one.name) {
-                order.push(one);
-            }
-        }
-    }
-    // "Turn off the touchpad while I type" says more of "touchpad pause while
-    // typing" than of "touchpad".
-    let of = |setting: &Setting| telling(setting.name);
-    let says_more = |one: &Setting, than: &Setting| {
-        let (one, than) = (of(one), of(than));
-        let mut more = one.iter().filter(|word| !in_any(word, &than));
-        one.len() > than.len()
-            && than.iter().all(|word| in_any(word, &one))
-            && more.any(|word| in_any(word, &said))
-    };
-    let there = order.clone();
-    order.retain(|one| !there.iter().any(|other| says_more(other, one)));
-    let Some(first) = order.first() else {
-        return Vec::new();
-    };
-    // Read right the first time.
-    let asked = forbidden(&split(taken_for));
-    if asked.is_some_and(|ask| ask.setting == first.name) {
-        return Vec::new();
-    }
-    if nothing_new && whole.is_none() && near.is_empty() {
-        return Vec::new();
-    }
-    let order = order.into_iter().take(SETTINGS_SHOWN);
-    order.map(|setting| setting.name).collect()
-}
-
-/// A sentence that asks for a setting as it stands, in words that are
-/// understood.
-pub fn as_it_stands(text: &str) -> Option<String> {
-    let ask = word_for_word(text).or_else(|| forbidden(&split(text)))?;
-    in_words(&ask)
-}
-
-/// "Go to sleep after 20 minutes on battery": how long, for a setting that is
-/// a time.
-pub fn with_their_time(name: &str, text: &str) -> Option<String> {
-    let setting = SETTINGS.iter().find(|s| s.name == name)?;
-    let is_a_time = matches!(setting.kind, Kind::Minutes(_));
-    let (minutes, _) = amounts(text);
-    let choice = minutes.filter(|_| is_a_time)?;
-    picked(name, &format!("{} minutes", choice))
 }
 
 /// What to say when it is so already.
@@ -2667,17 +2559,6 @@ pub fn picked(name: &str, choice: &str) -> Option<String> {
     })
 }
 
-/// "Block", "let", "never": how the sentences for a setting begin.
-pub fn starts_like_an_order(text: &str) -> bool {
-    let low = text.trim().to_lowercase().replace(['\'', '\u{2019}'], "");
-    let first = low.split_whitespace().next().unwrap_or_default();
-    let of_these = |said: &str| {
-        let said = said.replace('\'', "");
-        said.split(' ').next() == Some(first)
-    };
-    ["never", "always", "only"].contains(&first) || said_as().any(|(said, ..)| of_these(said))
-}
-
 /// The sentence that people say for one of its [`choices`], where there is one.
 pub fn said_for(name: &str, choice: &str) -> Option<String> {
     let wanted = to_be(choice);
@@ -2702,6 +2583,56 @@ pub fn tellings() -> impl Iterator<Item = (&'static str, &'static str)> {
         let all = names.chain(as_said).chain(about);
         all.map(|said| (setting.name, said))
     })
+}
+
+/// The settings that share the most words with this, each with how it is now,
+/// what it can be and an order for it. For whoever picks one.
+pub fn near_in_words(text: &str, most: usize, read: impl Fn(&Place) -> Option<String>) -> String {
+    let said = telling(text);
+    let mut near: Vec<(usize, &Setting)> = Vec::new();
+    for setting in SETTINGS {
+        let all = tellings().filter(|(name, _)| *name == setting.name);
+        let words: Vec<String> = all.flat_map(|(_, says)| telling(says)).collect();
+        let shared = |word: &&String| words.iter().any(|other| same_root(word, other));
+        let name = telling(setting.name);
+        let by_name = said
+            .iter()
+            .filter(|w| name.iter().any(|n| same_root(w, n)))
+            .count();
+        let shares = said.iter().filter(shared).count() + by_name;
+        if shares > 0 {
+            near.push((shares, setting));
+        }
+    }
+    near.sort_by_key(|(shares, _)| std::cmp::Reverse(*shares));
+    let lines = near.iter().filter_map(|(_, setting)| {
+        let now = is_now(setting.name, &read)?;
+        let ways: Vec<String> = match &setting.kind {
+            Kind::Switch(..) => vec![To::On, To::Off],
+            Kind::Choice(choices) => choices
+                .iter()
+                .map(|(say, _)| To::Exactly((*say).into()))
+                .collect(),
+            Kind::Minutes(_) => vec![To::Exactly("10".into())],
+            _ => vec![To::More, To::Less, To::Usual],
+        }
+        .into_iter()
+        .filter_map(|to| {
+            in_words(&Ask {
+                setting: setting.name.into(),
+                to,
+            })
+        })
+        .take(6)
+        .collect();
+        let about = what_they_do::of(setting.name).unwrap_or(setting.name);
+        Some(format!(
+            "- {} ({about}), now {now}. Orders: {}\n",
+            setting.name,
+            ways.join(" / ")
+        ))
+    });
+    lines.take(most).collect()
 }
 
 /// Whether it asks for a setting as it stands, or every word of some name is in
@@ -2934,6 +2865,10 @@ impl Kind {
                     To::More => number() + 0.25,
                     To::Less => number() - 0.25,
                     To::Usual => 0.0,
+                    To::Exactly(percent) => match percent.parse::<f64>() {
+                        Ok(percent) => percent / 100.0,
+                        Err(_) => return no(),
+                    },
                     _ => return no(),
                 };
                 format!("{:?}", wanted.clamp(-1.0, 1.0))
@@ -2952,6 +2887,10 @@ impl Kind {
                         .max()
                         .or(sizes.iter().min()),
                     To::Usual => sizes.first(),
+                    To::Exactly(size) => match size.parse::<u32>() {
+                        Ok(size) => sizes.iter().min_by_key(|s| s.abs_diff(size)),
+                        Err(_) => return no(),
+                    },
                     To::Times(times) => match times.parse::<f64>() {
                         Ok(times) => {
                             let wanted = f64::from(now) * times;
@@ -3665,41 +3604,6 @@ mod tests {
             .map(|s| s.name)
             .collect();
         assert!(without.is_empty(), "{without:?}");
-    }
-
-    #[test]
-    fn the_words_lead_to_what_they_are_about() {
-        for (text, taken_for, way) in [
-            (
-                "dont dim the display while i read",
-                "make the screen brighter",
-                "dimming the screen",
-            ),
-            (
-                "warmer night light please",
-                "turn on night light",
-                "warmth of night light",
-            ),
-            (
-                "go to sleep after 15 minutes on battery",
-                "put the computer to sleep",
-                "time until it sleeps on battery",
-            ),
-        ] {
-            let ones = ones_about(text, taken_for, &[]);
-            assert!(ones.contains(&way), "{text}: {ones:?}");
-        }
-        for (text, taken_for) in [
-            ("turn off the night light", "turn off night light"),
-            ("open the calendar", "open the calendar"),
-            ("play some jazz", "play music"),
-        ] {
-            assert_eq!(
-                ones_about(text, taken_for, &[]),
-                Vec::<&str>::new(),
-                "{text}"
-            );
-        }
     }
 
     /// Whatever is picked from the list is a request that works.

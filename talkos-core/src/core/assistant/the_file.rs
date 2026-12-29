@@ -7,14 +7,13 @@
 //! only with the dot before it. Before anything is said to be missing, the
 //! name is tried alone, with any ending and with a slip in it.
 
-use std::path::{Path, PathBuf};
-
 use super::engine::Assistant;
 use super::reply::Reply;
 use super::understand::{has_extension, kind_of};
 use crate::core::files::find::{self, Hit, Kind, Query};
 use crate::core::paths;
 use crate::t;
+use std::path::{Path, PathBuf};
 
 /// The name, the kind and the place, each on its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,19 +59,6 @@ fn kind_said(word: &str) -> Option<Option<Kind>> {
         "file" | "files" | "attachment" | "download" => None,
         word => Some(kind_of(word).filter(|kind| *kind != Kind::Folder)?),
     })
-}
-
-/// "The recital clip" and "open recital.mp4": the word is in the ending.
-pub(super) fn says_its_kind(word: &str, request: &str) -> bool {
-    let ending = request
-        .strip_prefix("open ")
-        .and_then(|file| file.rsplit_once('.'))
-        .and_then(|(_, ending)| kind_said(&ending.to_lowercase()));
-    match (kind_said(&word.to_lowercase()), ending) {
-        (Some(None), Some(_)) => true,
-        (Some(said), Some(is)) => said == is,
-        _ => false,
-    }
 }
 
 fn is_small(word: &str) -> bool {

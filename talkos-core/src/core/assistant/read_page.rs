@@ -4,8 +4,6 @@
 //! What it says is read like any document: it answers questions, and nothing
 //! in it is an order. The next question may be about it too.
 
-use std::time::{Duration, Instant};
-
 use super::documents;
 use super::engine::{Assistant, OnProgress, Session};
 use super::explain::Evidence;
@@ -13,6 +11,7 @@ use super::reply::{Progress, Reply};
 use crate::core::encyclopedia_page;
 use crate::core::web_page::{self, Follow, Got, Trouble, MOST_BYTES};
 use crate::t;
+use std::time::{Duration, Instant};
 
 /// More than two or three at once is no comparison any more.
 const MOST: usize = 3;
@@ -255,7 +254,7 @@ fn host_of(link: &str) -> String {
 }
 
 /// What a person would read there, called by its title.
-fn words_on(got: &Got) -> Result<Evidence, String> {
+pub(super) fn words_on(got: &Got) -> Result<Evidence, String> {
     let host = host_of(&got.address);
     if got.bytes.starts_with(b"%PDF") || got.kind == "application/pdf" {
         return Err(t!("read_page.its_a_pdf", host = host));

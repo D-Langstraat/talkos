@@ -2,13 +2,12 @@
 //! `None`, so that a program that didn't answer never looks like everything is
 //! gone.
 
+use super::{Area, Picture};
+use crate::core::exec::journal::redact;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
-
-use super::{Area, Picture};
-use crate::core::exec::journal::redact;
 
 /// Runs a command, and gives what it printed when it went well.
 pub type Ask<'a> = &'a dyn Fn(&str) -> Option<String>;

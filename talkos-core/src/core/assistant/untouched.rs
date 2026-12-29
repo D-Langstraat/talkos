@@ -2,13 +2,12 @@
 //! good, and so is saying nothing about it. Where anyone chose something, this
 //! keeps quiet.
 
-use crate::t;
-
 use super::dns;
 use super::engine::{confirmation, Assistant, Confirmation, OnProgress, Session};
 use super::reply::Reply;
 use super::windows::call;
 use crate::core::exec::plan::{Plan, Undo};
+use crate::t;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Offer {

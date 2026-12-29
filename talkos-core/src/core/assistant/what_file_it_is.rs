@@ -2,14 +2,13 @@
 //! stopped early, or it is something else than its name says. A page that says
 //! "not found", saved as an app, is the usual one.
 
-use std::fs::File;
-use std::io::Read;
-use std::path::{Path, PathBuf};
-
 use crate::core::exec::journal::Record;
 use crate::core::exec::lexer;
 use crate::core::files::find::human_size;
 use crate::t;
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 
 /// What a file is, by its first bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

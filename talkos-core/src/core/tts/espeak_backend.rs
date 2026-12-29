@@ -18,10 +18,9 @@
 //   - macOS: brew install espeak-ng
 // ============================================================================
 
+use super::{TtsBackend, TtsError};
 use std::process::Command;
 use std::sync::Mutex;
-
-use super::{TtsBackend, TtsError};
 
 // ----------------------------------------------------------------------------
 // EspeakTtsBackend

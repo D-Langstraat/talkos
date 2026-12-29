@@ -9,14 +9,12 @@
 //! No model gets near it. A command that it came up with and that would reach
 //! a backup is refused, whatever else it does.
 
-use std::path::{Path, PathBuf};
-
 use chrono::{DateTime, Local, NaiveDateTime, TimeDelta, TimeZone};
+use std::path::{Path, PathBuf};
 
 use super::chats::on_day_and_time;
 use super::engine::{Assistant, OnProgress, Session};
 use super::everyday::together;
-use super::kept::Kept;
 use super::reply::Reply;
 use crate::core::exec::floor::{self, Reach};
 use crate::core::exec::plan::{quote, Plan};
@@ -421,30 +419,9 @@ impl State {
 }
 
 impl State {
-    pub fn has_one(&self) -> bool {
-        self.done.is_some() || self.with_one().is_some()
-    }
-
-    /// The name of the drive, and when it was.
-    pub fn the_last(&self) -> Option<(String, DateTime<Local>)> {
-        Some((name_of(self.at.as_ref()?), self.done?))
-    }
-
     /// The drive with it is plugged in.
     pub fn is_here(&self) -> bool {
         self.with_one().is_some()
-    }
-
-    /// Whether something with that name is in it. `None` when nobody can look.
-    pub fn holds(&self, name: &str) -> Option<bool> {
-        let places = self.places();
-        let newest = places.first()?;
-        let all = ["photo", "photos", "pictures", "images"];
-        let name = match all.contains(&name) {
-            true => "pictures",
-            false => name,
-        };
-        Some(!called(newest, name).is_empty())
     }
 
     /// What isn't in it, if anything.
@@ -588,19 +565,6 @@ fn holds_one(path: &Path, deep: usize) -> bool {
 }
 
 impl Assistant {
-    pub(super) fn size_of_the_backup(&self, state: &State) -> Option<u64> {
-        if state.size.is_some() {
-            return state.size;
-        }
-        let folder = state.with_one()?.place.join(&state.own);
-        let sum = format!(
-            "timeout 8 du -sk -- {} | cut -f1",
-            quote(&folder.to_string_lossy())
-        );
-        let kib = self.look_up(&sum).stdout.trim().parse::<u64>().ok()?;
-        Some(kib * 1024)
-    }
-
     pub(super) fn backup_state(&self) -> State {
         State::read(&self.look_up(&[TOOL, "look"].join(" ")).stdout)
     }
@@ -612,7 +576,6 @@ impl Assistant {
         progress: OnProgress,
     ) -> Reply {
         let state = self.backup_state();
-        self.is_about_kept(Kept::Files);
         match wish {
             // Where there is one already, it is that one.
             Wish::Unclear if !state.is_here() => self.which_backup(&state),
@@ -955,7 +918,6 @@ impl Assistant {
             text.push(' ');
             text.push_str(&left_out);
         }
-        self.is_about_kept(Kept::Files);
         let mut reply = Reply::say(text);
         let system = self.snapshot_state();
         if system.helper && !system.on {

@@ -65,7 +65,7 @@ pub const ALL: [Bin; 10] = [
     Bin {
         kind: Kind::Chats,
         word: "chats",
-        files: &["leaving.json"],
+        files: &["leaving.json", "pictures"],
         tables: &[
             "conversations",
             "conversation_messages",
@@ -84,6 +84,7 @@ pub const ALL: [Bin; 10] = [
             "learned_ways",
             "learned_words",
             "learned_history",
+            // Of older versions, and still there for them.
             "learned_near",
             "learned_questions",
             "learned_format",
@@ -107,6 +108,7 @@ pub const ALL: [Bin; 10] = [
         kind: Kind::Lookups,
         word: "web-lookups",
         files: &["looked_up.json", "shown"],
+        keys: &["searches of the web"],
         ..NOTHING
     },
     Bin {
@@ -158,7 +160,7 @@ pub const ALL: [Bin; 10] = [
     Bin {
         kind: Kind::CloudKey,
         word: "cloud-key",
-        files: &["cloud.key"],
+        files: &["cloud.key", "search.key"],
         // Up to 0.5.4 it lay there.
         settings: &["cloud.key"],
         ..NOTHING
@@ -176,9 +178,9 @@ pub const SHARED: &[&str] = &["memory.db", "kv_memory", "assistant.learned"];
 /// Made again from what is still there, so it goes with either of the boxes
 /// that it was made from.
 pub const MADE_AGAIN: &[(&str, &[Kind])] = &[("semantic_index", &[Kind::Chats, Kind::Commands])];
-/// Nothing of theirs: Ubuntu's own help pages, and how the desktop was before
-/// TalkOS came, which is what puts it back.
-pub const IN_NONE: &[&str] = &["manuals.db", "desktop-before.json"];
+/// Nothing of theirs: Ubuntu's own help pages, answers to questions that are
+/// ours, and how the desktop was before TalkOS came, which is what puts it back.
+pub const IN_NONE: &[&str] = &["manuals.db", "self_test", "desktop-before.json"];
 
 pub fn called(word: &str) -> Option<&'static Bin> {
     ALL.iter().find(|one| one.word == word)
@@ -255,7 +257,7 @@ fn files_of(bin: &Bin) -> Vec<PathBuf> {
         settings.flat_map(|name| stores::with_what_lies_beside(&paths::config_dir().join(name)));
     // What the desktop extension keeps of pictures that were pasted into a
     // chat, until they log out.
-    let pasted = (bin.kind == Kind::Chats).then(|| paths::runtime_dir().join("talkos-pasted"));
+    let pasted = (bin.kind == Kind::Chats).then(pasted_pictures);
     let all = here.chain(settings).chain(pasted);
     all.filter(|path| path.exists()).collect()
 }
@@ -563,6 +565,16 @@ pub fn empty(kinds: &[Kind]) -> Result<(), String> {
         true => Ok(()),
         false => Err(wrong.join("\n")),
     }
+}
+
+/// Where a picture goes that was pasted, until the computer goes off.
+fn pasted_pictures() -> PathBuf {
+    paths::runtime_dir().join("talkos-pasted")
+}
+
+/// It has no name that they gave it, so its path tells them nothing.
+pub fn was_pasted(picture: &Path) -> bool {
+    picture.starts_with(pasted_pictures())
 }
 
 #[cfg(test)]

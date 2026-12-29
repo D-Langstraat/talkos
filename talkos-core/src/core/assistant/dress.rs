@@ -83,10 +83,6 @@ const COLORS: &[(&str, Rgb)] = &[
     ("cream", Rgb(250, 244, 226)),
 ];
 
-pub(super) fn is_about_bubbles(text: &str) -> bool {
-    matches!(understand(text), Some(Wish::Bubbles(..)))
-}
-
 pub(super) fn understand(text: &str) -> Option<Wish> {
     let low = text.to_lowercase().replace('\u{2019}', "'");
     let words: Vec<&str> = low

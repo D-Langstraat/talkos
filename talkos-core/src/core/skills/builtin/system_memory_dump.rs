@@ -18,10 +18,9 @@
 //   - Beginner-friendly Protocol-C comments
 // ============================================================================
 
-use serde_json::{json, Value};
-
 use crate::core::memory::{EpisodicEvent, MemoryCache};
 use crate::core::skills::skill::{SkillBackend, SkillResult};
+use serde_json::{json, Value};
 
 // ----------------------------------------------------------------------------
 // Skill Definition

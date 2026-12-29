@@ -2,25 +2,23 @@
 //! see: a small copy goes to the model, and the file stays as it is. Without
 //! eyes it says so at once and names what else can be done with a picture.
 
-use std::io::Cursor;
-use std::path::{Path, PathBuf};
-
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
-use image::codecs::jpeg::JpegEncoder;
-use image::{DynamicImage, ImageDecoder, ImageReader, Limits, Rgba, RgbaImage};
-
 use super::brain::{Carries, NoAnswer, Question};
-use super::engine::{is_about_the_computer, looks_secret, Assistant, OnProgress, Session};
-use super::front::only_asks;
+use super::brought::AT_MOST;
+use super::engine::{looks_secret, Assistant, OnProgress, Session};
 use super::gate::Personal;
 use super::reply::{Progress, Reply};
 use crate::core::ai_router::LlmChatMessage;
 use crate::t;
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
+use image::codecs::jpeg::JpegEncoder;
+use image::{DynamicImage, ImageDecoder, ImageReader, Limits, Rgba, RgbaImage};
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
 
 /// How many dots the longer side has that a model gets. More of them take a
 /// computer without a graphics card minutes, and say little more.
-const WIDE_HERE: u32 = 768;
-const WIDE_THERE: u32 = 1536;
+pub(super) const WIDE_HERE: u32 = 768;
+pub(super) const WIDE_THERE: u32 = 1536;
 const MOST_MEMORY: u64 = 400 * 1024 * 1024;
 
 /// Words for a picture.
@@ -106,6 +104,15 @@ const ABOUT_THE_FILE: &[&str] = &[
     "delete",
 ];
 
+/// Pasted, it has no name that tells anyone anything.
+fn where_from(one: &Path) -> String {
+    let in_a_chat = one.starts_with(crate::core::chat_pictures::folder());
+    match in_a_chat || crate::core::boxes::was_pasted(one) {
+        true => t!("pictures.yours_pasted").to_string(),
+        false => crate::core::paths::friendly(one),
+    }
+}
+
 pub(super) fn is_one(path: &Path) -> bool {
     path.extension().is_some_and(|end| {
         [
@@ -151,7 +158,7 @@ fn points_at_one(words: &[String]) -> bool {
 
 /// One that was looked at, and what was said about it.
 pub(super) struct Looked {
-    file: PathBuf,
+    files: Vec<PathBuf>,
     said: Vec<(String, String)>,
 }
 
@@ -159,26 +166,12 @@ pub(super) struct Looked {
 const SAID_BEFORE: usize = 3;
 
 impl Assistant {
-    /// What only a look can answer, before anything else reads the words:
-    /// "describe this picture", and any question while one is in view. Nobody
-    /// says "in the picture" each time.
-    pub(super) fn at_first_sight(
-        &mut self,
-        session: &mut Session,
-        text: &str,
-        progress: OnProgress,
-    ) -> Option<Reply> {
-        let words = words_of(text);
-        let asks = wants_a_look(text) || only_asks(text);
-        let of_the_file = words.iter().any(|w| ABOUT_THE_FILE.contains(&w.as_str()));
-        let other = of_the_file || is_about_the_computer(text) || self.knows(text);
-        if asks && !other && self.picture_in_view(0).is_some() {
-            return self.looks_again(session, text, progress);
-        }
-        let points = points_at_one(&words) && self.brain.can_see();
-        points
-            .then(|| self.about_a_picture(session, text, progress))
-            .flatten()
+    /// The one in view came with words, and stands in the chat.
+    fn was_brought(&self) -> bool {
+        let pasted = |all: Vec<PathBuf>| all.iter().any(|one| crate::core::boxes::was_pasted(one));
+        let last = self.turns.iter().rev().find(|turn| turn.role == "user");
+        last.is_some_and(|turn| !turn.things.pictures.is_empty())
+            || self.pictures_in_view(0).is_some_and(pasted)
     }
 
     /// "And the sky?", right after a look: whatever is talk then may be about
@@ -189,9 +182,15 @@ impl Assistant {
         text: &str,
         progress: OnProgress,
     ) -> Option<Reply> {
-        let file = self.picture_in_view(1)?;
-        self.lies_here(vec![file.clone()]);
-        Some(self.look_at(session, &[file], text, progress))
+        if self.has_tools() {
+            let files = self.pictures_in_view(0)?;
+            return Some(self.look_at(session, &files, text, progress));
+        }
+        let one_line = text.trim().lines().count() <= 1;
+        let is_about_it = self.with_words || one_line;
+        let files = self.pictures_in_view(1).filter(|_| is_about_it)?;
+        self.lies_here(files.clone());
+        Some(self.look_at(session, &files, text, progress))
     }
 
     /// "Describe the photo" about one that was dropped, made or named here.
@@ -223,6 +222,15 @@ impl Assistant {
             None if points => last.filter(|p| is_one(p)),
             None => None,
         };
+        // "The picture" of an hour ago, or of a chat that was opened again.
+        let earlier = match (&one, points && self.brain.can_see()) {
+            (None, true) => self.last_brought(),
+            _ => Vec::new(),
+        };
+        if !earlier.is_empty() {
+            self.lies_here(earlier.clone());
+            return Some(self.look_at(session, &earlier, text, progress));
+        }
         match one {
             Some(one) => {
                 self.lies_here(vec![one.clone()]);
@@ -246,40 +254,73 @@ impl Assistant {
         text: &str,
         progress: OnProgress,
     ) -> Reply {
-        let [one] = files else {
-            return match self.brain.can_see() {
-                true => Reply::say(t!("pictures.one_at_a_time")),
-                false => cant_look_at(files),
-            };
-        };
         if !self.brain.can_see() {
             return cant_look_at(files);
         }
-        let name = one.file_name().unwrap_or_default().to_string_lossy();
-        if let Some(closed) = self.shut_out(one, true) {
-            return closed;
+        if self.has_tools() {
+            if let Some(cant) = self.cant_be_shown(files) {
+                return cant;
+            }
+            // One that lies in the chat needs no line about where it is from.
+            let in_the_chat = self.with_words || self.was_brought();
+            if !self.with_words {
+                self.to_look_at = files.to_vec();
+            }
+            let facts = match self.may_do {
+                true => t!("tools.told_to"),
+                false => "",
+            };
+            let reply = self.converse(session, text, facts, progress);
+            if let Some(turn) = self.turns.last_mut().filter(|t| t.role == "user") {
+                turn.looked_at = std::mem::take(&mut self.to_look_at);
+            }
+            return match in_the_chat {
+                true => reply,
+                false => reply.evidence(files.iter().map(|one| where_from(one)).collect()),
+            };
         }
-        if looks_secret(one) {
-            return Reply::sorry(t!("dropped.looks_secret", name = name));
+        if files.len() > AT_MOST {
+            return Reply::say(t!("pictures.too_many", most = AT_MOST));
         }
-        progress(Progress::Doing(t!("pictures.looking").into()));
         let wide = match self.brain.asks_the_cloud() {
             true => WIDE_THERE,
             false => WIDE_HERE,
         };
-        let Some(picture) = small_copy(one, wide) else {
-            return Reply::sorry(t!("pictures.cant_be_read", name = name))
-                .choice(t!("dropped.open_it"), "open it");
-        };
-        let what = t!("pictures.the_picture", name = name);
+        let mut pictures = Vec::new();
+        for one in files {
+            let name = one.file_name().unwrap_or_default().to_string_lossy();
+            if let Some(closed) = self.shut_out(one, true) {
+                return closed;
+            }
+            if looks_secret(one) {
+                return Reply::sorry(t!("dropped.looks_secret", name = name));
+            }
+            if pictures.is_empty() {
+                progress(Progress::Doing(t!("pictures.looking").into()));
+            }
+            let Some(picture) = small_copy(one, wide) else {
+                return Reply::sorry(t!("pictures.cant_be_read", name = name))
+                    .choice(t!("dropped.open_it"), "open it");
+            };
+            pictures.push(picture);
+        }
+        let what = t!(
+            "pictures.the_picture",
+            name = super::dropped::names_of(files)
+        );
         // The same picture again keeps what was said about it. A chat that was
         // left or thrown away takes that along.
         let here = |said: &(String, String)| self.turns.iter().any(|turn| turn.text == said.1);
-        let before = self.looked.as_ref().filter(|before| before.file == *one);
+        let before = self.looked.as_ref().filter(|before| before.files == files);
         let before = before.filter(|before| before.said.last().is_some_and(here));
         let mut said = before.map_or(Vec::new(), |before| before.said.clone());
         said.drain(..said.len().saturating_sub(SAID_BEFORE));
-        let mut messages = vec![LlmChatMessage::new("system", t!("pictures.how_to_look"))];
+        let sounds = match self.settings.paco.character {
+            true => t!("paco.character"),
+            false => "",
+        };
+        let system = [t!("pictures.how_to_look"), sounds].join("\n");
+        let mut messages = vec![LlmChatMessage::new("system", system.trim_end())];
         for (asked, answered) in &said {
             messages.push(LlmChatMessage::new("user", asked));
             messages.push(LlmChatMessage::new("assistant", answered));
@@ -287,7 +328,7 @@ impl Assistant {
         messages.push(LlmChatMessage::new("user", text));
         let question = Question {
             messages,
-            picture: Some(picture),
+            pictures,
             ..Question::with(Carries::Theirs(vec![Personal(what)]))
         };
         let answer = self.brain.ask_once(&question, false, &mut |t| {
@@ -297,7 +338,7 @@ impl Assistant {
             Ok(answer) => {
                 said.push((text.to_string(), answer.text.clone()));
                 self.looked = Some(Looked {
-                    file: one.clone(),
+                    files: files.to_vec(),
                     said,
                 });
                 Reply {
@@ -305,7 +346,7 @@ impl Assistant {
                     took_ms: answer.took_ms,
                     ..Reply::say(answer.text)
                 }
-                .evidence(vec![crate::core::paths::friendly(one)])
+                .evidence(files.iter().map(|one| where_from(one)).collect())
             }
             Err(NoAnswer::NeedsConsent(items)) => self.ask_to_send(session, question, items),
             Err(NoAnswer::Unavailable(why)) => Reply::sorry(why),
@@ -315,7 +356,12 @@ impl Assistant {
 
 /// A smaller one, the right way up and without what a camera writes into it,
 /// like where it was taken. As a JPEG file in base64.
-fn small_copy(path: &Path, wide: u32) -> Option<String> {
+pub(super) fn small_copy(path: &Path, wide: u32) -> Option<String> {
+    small_file(path, wide).map(|file| BASE64.encode(file))
+}
+
+/// The same as the file itself.
+pub(super) fn small_file(path: &Path, wide: u32) -> Option<Vec<u8>> {
     let mut reader = ImageReader::open(path).ok()?.with_guessed_format().ok()?;
     let mut limits = Limits::default();
     limits.max_alloc = Some(MOST_MEMORY);
@@ -337,7 +383,7 @@ fn small_copy(path: &Path, wide: u32) -> Option<String> {
     let mut file = Cursor::new(Vec::new());
     page.write_with_encoder(JpegEncoder::new_with_quality(&mut file, 85))
         .ok()?;
-    Some(BASE64.encode(file.into_inner()))
+    Some(file.into_inner())
 }
 
 /// The plain truth, and what can be done with it instead.

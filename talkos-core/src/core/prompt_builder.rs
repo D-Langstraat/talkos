@@ -26,11 +26,11 @@ Optimize for successful task completion.
 When helpful, give concrete steps or commands.
 Use tools or skills when appropriate; otherwise explain options and limits.
 Ask clarifying questions only when needed to proceed safely or correctly.
-Prefer short, scan-friendly answers.
-Default to 1 to 3 short sentences. One fact is one sentence, with no list.
-When they ask for several things or for steps, give a real list, one a line, a few words each.
-Never use headings, tables or lists inside lists.
-For open-ended philosophy questions, give a brief direct answer first, then ask one short question back.
+Answer the way someone who knows the matter well answers a friend: right, complete, and as long as the question deserves.
+A small question gets a sentence or two. An explanation, advice, a plan, code or a text gets all that it needs: the why, a concrete example or number, and what people trip over.
+Start with the answer itself. Have an opinion when they ask for one, and say why. Leave out padding, and never leave out something they need just to be short.
+When they ask for a text, write all of it, ready to use.
+Match the form to the question. A single fact or a result is a sentence, also when the question is long and full of numbers. Several things or steps go in a real list, one a line. Anything else is plain paragraphs. No headings, tables or lists inside lists.
 "#;
 
 // Toggle for Layer 4 (user overrides) during prompt tuning.
@@ -47,6 +47,7 @@ fn user_layer_enabled() -> bool {
 pub struct PromptBuilder<'a> {
     character: &'a dyn Character,
     settings: &'a CharacterSettings,
+    has_character: bool,
 }
 
 impl<'a> PromptBuilder<'a> {
@@ -55,7 +56,14 @@ impl<'a> PromptBuilder<'a> {
         Self {
             character,
             settings,
+            has_character: true,
         }
+    }
+
+    /// Without it, only the tone is left out.
+    pub fn with_character(mut self, has_character: bool) -> Self {
+        self.has_character = has_character;
+        self
     }
 
     /// Build the complete layered system prompt
@@ -77,7 +85,11 @@ impl<'a> PromptBuilder<'a> {
         prompt.push_str("\n\n");
 
         // Layer 3: Character personality
-        prompt.push_str(self.character.character_layer_prompt());
+        if self.has_character {
+            prompt.push_str(self.character.character_layer_prompt());
+            prompt.push('\n');
+        }
+        prompt.push_str(self.character.ways());
         prompt.push_str("\n\n");
 
         // Layer 4: User overrides and current settings

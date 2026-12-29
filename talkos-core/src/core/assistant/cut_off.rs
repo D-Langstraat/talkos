@@ -2,9 +2,6 @@
 //! this program itself ended while it ran. Either way the chat says what
 //! really happened to it.
 
-use crate::t;
-use serde::{Deserialize, Serialize};
-
 use super::engine::Assistant;
 use crate::core::exec::how_far::how_far;
 use crate::core::exec::lock;
@@ -12,6 +9,8 @@ use crate::core::exec::plan::{Plan, PlanResult};
 use crate::core::exec::safety::Risk;
 use crate::core::text::shorten;
 use crate::core::{paths, stores};
+use crate::t;
+use serde::{Deserialize, Serialize};
 
 const FILE: &str = "running.json";
 

@@ -2,14 +2,13 @@
 //! a question comes first, for one kind of work. Such a sentence names the
 //! work and never asks for it.
 
-use std::collections::BTreeSet;
-
 use super::engine::Assistant;
 use super::everyday;
 use super::permissions;
 use super::reply::Reply;
 use crate::core::exec::always::{self, Allowed};
 use crate::t;
+use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Wish {
@@ -186,7 +185,7 @@ impl Assistant {
                 }
             };
         }
-        let guessed = self.sensing || self.following || self.stood_for.is_some();
+        let guessed = self.stood_for.is_some();
         // For anything else the button stands beside the commands it is about.
         if guessed || self.is_private() || !wish.about.iter().all(|word| word == UPDATES) {
             return Reply::say(t!("always.the_button_does_it"));

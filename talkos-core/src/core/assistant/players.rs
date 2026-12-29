@@ -3,8 +3,6 @@
 //! A program that plays goes on without a window, so these ask the players
 //! themselves. "The player" is the one that plays, or the one used last.
 
-use std::time::Duration;
-
 use super::engine::{Assistant, OnProgress, Session};
 use super::reply::Reply;
 use super::windows::Window;
@@ -12,6 +10,7 @@ use crate::core::desktop::apps::{self, App, Found};
 use crate::core::desktop::players::{self, OnAir, Player};
 use crate::core::exec::plan::{quote, Plan};
 use crate::t;
+use std::time::Duration;
 
 /// Whether this means whatever plays, and not one of the programs by name.
 pub(super) fn means_the_player(said: &str) -> bool {

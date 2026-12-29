@@ -6,11 +6,10 @@
 //! that program says so too.
 
 use crate::t;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-
-use serde::{Deserialize, Serialize};
 
 use super::engine::{ask_permission, Assistant, OnProgress, Pending, Session};
 use super::episodes::{self, Paired, ShowList, SOURCE};
@@ -615,6 +614,16 @@ impl Assistant {
     }
 
     /// Everything that can be played, and the places that didn't answer.
+    /// "Play it cool" has a name in it like any other, and nothing here is
+    /// called that.
+    pub(super) fn plays_nothing_there(&self, text: &str) -> bool {
+        let Some(Wish::Play(play)) = understand(text) else {
+            return false;
+        };
+        let found = media::find(&self.media().0, &Wanted::read(&play.name));
+        play.kind.is_none() && matches!(found, Match::Nothing)
+    }
+
     pub(super) fn media(&self) -> (Vec<Item>, Vec<String>) {
         let mut roots = vec![self.parts.home.clone()];
         roots.extend(self.parts.shelf.read().places);
@@ -1366,60 +1375,6 @@ impl Assistant {
             }
             std::thread::sleep(Duration::from_millis(300));
         }
-    }
-
-    /// A name that stands on the person's own albums, films or shows. That is
-    /// all it says, and it says so.
-    pub(super) fn known_from_media(&self, question: &str) -> Option<Reply> {
-        let asked = super::told::name_asked(question)?;
-        let plain = |text: &str| {
-            let low = text.to_lowercase();
-            low.trim_start_matches("the ").trim().to_string()
-        };
-        let name = plain(&asked);
-        let (items, _) = self.media();
-        let theirs: Vec<&Item> = items.iter().filter(|i| plain(&i.by) == name).collect();
-        let more = t!("playing.thats_all_i_know_about_them");
-        let reply = if let Some(first) = theirs.first() {
-            let mut albums: Vec<&str> = theirs.iter().map(|i| i.of.as_str()).collect();
-            albums.retain(|album| !album.is_empty());
-            albums.sort_unstable();
-            albums.dedup();
-            let has = match albums.as_slice() {
-                [] => count(theirs.len(), "song"),
-                [one] => format!("the album {one}, {}", count(theirs.len(), "song")),
-                many => t!(
-                    "playing.albums",
-                    count = many.len(),
-                    songs = count(theirs.len(), "song")
-                ),
-            };
-            Reply::say(t!(
-                "playing.is_in_your_music",
-                by = first.by,
-                has = has,
-                more = more
-            ))
-            .choice(t!("playing.play_it"), format!("play {}", first.by))
-        } else {
-            let of: Vec<&Item> = items.iter().filter(|i| plain(&i.of) == name).collect();
-            let first = of.first()?;
-            let what = match first.kind {
-                Kind::Audio if first.by.is_empty() => "an album in your music".to_string(),
-                Kind::Audio => format!("an album by {} in your music", first.by),
-                Kind::Video => "in your videos".to_string(),
-            };
-            Reply::say(t!(
-                "playing.is_thats_all_i_know_about",
-                of = first.of,
-                what = what
-            ))
-            .choice(t!("playing.play_it"), format!("play {}", first.of))
-        };
-        Some(reply.choice(
-            t!("playing.search_the_web"),
-            format!("search the web for {asked}"),
-        ))
     }
 
     fn lacks_codecs(&self, app: &App) -> bool {

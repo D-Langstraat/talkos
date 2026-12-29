@@ -5,8 +5,6 @@
 //! that. What the page explains itself needs no model, and an order goes the
 //! same way as a press on its button.
 
-use serde::{Deserialize, Serialize};
-
 use super::again::{CHATTER, IT};
 use super::brain::{Carries, NoAnswer, Question, Task};
 use super::engine::{Assistant, OnProgress, Session};
@@ -16,6 +14,7 @@ use super::reply::Reply;
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::text::shorten;
 use crate::t;
+use serde::{Deserialize, Serialize};
 
 /// Where in the menu they are.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

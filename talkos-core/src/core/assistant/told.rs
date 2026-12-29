@@ -6,7 +6,7 @@
 //! as a sentence of its own, so a question about it finds it in any chat.
 
 use super::engine::{Assistant, Session};
-use super::learned::{Care, Learned, Lesson};
+use super::learned::{Care, Lesson};
 use super::private_chat::Later;
 use super::reply::Reply;
 use super::voice;
@@ -589,80 +589,6 @@ pub(super) fn read(text: &str, about: Option<&str>) -> Option<Told> {
     })
 }
 
-/// The facts in something said in an older chat. Only those about someone or
-/// something by name: "the weather in Oslo is bad" was true that day.
-pub(super) fn facts_said(text: &str) -> Vec<String> {
-    if text.trim_end().ends_with('?') || text.len() > 400 {
-        return Vec::new();
-    }
-    let (without, _) = without_the_ask(text);
-    let parts: Vec<String> = without
-        .split_inclusive(['.', '!', ','])
-        .map(|part| bare(part).0.to_string())
-        .filter(|part| !part.is_empty())
-        .collect();
-    const NO_NAME: &[&str] = &[
-        "i",
-        "we",
-        "you",
-        "it",
-        "this",
-        "that",
-        "there",
-        "he",
-        "she",
-        "they",
-        "what",
-        "who",
-        "how",
-        "where",
-        "when",
-        "why",
-        "which",
-        "if",
-        "someone",
-        "everyone",
-        "nothing",
-        "everything",
-        "today",
-        "tomorrow",
-        "yesterday",
-        "weather",
-        "time",
-        "can",
-        "do",
-        "does",
-        "open",
-        "make",
-        "show",
-        "tell",
-        "play",
-        "computer",
-        "screen",
-        "wifi",
-        "internet",
-        "a",
-        "an",
-        "here",
-        "is",
-    ];
-    facts_in(&parts.join(", "), None)
-        .into_iter()
-        .map(|(note, _)| note)
-        .filter(|note| {
-            let low = low(note);
-            let mut words = low.split_whitespace();
-            let first = words.next().unwrap_or("");
-            let first = if first == "the" {
-                words.next().unwrap_or("")
-            } else {
-                first
-            };
-            !NO_NAME.contains(&first)
-        })
-        .collect()
-}
-
 /// Who or what a question is about, by name: "where is slow harvey from".
 pub(super) fn name_asked(text: &str) -> Option<String> {
     let bare = text.trim().trim_end_matches(['?', '!', '.', ' ']);
@@ -727,113 +653,6 @@ pub(super) fn name_asked(text: &str) -> Option<String> {
         .then(|| name.to_string())
 }
 
-/// Whether a few tries at one line about a name agree with each other. A model
-/// that knows someone says the same year and the same things each time, and
-/// one that makes them up does not.
-pub(super) fn agree(name: &str, lines: &[String]) -> bool {
-    let name = low(name);
-    let own: Vec<&str> = name.split(|c: char| !c.is_alphanumeric()).collect();
-    const SMALL: &[&str] = &[
-        "born",
-        "known",
-        "with",
-        "from",
-        "that",
-        "this",
-        "were",
-        "active",
-        "year",
-        "place",
-        "town",
-        "located",
-        "founded",
-        "established",
-        "released",
-        "famous",
-        "renowned",
-        "created",
-        "made",
-        "their",
-        "york",
-        "united",
-        "states",
-        "city",
-    ];
-    let read = |line: &String| {
-        let lower = low(line);
-        let words: Vec<String> = lower
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|w| w.len() > 3 && !own.contains(w) && !SMALL.contains(w))
-            // "Argentina" and "Argentinian" are about the same place.
-            .map(|w| w.chars().take(6).collect())
-            .filter(|w: &String| !w.chars().all(|c| c.is_ascii_digit()))
-            .collect();
-        let years: Vec<i32> = lower
-            .split(|c: char| !c.is_ascii_digit())
-            .filter(|n| n.len() == 4)
-            .filter_map(|n| n.parse().ok())
-            .collect();
-        (words, years)
-    };
-    let all: Vec<_> = lines.iter().map(read).collect();
-    (0..all.len()).any(|a| {
-        (a + 1..all.len()).any(|b| {
-            let shared = all[a].0.iter().filter(|w| all[b].0.contains(w)).count();
-            let apart = all[a]
-                .1
-                .iter()
-                .flat_map(|x| all[b].1.iter().map(move |y| (x - y).abs()))
-                .min();
-            match apart {
-                Some(apart) if apart <= 3 => shared >= 1,
-                Some(apart) if apart <= 10 => shared >= 2,
-                Some(_) => false,
-                None => shared >= 3,
-            }
-        })
-    })
-}
-
-/// Says that something is kept now, which only a real save can say.
-pub(super) fn claims_to_keep(reply: &str) -> bool {
-    let low = low(reply);
-    let first = low
-        .split(['.', '!', ','])
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    [
-        "okay",
-        "ok",
-        "got it",
-        "noted",
-        "understood",
-        "sure",
-        "alright",
-        "will do",
-        "thanks",
-    ]
-    .contains(&first.as_str())
-        || [
-            "i'll remember",
-            "i will remember",
-            "i've noted",
-            "i have noted",
-            "i've saved",
-            "i've updated",
-            "i'll keep",
-        ]
-        .iter()
-        .any(|claim| low.contains(claim))
-}
-
-/// They want it kept, or say that I was wrong.
-pub(super) fn wants_it_kept(text: &str) -> bool {
-    let (rest, asked) = without_the_ask(text);
-    asked || bare(&rest).1
-}
-
 impl Assistant {
     /// Keep each fact, and read them back in one line.
     pub(super) fn be_told(&mut self, session: &mut Session, told: Told) -> Reply {
@@ -882,83 +701,6 @@ impl Assistant {
         let mut said = self.turns.iter().rev().filter(|turn| turn.role == "user");
         said.next();
         name_asked(&said.next()?.text)
-    }
-
-    /// What they told me about this in another chat, in their own words.
-    pub(super) fn told_before(&mut self, question: &str) -> Option<Reply> {
-        let name = name_asked(question);
-        let first = low(question.split_whitespace().next()?);
-        let asks = ["who", "when", "where", "which"].contains(&first.as_str());
-        let word = match &name {
-            Some(name) => name.trim_start_matches("the ").to_string(),
-            // The longest word is the rarest one.
-            None if asks => question
-                .split(|c: char| !c.is_alphanumeric())
-                .max_by_key(|w| w.len())
-                .filter(|w| w.len() >= 5)?
-                .to_string(),
-            None => return None,
-        };
-        let said = self.parts.memory.said_with(&word).ok()?;
-        let notes: Vec<(i64, String)> = said
-            .into_iter()
-            .filter(|(_, text)| !text.trim().eq_ignore_ascii_case(question.trim()))
-            .flat_map(|(at, text)| facts_said(&text).into_iter().map(move |note| (at, note)))
-            .filter(|(_, note)| low(note).contains(&low(&word)))
-            .collect();
-        let told = Learned::from_talk(notes);
-        let answer = told.recall(question)?;
-        let day = told
-            .last_told()
-            .and_then(chrono::DateTime::from_timestamp_millis)
-            .map(|at| at.with_timezone(&chrono::Local).date_naive());
-        let today = chrono::Local::now().date_naive();
-        let when = match day {
-            Some(day) if day == today => t!("told.you_told_me_today").to_string(),
-            Some(day) => t!("told.you_told_me_on", format = day.format("%B %-d")),
-            None => t!("told.you_told_me").to_string(),
-        };
-        Some(Reply::say(format!("{when}: {answer}")))
-    }
-
-    /// Whether the small model really knows a name, or would make something
-    /// up. `None` when nobody can be asked.
-    fn can_place(&mut self, name: &str) -> Option<bool> {
-        let ask = t!("told.encyclopedia_entry_in_one_line_at", name = name);
-        let mut lines = Vec::new();
-        for _ in 0..3 {
-            lines.push(self.brain.try_out(&ask)?);
-            if agree(name, &lines) {
-                return Some(true);
-            }
-        }
-        Some(false)
-    }
-
-    /// A question about a name that nothing here can place gets an honest
-    /// answer, not a story.
-    pub(super) fn does_not_know(&mut self, question: &str) -> Option<Reply> {
-        if !self.brain.keeps_it_here() || self.learned.knows_about(question) {
-            return None;
-        }
-        let name = name_asked(question)?;
-        let low_question = low(question);
-        let about_someone = low_question.starts_with("who")
-            || [" from", " born", " formed", " founded"]
-                .iter()
-                .any(|w| low_question.contains(w));
-        let looks_like_one = name.split(' ').any(|w| w.starts_with(char::is_uppercase));
-        if !about_someone && !looks_like_one || self.can_place(&name)? {
-            return None;
-        }
-        let name = as_a_name(&name);
-        self.log("INFO", "a name nobody here can place");
-        Some(
-            Reply::say(t!("told.i_dont_know_and_i_wont", name = name)).choice(
-                t!("told.search_the_web"),
-                format!("search the web for {name}"),
-            ),
-        )
     }
 }
 
@@ -1009,51 +751,6 @@ mod tests {
         let told = read("no, they are from Duluth", Some("copper lantern")).unwrap();
         assert_eq!(told.notes, ["Copper Lantern is from Duluth"]);
         assert_eq!(told.says, "They are from Duluth.");
-    }
-
-    #[test]
-    fn a_made_up_name_is_told_from_a_known_one() {
-        let lines = |all: &[&str]| all.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        for (name, all, known) in [
-            (
-                "Slow Harvey",
-                [
-                    "A deceased man killed in 1962 in a remote village.",
-                    "Slow Harvey was a 1994 comic created in the UK.",
-                    "Slow Harvey is a 2018 comedy film from the United States.",
-                ],
-                false,
-            ),
-            (
-                "Orrin Fask",
-                [
-                    "Orrin Fask was a Baptist preacher who died in 1834 in Athens, Georgia.",
-                    "Orrin Fask, born 1847 in Missouri, was a prominent American banker.",
-                    "Orrin Fask, 1828-1880, operated a railroad in Texas.",
-                ],
-                false,
-            ),
-            (
-                "Radiohead",
-                [
-                    "London: Radiohead formed in 1985 as an alternative rock band.",
-                    "Radiohead formed in Abingdon, England in 1985.",
-                    "Radiohead is a British rock band formed in Abingdon in 1985.",
-                ],
-                true,
-            ),
-            (
-                "Lionel Messi",
-                [
-                    "Born 1987 in Rosario, Argentina, Lionel Messi is a football legend.",
-                    "Argentinian footballer Lionel Messi, born in 1987 in Rosario, Argentina.",
-                    "Argentinian footballer born in 1987.",
-                ],
-                true,
-            ),
-        ] {
-            assert_eq!(agree(name, &lines(&all)), known, "{name}");
-        }
     }
 
     #[test]

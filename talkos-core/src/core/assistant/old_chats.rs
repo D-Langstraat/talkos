@@ -6,16 +6,6 @@
 //! and forgotten the same way too, and "forget my old chats" takes out only
 //! these.
 
-use crate::t;
-use std::fs::File;
-use std::io::{BufReader, Read};
-use std::path::{Path, PathBuf};
-
-use chrono::{DateTime, Utc};
-use serde::de::{SeqAccess, Visitor};
-use serde::Deserializer;
-use serde_json::Value;
-
 use super::engine::{Assistant, OnProgress, Session};
 use super::reply::{Progress, Reply};
 use crate::core::exec::journal::redact;
@@ -24,6 +14,14 @@ use crate::core::files::find::{self, Kind, Query};
 use crate::core::memory::{MemoryCache, OldChat, OldMessage};
 use crate::core::paths;
 use crate::core::semantic_search::chat_indexer;
+use crate::t;
+use chrono::{DateTime, Utc};
+use serde::de::{SeqAccess, Visitor};
+use serde::Deserializer;
+use serde_json::Value;
+use std::fs::File;
+use std::io::{BufReader, Read};
+use std::path::{Path, PathBuf};
 
 /// Written in one go. Big enough to be quick, small enough to show progress.
 const BATCH: usize = 200;
@@ -431,6 +429,7 @@ impl Assistant {
             return Reply::sorry(t!("old_chats.theyre_gone_but_not_from_search", e = e));
         }
         self.brain.forget_answers();
+        self.let_go_of_chats(&gone);
         Reply::say(match gone.len() {
             0 => t!("old_chats.i_dont_have_any_old_chats").to_string(),
             1 => t!("old_chats.gone_that_one_chat_and_nothing").to_string(),

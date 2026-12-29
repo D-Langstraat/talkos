@@ -4,11 +4,8 @@
 //! All of it is in one table, see [`crate::core::todos`]. None of it needs a
 //! model.
 
-use chrono::{DateTime, Duration, Local};
-
-use super::at_sign_in;
-use super::engine::{confirmation, is_known_exactly, Assistant, Confirmation, OnProgress, Session};
-use super::everyday::{self, capital, together, Everyday};
+use super::engine::{confirmation, Assistant, Confirmation, OnProgress, Session};
+use super::everyday::{capital, together};
 use super::private_chat::Later;
 use super::reply::Reply;
 use super::said_at;
@@ -19,6 +16,7 @@ use crate::core::text::shorten;
 use crate::core::todos::{Back, Kind, State, Todo};
 use crate::core::undo::TODOS;
 use crate::t;
+use chrono::{DateTime, Duration, Local};
 
 /// The list that is meant when none is named.
 const TO_DO: &str = "to-do";
@@ -375,137 +373,6 @@ fn meant<'a>(all: &'a [Todo], said: &str) -> Option<&'a Todo> {
     fits.next().is_none().then_some(first)
 }
 
-/// What a sentence says about things that are on a list or planned.
-#[derive(Debug, Clone, PartialEq)]
-struct Told {
-    to: State,
-    which: Vec<Todo>,
-}
-
-fn words_of(low: &str) -> Vec<&str> {
-    low.split(|c: char| !(c.is_alphanumeric() || "'-".contains(c)))
-        .filter(|w| !w.is_empty())
-        .collect()
-}
-
-/// "I bought the stamps", "stamps are done", "don't open Firefox on weekdays
-/// anymore". What is open tells what the sentence is about, so it takes no
-/// list of phrases.
-fn told_about(text: &str, open: &[Todo]) -> Option<Told> {
-    let low = text.trim().to_lowercase().replace('\u{2019}', "'");
-    let words = words_of(&low);
-    let first = *words.first()?;
-    let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
-    let asks = [
-        "what", "what's", "when", "why", "how", "who", "where", "which", "is", "are", "did", "do",
-        "does", "should", "show",
-    ];
-    if low.ends_with('?') || asks.contains(&first) || words.len() > 16 {
-        return None;
-    }
-    // Something that is still to come.
-    let later = [
-        "need", "needs", "want", "should", "must", "gonna", "going", "will", "i'll", "if", "when",
-        "remind", "add", "put", "more", "tomorrow", "lost", "forgot",
-    ];
-    let no = has(&[
-        "not", "don't", "dont", "didn't", "didnt", "haven't", "never", "no", "stop", "without",
-    ]);
-    let took_off = has(&[
-        "off", "remove", "cancel", "drop", "forget", "delete", "scratch", "strike", "stop",
-    ]);
-    let about_lists = has(&[
-        "list",
-        "lists",
-        "to-do",
-        "todo",
-        "to-dos",
-        "todos",
-        "plan",
-        "plans",
-        "planned",
-        "thing",
-        "schedule",
-        "scheduled",
-        "reminder",
-        "every",
-        "each",
-        "daily",
-        "anymore",
-        "longer",
-        "automatically",
-        "automatic",
-        "starting",
-        "opening",
-        "launching",
-        "cancel",
-    ]) || low.contains("any more")
-        || words
-            .iter()
-            .any(|w| DAYS.iter().any(|day| w.starts_with(day)));
-    const PAST: &[&str] = &[
-        "bought", "got", "did", "done", "made", "sent", "went", "gone", "took", "taken", "wrote",
-        "written", "read", "found", "met", "told", "gave", "given", "brought", "sold", "have",
-        "paid", "sorted", "finished", "through", "ready", "handled", "had",
-    ];
-    let past = words
-        .iter()
-        .any(|w| PAST.contains(w) || w.len() > 4 && w.ends_with("ed"));
-    let to = if (took_off || no) && about_lists {
-        State::Dropped
-    } else if took_off || no || !past || has(&later) || has(&["to"]) {
-        return None;
-    } else {
-        State::Done
-    };
-    let said: Vec<String> = words.iter().map(|w| w.to_string()).collect();
-    let part = |todo: &Todo| -> (usize, usize) {
-        let mut own = content_words(&todo.text);
-        // "Buy stamps" is about the stamps, and "buy" is said as "bought".
-        let named_list = todo.list.as_deref().is_some_and(|list| list != TO_DO);
-        if own.len() > 1 && !named_list {
-            own.remove(0);
-        }
-        let there = own.iter().filter(|w| said.iter().any(|s| same(s, w)));
-        (there.count(), own.len())
-    };
-    let fits = |todo: &&Todo| match to {
-        State::Done => todo.is_theirs(),
-        _ => true,
-    };
-    let candidates: Vec<&Todo> = open.iter().filter(fits).collect();
-    let whole: Vec<Todo> = candidates
-        .iter()
-        .filter(|todo| matches!(part(todo), (there, all) if all > 0 && there == all))
-        .map(|todo| (*todo).clone())
-        .collect();
-    if !whole.is_empty() {
-        return Some(Told { to, which: whole });
-    }
-    // "I called the plumber", for "call the plumber about the leak".
-    let mut half = candidates
-        .into_iter()
-        .filter(|todo| matches!(part(todo), (there, all) if there > 0 && there * 2 >= all));
-    let one = half.next()?.clone();
-    half.next().is_none().then(|| Told {
-        to,
-        which: vec![one],
-    })
-}
-
-const DAYS: &[&str] = &[
-    "weekday",
-    "monday",
-    "tuesday",
-    "wednesday",
-    "thursday",
-    "friday",
-    "saturday",
-    "sunday",
-    "morning",
-    "evening",
-];
-
 /// "We're out of coffee, put it on the shopping list": what "it" is comes
 /// first, so this is "add coffee to the shopping list". `last` is the list
 /// that is meant when none is named.
@@ -565,33 +432,6 @@ pub(super) fn put_together(text: &str, last: Option<&str>) -> Option<String> {
 }
 
 impl Assistant {
-    /// What someone says about something that is open, or that goes on a list.
-    pub(super) fn heard_about_a_to_do(
-        &mut self,
-        session: &mut Session,
-        text: &str,
-    ) -> Option<Reply> {
-        let open = self.parts.todos.open().ok()?;
-        let last = open
-            .iter()
-            .filter(|t| t.list.is_some())
-            .max_by_key(|t| t.changed)
-            .and_then(|t| t.list.clone());
-        let whole = put_together(text, last.as_deref());
-        if let Some(Everyday::AddToList { list, items, new }) =
-            whole.and_then(|said| everyday::understand(&said))
-        {
-            return Some(self.add_to_list(session, &list, items, new));
-        }
-        // "Forget the Firefox thing" can be about what I know of them, too.
-        let known = is_known_exactly(text) && !text.to_lowercase().starts_with("forget ");
-        let told = told_about(text, &open).filter(|_| !known)?;
-        if told.which.iter().all(at_sign_in::is_at_sign_in) {
-            return Some(self.no_longer_starts(told.which));
-        }
-        Some(self.close(told.which, told.to))
-    }
-
     /// Say what changed in the table, with a way back.
     pub(super) fn with_a_way_back(&mut self, says: &str, about: &str, back: &Back) -> Reply {
         let back = serde_json::to_string(back).unwrap_or_default();
@@ -1104,8 +944,7 @@ impl Assistant {
                 if kind == Kind::Unfinished {
                     return Some(self.explain_failure(session, false, progress));
                 }
-                self.stood_for = Some(what.clone());
-                Some(self.first_answer(session, &what, progress))
+                Some(self.answer(session, &what, progress))
             }
         }
     }

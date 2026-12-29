@@ -6,14 +6,13 @@
 //! minutes earlier is often the reason: that is on the timeline, with the
 //! time, so nobody has to guess.
 
-use crate::t;
-use std::path::{Path, PathBuf};
-
 use super::engine::Assistant;
 use super::explain::Evidence;
 use crate::core::exec::journal::{Place, Record};
 use crate::core::exec::safety::{self, Risk};
 use crate::core::text::{is_typo_of, shorten};
+use crate::t;
+use std::path::{Path, PathBuf};
 
 const MINUTE: i64 = 60_000;
 /// How far back the commands go that a model gets to see.

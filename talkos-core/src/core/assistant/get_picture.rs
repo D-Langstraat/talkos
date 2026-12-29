@@ -5,9 +5,6 @@
 //! it. It is only shown: nothing from the web lands in their folders until they
 //! say so. What shows it lies in a place of my own for a while.
 
-use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
-
 use super::engine::{Assistant, OnProgress};
 use super::everyday;
 use super::looked_up::words_for;
@@ -19,6 +16,8 @@ use crate::core::settings::LookUp;
 use crate::core::stores;
 use crate::core::web_page::{self, Trouble};
 use crate::t;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 /// As many as one wish may bring.
 const MOST: usize = 12;
@@ -383,6 +382,11 @@ fn wants_another(text: &str, fresh: bool) -> bool {
 }
 
 impl Assistant {
+    /// "Another picture", while there is a wish to find another one for.
+    pub(super) fn wants_another_picture(&self, text: &str) -> bool {
+        self.pictures_found.is_some() && wants_another(text, false)
+    }
+
     pub(super) fn about_getting_a_picture(
         &mut self,
         text: &str,

@@ -8,9 +8,8 @@
 //! Vectors are kept in the same database as the word index, under a version
 //! number of their own, and only new or changed text is ever sent to the model.
 
-use std::collections::{HashMap, HashSet};
-
 use rusqlite::{params, Connection};
+use std::collections::{HashMap, HashSet};
 
 use super::database;
 use super::hnsw::Hnsw;
@@ -252,7 +251,21 @@ impl MeaningIndex {
         Ok(health)
     }
 
-    fn refresh(&mut self, conn: &Connection, model: &str) -> Result<(), String> {
+    /// How many vectors aren't in here yet.
+    pub fn is_behind(&self, conn: &Connection, model: &str) -> usize {
+        let since = if self.model == model {
+            self.seen_until
+        } else {
+            -1
+        };
+        let count = "SELECT COUNT(*) FROM vectors WHERE version = ?1 AND updated_at > ?2";
+        let new = conn.query_row(count, params![MEANING_VERSION, since], |r| {
+            r.get::<_, i64>(0)
+        });
+        new.map_or(0, |new| usize::try_from(new).unwrap_or_default())
+    }
+
+    pub fn refresh(&mut self, conn: &Connection, model: &str) -> Result<(), String> {
         let text = |e: rusqlite::Error| e.to_string();
         if self.model != model {
             *self = Self {

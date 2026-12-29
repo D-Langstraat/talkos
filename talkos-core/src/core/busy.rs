@@ -5,13 +5,12 @@
 //! busy: when, which program and how much of the processor or the memory it
 //! had. Never what was open in it. It stays for two weeks, on this computer.
 
+use chrono::{DateTime, Local, TimeDelta, TimeZone};
+use rusqlite::{params, Connection};
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::time::Instant;
-
-use chrono::{DateTime, Local, TimeDelta, TimeZone};
-use rusqlite::{params, Connection};
 
 /// How long a busy minute is remembered.
 const KEPT: TimeDelta = TimeDelta::days(14);

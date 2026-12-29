@@ -1,10 +1,9 @@
 //! Which page holds which words.
 
+use rusqlite::{params, Connection};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
-
-use rusqlite::{params, Connection};
 
 use super::{read, Kind, Page, Part};
 use crate::core::semantic_search::meaning::{self, Embedder};

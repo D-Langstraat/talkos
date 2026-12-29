@@ -1,12 +1,10 @@
 //! The running conversation: what is kept, what is summed up, and the quiet
 //! work done between questions.
 
-use std::sync::Arc;
-use std::time::{Duration, Instant};
-
 use super::brain::{Carries, Question};
 use super::engine::{confirmation, is_housekeeping, tokens, Assistant, Turn};
 use super::in_manuals::Manuals;
+use super::old_talk::SEARCH;
 use super::reply::Reply;
 use super::said_at::Things;
 use crate::core::ai_router::LlmChatMessage;
@@ -16,6 +14,8 @@ use crate::core::memory::ConversationMessage;
 use crate::core::semantic_search::{database, meaning, meaning::Embedder};
 use crate::core::text::shorten;
 use crate::t;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// Turns that stay word for word after a summary.
 const KEEP_AFTER_SUMMARY: usize = 4;
@@ -78,6 +78,14 @@ impl Assistant {
         private: bool,
     ) -> Option<i64> {
         let mut message = None;
+        let things = Things {
+            pictures: match role {
+                "user" => std::mem::take(&mut self.brought),
+                _ => Vec::new(),
+            },
+            goes: !private && self.this_chat_goes_along(),
+            ..Things::default()
+        };
         if let Some(id) = self.conversation {
             let saved = self
                 .parts
@@ -98,24 +106,73 @@ impl Assistant {
             sent: None,
             at: chrono::Utc::now().timestamp(),
             cloud: None,
-            things: Things::default(),
+            things: things.clone(),
+            looked_at: Vec::new(),
+            message,
+            as_read: None,
+            stays_here: Default::default(),
         });
+        if let (Some(id), false) = (message, things.is_empty()) {
+            let kept = serde_json::to_string(&things).unwrap_or_default();
+            if let Err(e) = self.parts.memory.showed(id, &kept) {
+                self.log("WARN", &format!("the pictures aren't kept with it: {e}"));
+            }
+        }
         message
     }
 
     /// What was shown with the last answer stays with it.
     pub(super) fn it_showed(&mut self, message: Option<i64>, reply: &Reply) {
-        let things = Things::of(reply);
+        let goes = self.turns.last().is_some_and(|turn| turn.things.goes);
+        let things = Things {
+            goes,
+            ..Things::of(reply)
+        };
         let Some(turn) = self.turns.last_mut().filter(|_| !things.is_empty()) else {
             return;
         };
         turn.things = things.clone();
+        // A piece of an older chat isn't written down a second time. It would
+        // still be there when that chat is deleted.
+        let mut things = things;
+        for one in things.used.iter_mut().filter(|one| one.name == SEARCH) {
+            one.result = t!("tools.let_go_of_talk").to_string();
+        }
         let kept = serde_json::to_string(&things).unwrap_or_default();
         if let Some(id) = message {
             if let Err(e) = self.parts.memory.showed(id, &kept) {
                 self.log("WARN", &format!("what was shown isn't kept: {e}"));
             }
         }
+    }
+
+    /// Which button of the last answer they took stays with it.
+    pub(super) fn they_took(&mut self, label: &str) {
+        /// They may have asked how far it is in between.
+        const BACK: usize = 6;
+        let mut last = self.turns.iter_mut().rev().take(BACK);
+        let Some(turn) = last.find(|turn| turn.things.offered.iter().any(|one| one == label))
+        else {
+            return;
+        };
+        turn.things.picked = Some(label.to_string());
+        let kept = serde_json::to_string(&turn.things).unwrap_or_default();
+        let Some(id) = turn.message else {
+            return;
+        };
+        if let Err(e) = self.parts.memory.showed(id, &kept) {
+            self.log("WARN", &format!("what they took isn't kept: {e}"));
+        }
+    }
+
+    /// "How far is it?", asked while something ran, and what he said to that.
+    pub fn said_aside(&mut self, asked: &str, reply: &Reply) {
+        if !self.kept_request {
+            return;
+        }
+        self.remember("user", asked, true);
+        let message = self.remember("assistant", &reply.text, true);
+        self.it_showed(message, reply);
     }
 
     /// The last answer is from the cloud, and stays marked as that.
@@ -125,8 +182,13 @@ impl Assistant {
         };
         turn.cloud = Some(model.to_string());
         // With something of theirs in it, one yes was for one question.
-        if self.brain.nothing_went_along {
-            for turn in self.turns.iter_mut().rev().take(2) {
+        // Said yes to, it has read what led to it as well.
+        let read = match self.brain.said_yes {
+            true => 4,
+            false => 2,
+        };
+        if self.brain.nothing_went_along || self.brain.said_yes {
+            for turn in self.turns.iter_mut().rev().take(read) {
                 turn.stayed = false;
             }
         }
@@ -140,6 +202,8 @@ impl Assistant {
     /// Pick up where the last run left off: the newest summary and everything
     /// said after it.
     pub(super) fn load_conversation(&mut self) {
+        // What lay in one chat is none of the other's business.
+        self.dropped = None;
         let messages: Vec<ConversationMessage> = self
             .conversation
             .and_then(|id| self.parts.memory.load_conversation_messages(id).ok())
@@ -157,14 +221,17 @@ impl Assistant {
                     _ => "user",
                 },
                 text: m.message.clone(),
-                // Which of these held private material isn't stored, so all of
-                // them stay on this computer.
-                private: true,
-                stayed: true,
+                // What isn't marked as going along may hold private material.
+                private: !super::chats::things_in(m).goes,
+                stayed: !super::chats::things_in(m).goes,
                 sent: None,
                 at: seconds(&m.timestamp).unwrap_or_default(),
                 cloud: m.cloud.clone(),
                 things: super::chats::things_in(m),
+                looked_at: Vec::new(),
+                message: Some(m.id),
+                as_read: None,
+                stays_here: Default::default(),
             })
             .collect();
     }
@@ -177,6 +244,8 @@ impl Assistant {
             Ok(id) => {
                 self.conversation = Some(id);
                 self.turns.clear();
+                self.dropped = None;
+                self.get_ready_again();
                 Reply::say(super::voice::fresh_start())
             }
             Err(e) => Reply::sorry(t!("conversation.i_couldnt_start_a_new_chat", e = e)),
@@ -205,15 +274,14 @@ impl Assistant {
         }
         self.no_button_for_a_name();
         // A name takes a moment and is seen at once. The rest can take a while.
-        if self.name_a_chat() || self.reads_one_alone() || gives_way() {
+        if self.name_a_chat() || gives_way() {
             return Quiet::More(true);
         }
         match self.reads_meaning() {
-            // How they say things comes first, and takes a moment.
-            Some(model) if self.learned.place_some(model.as_ref()).is_ok_and(|n| n > 0) => {
-                Quiet::More(true)
+            Some(model) => {
+                self.search.get_ready(model.model());
+                Quiet::Meaning(model)
             }
-            Some(model) => Quiet::Meaning(model),
             None => Quiet::More(self.sum_up_long_chat() || self.sum_up_old_chat()),
         }
     }
@@ -252,7 +320,7 @@ impl Assistant {
         }
     }
 
-    fn reads_meaning(&self) -> Option<Arc<dyn Embedder>> {
+    pub(super) fn reads_meaning(&self) -> Option<Arc<dyn Embedder>> {
         const TRY_AGAIN_AFTER: Duration = Duration::from_secs(300);
         let lately = |(at, _): &(Instant, String)| at.elapsed() < TRY_AGAIN_AFTER;
         if self.no_meaning.as_ref().is_some_and(lately) {
@@ -413,13 +481,18 @@ impl Assistant {
     }
 
     /// Sum up the current conversation before it outgrows the model.
+    /// The cloud never gets to see what the model here wrote, so there the
+    /// chat stays as it was said.
     fn sum_up_long_chat(&mut self) -> bool {
+        if self.brain.thinks_there() {
+            return false;
+        }
         let size: usize = self
             .turns
             .iter()
             .map(|t| tokens(t.sent.as_ref().unwrap_or(&t.text)))
             .sum();
-        let full = size * 2 > self.brain.prompt_budget();
+        let full = size * 2 > self.brain.chat_budget();
         if !full || self.turns.len() <= KEEP_AFTER_SUMMARY {
             return false;
         }
@@ -438,6 +511,7 @@ impl Assistant {
         let mut kept = self.turns.split_off(self.turns.len() - KEEP_AFTER_SUMMARY);
         let at = self.turns.last().map_or(0, |turn| turn.at);
         self.turns = vec![Turn {
+            looked_at: Vec::new(),
             at,
             role: "summary",
             text: summary,
@@ -446,6 +520,9 @@ impl Assistant {
             sent: None,
             cloud: None,
             things: Things::default(),
+            message: None,
+            as_read: None,
+            stays_here: Default::default(),
         }];
         self.turns.append(&mut kept);
         false

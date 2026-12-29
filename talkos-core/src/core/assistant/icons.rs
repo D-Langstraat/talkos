@@ -1,9 +1,6 @@
 //! Icons on the desktop: the home folder, the trash and drives, which are
 //! settings of Ubuntu's desktop, and a shortcut to any app, file or folder.
 
-use crate::t;
-use std::path::{Path, PathBuf};
-
 use super::engine::Assistant;
 use super::reply::Reply;
 use super::windows::{call, Move};
@@ -12,6 +9,8 @@ use crate::core::desktop::preferences::{Ask, To};
 use crate::core::exec::plan::quote;
 use crate::core::paths;
 use crate::core::undo::Set;
+use crate::t;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(super) struct Wish {

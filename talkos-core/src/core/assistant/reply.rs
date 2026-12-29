@@ -1,11 +1,10 @@
 //! What the assistant says back.
 
-use crate::t;
-use serde::{Deserialize, Serialize};
-
 use super::brain::Source;
 use super::chats::ChatLine;
 use super::said_at::Said;
+use crate::t;
+use serde::{Deserialize, Serialize};
 
 /// Something the user can pick instead of typing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,9 +72,19 @@ pub struct Reply {
     /// What was typed is a command, so it can run again.
     #[serde(default)]
     pub to_bash: bool,
+    /// What stood on the button of the answer before this one that they took.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub took: Option<String>,
     /// For the clipboard. Only a window can put it there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy: Option<String>,
+    /// Skills that were used for it, and what came out. The next question may
+    /// be about that.
+    #[serde(skip)]
+    pub used: Vec<super::with_tools::Used>,
+    /// It was that way before, so nothing shows that this is what they meant.
+    #[serde(skip)]
+    pub so_already: bool,
     /// What a voice says in place of the text: the result in everyday words,
     /// where the text only points at what is on the screen.
     #[serde(skip)]
@@ -109,6 +118,10 @@ pub struct Reply {
     /// a fact, what a command printed. Not known counts as yes.
     #[serde(skip)]
     pub anyones: bool,
+    /// What he keeps about the person. They read it from him, and it goes to
+    /// no cloud before they said so.
+    #[serde(skip)]
+    pub about_them: bool,
     /// Something opened, so a window over it can get out of the way.
     #[serde(default)]
     pub step_aside: bool,
@@ -146,6 +159,14 @@ impl Reply {
             text: text.into(),
             ok: true,
             ..Self::default()
+        }
+    }
+
+    /// Nothing had to be done for it.
+    pub fn so_already(text: impl Into<String>) -> Self {
+        Self {
+            so_already: true,
+            ..Self::say(text)
         }
     }
 
@@ -202,6 +223,10 @@ impl Reply {
         self.asks |= next.asks;
         self.ok &= next.ok;
         self.choices = next.choices;
+        self.details = match (self.details.take(), next.details) {
+            (Some(one), Some(other)) => Some([one, other].join("\n\n")),
+            (one, other) => one.or(other),
+        };
         self
     }
 

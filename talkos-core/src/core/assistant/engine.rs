@@ -9,18 +9,16 @@
 //! rated by their text, and whatever could lose work waits for a clear yes.
 
 use crate::t;
+use serde_json::json;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use serde_json::json;
-
 use super::abilities;
 use super::about::{self, About};
 use super::again::{self, Acted};
-use super::ambiguity::Reason;
 use super::app_notices;
 use super::around;
 use super::asking;
@@ -29,13 +27,12 @@ use super::back_then;
 use super::backup;
 use super::bash_or_talk::{self, Read};
 use super::bookmarks;
-use super::brain::{Brain, Carries, NoAnswer, Question, Source, StillDown, Task, Trouble};
+use super::brain::{Brain, NoAnswer, Question, Source, StillDown, Task, Trouble};
 use super::browser;
 use super::changed;
 use super::chats;
-use super::claims;
 use super::clock;
-use super::cloud_voice::{self, KeyFor, VoiceWish};
+use super::cloud_voice::KeyFor;
 use super::commands::{self, See};
 use super::computer_name;
 use super::copying;
@@ -61,12 +58,10 @@ use super::hot_keys;
 use super::housekeeping;
 use super::icon_sizes;
 use super::icons;
-use super::in_manuals;
 use super::in_use;
 use super::installers;
 use super::intent::Approval;
-use super::intent::{Fact, FileChange, FileRequest, Intent, What, MODEL_ACTIONS};
-use super::just_happened;
+use super::intent::{Fact, FileChange, FileRequest, Intent, What};
 use super::launch;
 use super::layouts;
 use super::learned::{Care, KeptAs, Learned, Lesson};
@@ -79,14 +74,13 @@ use super::menu;
 use super::mic_button;
 use super::my_data;
 use super::names;
-use super::nearest::Near;
 use super::networks;
 use super::news;
 use super::night_light;
 use super::old_chats;
+use super::old_talk;
 use super::open_key;
 use super::open_parts;
-use super::opposite;
 use super::own_desktop;
 use super::own_parts;
 use super::pieces;
@@ -98,7 +92,6 @@ use super::power_mode;
 use super::private_chat::{self, Later};
 use super::read_in;
 use super::read_page;
-use super::reading;
 use super::reads_at_once;
 use super::recipes;
 use super::relabel;
@@ -114,8 +107,8 @@ use super::said_before;
 use super::same_name;
 use super::schedule;
 use super::searching;
+use super::self_test;
 use super::sends;
-use super::sense;
 use super::set_now;
 use super::settings;
 use super::setup_screen;
@@ -128,9 +121,7 @@ use super::speaking_up::{self, Topic};
 use super::speaks;
 use super::speech::{self, Speaker};
 use super::stays;
-use super::subject::Subject;
 use super::suggest;
-use super::sure;
 use super::teach;
 use super::temper;
 use super::the_file::Found as FoundFiles;
@@ -139,9 +130,7 @@ use super::timer;
 use super::to_do;
 use super::told;
 use super::typed_in;
-use super::understand::{
-    all_of_a_kind, exactly, is_a_line_of_bash, kind_of, sum_goes_on, understand,
-};
+use super::understand::{all_of_a_kind, exactly, kind_of, understand};
 use super::update_rows::{self, Which};
 use super::voice;
 use super::was_busy;
@@ -150,14 +139,12 @@ use super::which_one;
 use super::why;
 use super::wifi_password;
 use super::windows::{self, Move};
-use super::work::{looks_up_a_word, Job};
+use super::work::Job;
 use super::workspaces;
 use super::yes_or_no::{self, Answer};
 pub(super) use super::yes_or_no::{confirmation, Confirmation};
 use super::{after_drop, close_button, save_it};
-use super::{
-    asked_first, beside_time, drawn_here, go_ahead, going, help_menu, one_password, permissions,
-};
+use super::{asked_first, beside_time, drawn_here, going, help_menu, one_password, permissions};
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::boxes;
 use crate::core::canon::resolver::CanonResolver;
@@ -171,17 +158,12 @@ use crate::core::desktop::{begun, Desktop, Level, PowerAction, SystemAction};
 use crate::core::exec::always::{self, Allowed, Always, Spot};
 use crate::core::exec::consent::{must_ask, Agreed, Approved, Asking};
 use crate::core::exec::copies::{Copies, Without};
+use crate::core::exec::floor::{Fallen, Floor};
+use crate::core::exec::how_far::how_far;
 use crate::core::exec::journal::{self, Journal, Record};
 use crate::core::exec::lexer;
 use crate::core::exec::lock;
 use crate::core::exec::mistakes::{better_form, known_mistake};
-use crate::core::frustrations::Frustrations;
-use crate::core::hands_off;
-use crate::core::numbers::Marks;
-use crate::core::ways::How;
-
-use crate::core::exec::floor::{Fallen, Floor};
-use crate::core::exec::how_far::how_far;
 use crate::core::exec::packages::{without_noise, Updated};
 use crate::core::exec::plan::{quote, Plan, PlanResult};
 use crate::core::exec::preflight::{self, Problem, World};
@@ -195,9 +177,11 @@ use crate::core::exec::whole_screen;
 use crate::core::exec::{one_job, runner};
 use crate::core::files::find::{self, Hit, Kind, Query};
 use crate::core::files::index::FileIndex;
+use crate::core::frustrations::Frustrations;
 use crate::core::keep;
 use crate::core::keys::{self, Secret};
-use crate::core::memory::MemoryCache;
+use crate::core::memory::{as_in_json, MemoryCache};
+use crate::core::numbers::Marks;
 use crate::core::paths;
 use crate::core::prompt_builder::PromptBuilder;
 use crate::core::semantic_search::meaning::Embedder;
@@ -212,12 +196,16 @@ use crate::core::theme::Theme;
 use crate::core::timers::{Timer, Timers};
 use crate::core::todos::{Todo, Todos};
 use crate::core::undo::{Change, Done, Hand, Place, PutBack, Set, UndoLog, NEWEST};
-use crate::interprocess_communication::messages::{SearchOptions, SearchScope, SearchSource};
+use crate::core::ways::How;
 
 /// A fact should be quick to read; a stuck probe must not hold up the answer.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Longest output shown in a reply.
-const SHOWN_LINES: usize = 40;
+pub(super) const SHOWN_LINES: usize = 40;
+/// So many bytes of what commands printed go to a window that opens.
+const ROOM_FOR_OUTPUT: usize = 4_000_000;
+/// Less room than this and the beginning of what was said says nothing.
+const LEAST_OF_A_TURN: usize = 60;
 /// What a step back to the settings of another day is written down as.
 const ALL_SETTINGS: &str = "settings of that day";
 const EMPTY_THE_TRASH: &str = "empty the trash";
@@ -264,6 +252,8 @@ pub struct Parts {
     pub episodes_from: String,
     /// The encyclopedia that things are looked up in.
     pub reads_from: String,
+    /// Another place than the site's own to search the web, for tests.
+    pub searches_at: Option<String>,
     /// Where free pictures come from.
     pub pictures_from: String,
     pub pictures_second: String,
@@ -309,12 +299,9 @@ pub struct Ahead {
 impl Ahead {
     pub fn look(self) -> Seen {
         let look = |command: String| {
-            let said = match only_asks(&command) {
-                true => not_run(),
-                false => lock::as_one_of(whose_look(&command), || {
-                    self.runner.run(&command, &self.home, PROBE_TIMEOUT)
-                }),
-            };
+            let said = lock::as_one_of(whose_look(&command), || {
+                self.runner.run(&command, &self.home, PROBE_TIMEOUT)
+            });
             (command, said)
         };
         self.commands.into_iter().map(look).collect()
@@ -360,18 +347,6 @@ fn whose_look(command: &str) -> lock::For {
     match OPENS.iter().any(|one| command.contains(one)) {
         true => lock::For::Them,
         false => lock::For::ALook,
-    }
-}
-
-/// While hands are off, what isn't sure to only read is not run either.
-fn only_asks(command: &str) -> bool {
-    hands_off::are_off() && !only_reads(command) && hands_off::stay_off()
-}
-
-fn not_run() -> Outcome {
-    Outcome {
-        exit_code: Some(1),
-        ..Default::default()
     }
 }
 
@@ -520,6 +495,10 @@ pub(super) enum Pending {
     ForgetEverything,
     DeleteChats(super::chats::Doomed),
     Learn(Lesson),
+    /// May the cloud have what fits this from older chats?
+    OldTalk(String),
+    /// May the cloud see what it wants to look up here?
+    GoesAlong(String),
     /// Yes: in addition to what is known. No: in its place.
     AnotherOne(Lesson),
     Job(Box<Job>),
@@ -549,8 +528,6 @@ pub(super) enum Pending {
     When(schedule::Draft),
     /// Leave the private chat, and then do this.
     LeavePrivate(String),
-    /// What did you mean by this?
-    Meant(String),
     /// Write this down after all, from a private chat.
     Write(super::private_chat::Later),
     /// May I look? And what was asked about it.
@@ -564,6 +541,24 @@ pub(super) enum Pending {
         ids: Vec<u64>,
         action: Move,
     },
+}
+
+impl Pending {
+    /// Something is missing for it, and no yes.
+    pub(super) fn wants_a_detail(&self) -> bool {
+        matches!(
+            self,
+            Self::Setup(_)
+                | Self::Shortcut(_)
+                | Self::DesktopName(_)
+                | Self::When(_)
+                | Self::Town(_)
+                | Self::WhichNumber(..)
+                | Self::Name(_)
+                | Self::Tree(_)
+                | Self::Blank(_)
+        )
+    }
 }
 
 pub(super) struct Turn {
@@ -581,6 +576,14 @@ pub(super) struct Turn {
     /// The model in the cloud that said it.
     pub cloud: Option<String>,
     pub things: Things,
+    /// Pictures that were looked at for it and lie somewhere else.
+    pub looked_at: Vec<PathBuf>,
+    /// Where it is kept, when it is.
+    pub message: Option<i64>,
+    /// A question with the steps to its answer, as the model here read them.
+    pub(super) as_read: Option<super::read_here::AsRead>,
+    /// How much of it the model here has room for.
+    pub(super) stays_here: std::cell::Cell<super::read_here::Stays>,
 }
 
 /// How TalkOS is set right now, for whatever shows it.
@@ -656,11 +659,6 @@ pub struct Assistant {
     pub(super) opens_in: String,
     /// What was asked, in full also when it was only a button or a number.
     pub(super) asked_for: String,
-    /// The sentence that this is about, when it is one that they made up
-    /// themselves and that isn't Bash.
-    pub(super) whole: Option<String>,
-    /// What didn't open, because the sentence wants something else with it.
-    pub(super) stays_closed: Option<String>,
     /// What opens goes to another desktop, and they stay on this one.
     pub(super) opens_elsewhere: bool,
     /// Something was started, and its window isn't there yet.
@@ -671,8 +669,6 @@ pub struct Assistant {
     pub(super) has_read: bool,
     /// The question that something was read for.
     pub(super) reads_for: Option<String>,
-    /// A question that no manual answered.
-    pub(super) not_in_manuals: Option<String>,
     /// This sign-in was looked at.
     pub(super) signed_in: bool,
     /// Started at the sign-in, and no window was there yet: what, why and
@@ -682,35 +678,13 @@ pub struct Assistant {
     pub(super) opens_next: VecDeque<Todo>,
     /// When someone said something last, and since when they were away before.
     pub(super) last_here: Option<chrono::DateTime<chrono::Local>>,
-    pub(super) way: super::front::Way,
     /// The model read it already, and this is what it made of it.
     pub(super) settled: bool,
-    /// Whether an answer in words gets a few words up front instead of the whole
-    /// list.
-    pub(super) lean: bool,
     /// What came out of the sum that was just asked.
     /// And how many lines ago that was.
     last_sum: Option<(f64, u8)>,
-    /// What the line before was read as.
-    pub(super) did_before: Option<String>,
-    /// They asked for help with something bigger, and this answer talks it
-    /// through.
-    pub(super) helping: bool,
-    /// And that is one job on this computer, which he can do for them.
-    pub(super) about_a_job: bool,
-    /// What they said was read as talk, so no rule turns the answer around.
-    pub(super) is_talk: bool,
     /// What the model read last, so that nobody asks it twice.
     pub(super) was_read: Option<String>,
-    /// What was taken for something was read together with what came before it.
-    pub(super) came_after: bool,
-    /// It was read by itself since, and means something else then.
-    pub(super) only_there: bool,
-    /// Wordings to read once more by themselves, when nobody waits. Those that
-    /// mean the same then are kept.
-    pub(super) to_read_alone: Vec<(String, String)>,
-    /// Since when no model was there to read what they say.
-    pub(super) unread: Option<std::time::Instant>,
     /// Words in the window that got others, and at which question that was.
     pub(super) relabelled: Option<(&'static crate::core::theme::Shown, usize)>,
     pub(super) asked_so_far: usize,
@@ -757,25 +731,14 @@ pub struct Assistant {
     pub(super) because: RefCell<Option<String>>,
     /// This answer was about something he did, and is no deed itself.
     pub(super) told_why: bool,
-    /// What "it" stood for in the request that is being answered.
-    pub(super) stood_for: Option<String>,
-    /// What we are talking about, and what we were before that.
-    pub(super) subject: Option<Subject>,
-    /// The answer that is being given is about one of the backups.
-    pub(super) kept_now: std::cell::Cell<Option<super::kept::Kept>>,
-    pub(super) subject_before: Option<Subject>,
-    /// A request is being tried by what its words stand for.
-    pub(super) sensing: bool,
-    /// What came second when a guess was made, for who says no to the first.
-    pub(super) next_best: Option<String>,
-    /// What it may have meant, not sure enough to do it.
-    pub(super) hunch: Option<String>,
     /// Files and folders they have in front of them.
     pub(super) at_hand: super::at_hand::AtHand,
+    /// Pictures for the next thing that they say.
+    pub(super) brought: Vec<super::reply::InSight>,
+    /// They stand beside what is said right now, so it is about them.
+    pub(super) with_words: bool,
     /// What was let go over the window or the taco.
     pub(super) dropped: Option<super::dropped::Dropped>,
-    /// How requests were read for their meaning.
-    pub(super) meanings: super::nearest::Meanings,
     /// That Ubuntu runs without add-ons was said since the start.
     told_about_add_ons: std::cell::Cell<bool>,
     /// Whether the greeting asked to see the terminal, and still waits.
@@ -795,6 +758,8 @@ pub struct Assistant {
     pub(super) pictures_found: Option<super::get_picture::Shown>,
     /// The same, when it was offered just before this.
     pub(super) may_look_up: Option<looked_up::Wanted>,
+    /// The encyclopedia had it, or asked which one was meant.
+    pub(super) was_there: bool,
     /// The updates run, or did a moment ago.
     pub(super) keeps_house: bool,
     pub(super) has_seen_the_house: bool,
@@ -821,21 +786,13 @@ pub struct Assistant {
     /// What was just said in their own words, and what I took it for. Kept
     /// for good when the next thing they say doesn't object.
     pub(super) took_it_for: Option<(String, String)>,
-    /// The kind of guess that the last answer went by, or asked about.
-    pub(super) guess_of: Option<String>,
-    /// Why he asked, or didn't, for the answer that is on its way.
-    pub(super) decided: Option<Reason>,
-    /// He asked what to do for words that he doesn't know, and said that he
-    /// will remember it.
-    pub(super) will_remember: bool,
+    /// What "again" stood for in the request that is being answered.
+    pub(super) stood_for: Option<String>,
     /// What he just did, until the next line shows whether it was wanted.
     pub(super) shaky: Option<super::frustrated::Shaky>,
     /// The row about it, while it can still be put right.
     pub(super) went_wrong: Option<i64>,
     pub(super) frustrations: Frustrations,
-    /// A look at the whole sentence said that it wants an answer, and nothing
-    /// done.
-    pub(super) only_asks: bool,
     /// "Make the background blue", while I asked which one.
     pub(super) asked_which_background: Option<String>,
     /// The same, while I asked "did you mean".
@@ -859,12 +816,36 @@ pub struct Assistant {
     pub(super) scopes: Option<Option<&'static str>>,
     /// How long a window may take to come.
     pub patience: std::time::Duration,
+    /// How long a question waits to be read for its meaning.
+    pub waits_for_meaning: std::time::Duration,
     /// The player that was heard last, by its name on the bus.
     pub(super) last_player: RefCell<Option<String>>,
     /// Chats for which the model here had no name.
     pub(super) no_name_for: std::collections::HashSet<i64>,
     /// What was made of their numbers last, for "show me how".
     pub(super) last_worked: Option<super::lookups::LastWorked>,
+    /// What of older chats may go where.
+    pub(super) old_talk: old_talk::OldTalk,
+    /// The chat that may go to the cloud without a question each time.
+    pub(super) goes_along_in: Option<Option<i64>>,
+    /// When the model here gave no answer although it should have.
+    pub(super) failed_here: Option<Instant>,
+    /// They just told him to do something, so whoever answers may do it.
+    pub(super) may_do: bool,
+    /// It was told that this is only a question, and wants to do it all the
+    /// same. Then it is put to them.
+    pub(super) insists: bool,
+    /// New versions of files, until this chat is over.
+    pub(super) drafts: Vec<tempfile::TempDir>,
+    /// What goes into the file that is about to be made.
+    pub(super) to_write_in: Option<String>,
+    /// The commands of the answer that is being worked on.
+    pub(super) open_job: Option<super::work::Job>,
+    /// Pictures that the question at hand is about, when they didn't come with
+    /// it.
+    pub(super) to_look_at: Vec<PathBuf>,
+    /// Pictures that were made small already, for whoever looks again.
+    pub(super) small_copies: RefCell<Vec<(PathBuf, String)>>,
     /// Chats were looked through for names that are only buttons.
     pub(super) looked_for_buttons: bool,
     /// The settings as they were when they were last put on the timeline.
@@ -876,8 +857,6 @@ pub struct Assistant {
     pub(super) data_before: Option<my_data::What>,
     /// When the updates that run right now were last done before.
     pub(super) cut_short: Option<chrono::DateTime<chrono::Local>>,
-    /// Someone's own words for a request are being followed.
-    pub(super) following: bool,
     /// The chat that is going on is a private one, and this was before it.
     pub(super) private: Option<super::private_chat::Private>,
     pub(super) canon: CanonResolver,
@@ -941,49 +920,30 @@ impl Assistant {
             deeds: Vec::new(),
             because: RefCell::default(),
             told_why: false,
-            stood_for: None,
-            subject: None,
-            kept_now: std::cell::Cell::new(None),
-            subject_before: None,
-            sensing: false,
-            hunch: None,
-            next_best: None,
             at_hand: super::at_hand::AtHand::default(),
+            brought: Vec::new(),
+            with_words: false,
             dropped: None,
             asked_about: std::cell::Cell::new(None),
             opens_in: String::new(),
             asked_for: String::new(),
-            whole: None,
-            stays_closed: None,
             opens_elsewhere: false,
             on_its_way: false,
             read_in_part: false,
             has_read: false,
             reads_for: None,
-            not_in_manuals: None,
             signed_in: false,
             late: Vec::new(),
             opens_next: VecDeque::new(),
             last_here: None,
             relabelled: None,
-            way: Default::default(),
             settled: false,
-            lean: false,
             last_sum: None,
-            did_before: None,
-            helping: false,
-            about_a_job: false,
-            is_talk: false,
             was_read: None,
-            came_after: false,
-            only_there: false,
-            to_read_alone: Vec::new(),
-            unread: None,
             asked_so_far: 0,
             in_a_shortcut: false,
             no_meaning: None,
             away_since: None,
-            meanings: super::nearest::Meanings::default(),
             told_about_add_ons: std::cell::Cell::new(false),
             asked_for_the_terminal: std::cell::Cell::new(None),
             about_timers: None,
@@ -994,6 +954,7 @@ impl Assistant {
             pictures_found: None,
             page_read: None,
             may_look_up: None,
+            was_there: false,
             keeps_house: false,
             has_seen_the_house: false,
             said_its_new: std::cell::Cell::new(false),
@@ -1007,13 +968,10 @@ impl Assistant {
             known: RefCell::default(),
             in_the_hello: std::cell::Cell::new(None),
             took_it_for: None,
-            guess_of: None,
-            decided: None,
-            will_remember: false,
+            stood_for: None,
             shaky: None,
             went_wrong: None,
             frustrations,
-            only_asks: false,
             asked_which_background: None,
             offered: None,
             suggested: suggest::Suggested::default(),
@@ -1026,15 +984,25 @@ impl Assistant {
             cut_off: None,
             scopes: None,
             patience: launch::PATIENCE,
+            waits_for_meaning: std::time::Duration::from_secs(3),
             last_player: RefCell::default(),
             no_name_for: Default::default(),
             last_worked: None,
+            old_talk: Default::default(),
+            goes_along_in: None,
+            failed_here: None,
+            may_do: false,
+            insists: false,
+            drafts: Vec::new(),
+            to_write_in: None,
+            open_job: None,
+            to_look_at: Vec::new(),
+            small_copies: RefCell::default(),
             looked_for_buttons: false,
             why_about: None,
             data_subject: None,
             data_before: None,
             noted: settings.clone(),
-            following: false,
             cut_short: None,
             private: None,
             settings,
@@ -1116,15 +1084,40 @@ impl Assistant {
             .join("\n")
     }
 
-    /// The last things said, oldest first: what the person said, and what Paco
-    /// answered.
+    /// The last things said, oldest first: what the person said, what Paco
+    /// answered, and what was shown with it. Out of what is kept, because what
+    /// he has in mind of a long chat is only a summary of it.
     pub fn so_far(&self, most: usize) -> Vec<Said> {
+        let mut all = match self.is_private() {
+            true => self.in_mind(),
+            false => self.this_chat(),
+        };
+        // Stopped before it had an answer.
+        all.retain(|said| !said.answer.is_empty() || !said.things.is_empty());
+        let mut last = all.split_off(all.len().saturating_sub(most));
+        // Of the oldest ones only the end, when there is very much of it.
+        let mut room = ROOM_FOR_OUTPUT;
+        for said in last.iter_mut().rev() {
+            let long = said.things.output.as_ref().map_or(0, String::len);
+            if long > room {
+                let output = said.things.output.as_deref().unwrap_or_default();
+                said.things.output = Some(last_lines(output, SHOWN_LINES));
+            }
+            room = room.saturating_sub(long);
+        }
+        bash_or_talk::mark(&mut last, &(self.parts.apps)());
+        last
+    }
+
+    /// What was said, as he has it in mind.
+    pub(super) fn in_mind(&self) -> Vec<Said> {
         let mut all: Vec<Said> = Vec::new();
         for turn in &self.turns {
             let at = Some(turn.at);
             match turn.role {
                 "user" => all.push(Said {
                     asked: turn.text.clone(),
+                    brought: turn.things.pictures.clone(),
                     at,
                     ..Said::default()
                 }),
@@ -1145,11 +1138,7 @@ impl Assistant {
                 _ => {}
             }
         }
-        // Stopped before it had an answer.
-        all.retain(|said| !said.answer.is_empty());
-        let mut last = all.split_off(all.len().saturating_sub(most));
-        bash_or_talk::mark(&mut last, &(self.parts.apps)());
-        last
+        all
     }
 
     /// A short hello, and whether there is something in it that has to be
@@ -1405,7 +1394,7 @@ impl Assistant {
             // "End day" is an order, and "Mary Jane" isn't one.
             // "It's too dark" is no name either.
             || ((start == 0 || name == name.to_lowercase())
-                && (slips::any_everyday_word(name) || name.split(' ').any(sense::is_known)))
+                && slips::any_everyday_word(name))
             || apps::kind_of(name).is_some()
             || crate::core::desktop::gnome::settings_page(&name.to_lowercase()).is_some()
             || (self.parts.apps)().iter().any(|app| {
@@ -1523,7 +1512,6 @@ impl Assistant {
         if let Some(key) = keys::in_text(text) {
             return self.handle_secret(session, &key, progress);
         }
-        let text = without_a_slip(text);
         if text.is_empty() {
             return Reply::say(self.greeting());
         }
@@ -1534,6 +1522,7 @@ impl Assistant {
                 &format!("input_received cmd=\"{}\"", text.replace('"', "'")),
             );
         }
+        self_test::someone_asks();
         self.note_own_changes();
         if self.has_to_read && !self.by_menu {
             if let Err(e) = self.update_files() {
@@ -1543,6 +1532,9 @@ impl Assistant {
         self.someone_is_here();
         self.asked_so_far += 1;
         self.was_read = None;
+        self.brain.said_yes = self
+            .goes_along_in
+            .is_some_and(|chat| chat == self.conversation);
         self.parts.journal.chat = self.conversation;
         self.see_if_it_went_wrong(text);
         let accepted = self.what_it_meant(text);
@@ -1559,6 +1551,12 @@ impl Assistant {
         let read = bash_or_talk::read_here(text, &(self.parts.apps)());
         let is_bash = read != Read::Talk;
         self.kept_request = !about_a_chat && !self.by_menu && (is_bash || !is_housekeeping(text));
+        let took = which_button(text, &session.choices).map(|one| one.label.clone());
+        if let Some(label) = &took {
+            self.they_took(label);
+        }
+        let left_out = !self.kept_request && !self.by_menu;
+        let this_chat = self.conversation;
         if self.kept_request {
             self.remember("user", text, false);
         }
@@ -1568,7 +1566,7 @@ impl Assistant {
             self.ran.borrow_mut().clear();
         }
         // A yes, a number or a correction is about what was asked before it.
-        let corrects = self.corrects(text) || matches!(session.pending, Some(Pending::Meant(_)));
+        let corrects = self.corrects(text);
         let of_its_own = self.kept_request
             && confirmation(text).is_none()
             && pick(text, &session.choices).is_none()
@@ -1586,15 +1584,11 @@ impl Assistant {
         self.settled = accepted.is_some() || a_button && session.pending.is_none();
         let changes = self.open_changes();
         self.made = None;
+        self.stood_for = None;
         self.may_look_up = self.to_look_up.take();
         if self.may_look_up.is_some() {
             self.offered_to_look_up.clone_from(&self.may_look_up);
         }
-        let came_up = self.at_hand.came_up;
-        self.stood_for = None;
-        self.hunch = None;
-        self.next_best = None;
-        self.only_asks = false;
         self.cut_off = None;
         self.brain.answered = None;
         // What went wrong in the background has nothing to do with this one.
@@ -1607,29 +1601,15 @@ impl Assistant {
         self.read_in_part = false;
         self.has_read = false;
         let chat = self.conversation;
-        let only_asks = !is_bash && of_its_own && !was_asked && self.only_wants_to_know(text);
-        let made_up = !is_bash && of_its_own && !was_asked && !a_button && !only_asks;
-        self.whole = made_up.then(|| text.to_string());
-        self.stays_closed = None;
-        let (reply, reached) = hands_off::while_asked(only_asks, || {
-            let so = only_asks && !self.needs_reading(session, text);
-            let so = so.then(|| self.what_is_so(text)).flatten();
-            so.unwrap_or_else(|| self.answer(session, text, progress))
-        });
-        let reply = match (reached, self.stays_closed.take()) {
-            (true, _) => self.by_what_is_so(session, text, progress),
-            (false, Some(name)) => self.wants_something_with_it(session, text, &name, progress),
-            (false, None) => reply,
-        };
-        self.whole = None;
+        let reply = self.answer(session, text, progress);
         let reply = match self.to_install.take() {
             Some(path) => self.install_this(session, &path, progress),
             None => reply,
         };
         if self.conversation != chat {
             session.cwd = session.start.clone();
+            self.drafts.clear();
         }
-        let reply = self.go_by_the_hunch(session, text, reply, progress);
         let reply = self.offer_the_model(session, text, reply);
         let reply = self.with_a_way_out(reply);
         let reply = match self.by_menu {
@@ -1639,13 +1619,10 @@ impl Assistant {
         if self.has_read {
             self.reads_for = Some(text.to_string());
         }
-        let mut reply = self.with_something_to_see(session, text, reply, progress);
+        let mut reply = self.with_something_to_see(text, reply);
         if let Some((said, meant)) = accepted.filter(|_| reply.ok && !reply.missed) {
-            // "The other one" stands for something else each time, unless it
-            // means the same by itself.
-            match asking::leans_on_the_last(&said) {
-                true => self.to_read_alone.push((said, meant)),
-                false => self.pick_up(&said, &meant, How::Yes),
+            if !asking::leans_on_the_last(&said) {
+                self.pick_up(&said, &meant, How::Yes);
             }
         }
         // Also where a model only worked out what was meant: that is what the
@@ -1654,7 +1631,6 @@ impl Assistant {
             reply.source = self.brain.answered.take().unwrap_or_default();
         }
         let whole = self.stood_for.take().unwrap_or_else(|| text.to_string());
-        let about = whole.clone();
         let now = self.open_changes();
         if now < changes {
             self.it_was_taken_back(text);
@@ -1677,13 +1653,8 @@ impl Assistant {
         if of_its_own {
             self.before = Some(Before {
                 text: whole.clone(),
-                said: (whole != text).then(|| text.to_string()),
-                missed: reply.missed,
                 changed: now > changes,
                 made: None,
-                nothing: reply.missed
-                    || self.acted.as_ref().is_none_or(|acted| acted.text != whole),
-                nth: self.asked_so_far,
             });
         } else if let Some(before) = self.before.as_mut().filter(|_| !corrects) {
             // The answer to a question finished it, or it was taken back.
@@ -1744,8 +1715,6 @@ impl Assistant {
         }
         self.note_own_changes();
         self.note_what_is_shown(&reply);
-        let shown = (self.at_hand.came_up > came_up).then(|| self.at_hand.name());
-        self.now_about(&about, &reply, shown.flatten());
 
         // A yes or a number belongs to what was asked before it.
         let before = self.deeds.last().filter(|_| was_asked && !of_its_own);
@@ -1763,17 +1732,30 @@ impl Assistant {
             reply.aloud.get_or_insert_default();
         }
         reply.to_bash = matches!(read, Read::Bash { .. });
+        reply.took = took;
         if let Some(talk) = &mut reply.talk {
             bash_or_talk::mark(talk, &(self.parts.apps)());
         }
         self.in_few_words(&mut reply);
         self.speak(&mut reply);
         let another_chat = std::mem::take(&mut self.from_another_chat);
+        let there = std::mem::take(&mut self.old_talk.written_there);
         let private = match self.this_chat_goes_along() {
             // What he knows about them isn't part of that, nor an older chat.
-            true => another_chat || self.learned.is_said_in(&reply.text),
+            // What was written over there is known there.
+            true => {
+                let theirs = reply.about_them || self.learned.is_said_in(&reply.text);
+                !there && (another_chat || theirs)
+            }
             false => reply.details.is_some() || !reply.evidence.is_empty(),
         };
+        // What the AI answered it goes on from, also when that was a list of
+        // chats. "Delete that one?" has its name in it, and is about to go.
+        let goes_on = reply.source != Source::BuiltIn && !reply.asks;
+        if left_out && goes_on && self.conversation == this_chat {
+            self.remember("user", text, false);
+            self.kept_request = true;
+        }
         if self.kept_request {
             let message = self.remember("assistant", &reply.with_its_credit(), private);
             if let Source::Cloud(model) = &reply.source {
@@ -1803,13 +1785,7 @@ impl Assistant {
 
     /// The one last place before an answer is shown. Marks, an empty box of
     /// code or nothing at all is no answer, wherever it came from.
-    fn with_something_to_see(
-        &mut self,
-        session: &mut Session,
-        text: &str,
-        reply: Reply,
-        progress: OnProgress,
-    ) -> Reply {
+    fn with_something_to_see(&self, text: &str, reply: Reply) -> Reply {
         let other = reply.details.is_some()
             || reply.talk.is_some()
             || reply.secret.is_some()
@@ -1827,16 +1803,7 @@ impl Assistant {
                 ..reply
             };
         }
-        // Once more, by looking or doing.
-        let job = match might_be_an_order(text) {
-            true => Job::new(text),
-            false => Job::question(text),
-        };
-        let again = self.work_on(session, job, progress);
-        match has_something_to_see(&again.text) && (again.ok || again.asks) {
-            true => again,
-            false => self.not_done(text),
-        }
+        self.not_done(text)
     }
 
     /// Nothing came of it, as far as what ran in this turn says so too.
@@ -1975,7 +1942,11 @@ impl Assistant {
         match meval::eval_str(expression) {
             Ok(value) if value.is_finite() => {
                 self.last_sum = Some((value, 0));
-                Reply::say(Marks::here().write(value))
+                let written = Marks::here().write(value);
+                Reply::say(match crate::core::calc::fraction::of(expression) {
+                    Some(fraction) => t!("engine.a_fraction", fraction = fraction, value = written),
+                    None => written,
+                })
             }
             Ok(_) => Reply::sorry(t!("engine.that_has_no_answer_something_is")),
             Err(_) => Reply::sorry(t!("engine.i_couldnt_make_sense_of_that")),
@@ -1991,74 +1962,38 @@ impl Assistant {
         reply
     }
 
-    /// "Talk os" is me, however it is written, where that makes it something I
-    /// can do. A file may be called that as well.
-    pub(super) fn with_my_name_in_one_word(&self, text: &str) -> Option<String> {
-        let at = text.to_ascii_lowercase().find("talk os")?;
-        let end = at + "talk os".len();
-        let whole = !text[end..].starts_with(char::is_alphanumeric)
-            && !text[..at].ends_with(char::is_alphanumeric);
-        let joined = [&text[..at], "talkos", &text[end..]].concat();
-        let helps = !self.does_that_in_so_many_words(text) && self.knows(&joined);
-        (whole && helps).then_some(joined)
-    }
-
     pub(super) fn answer(
         &mut self,
         session: &mut Session,
         text: &str,
         progress: OnProgress,
     ) -> Reply {
-        let in_one_word = self.with_my_name_in_one_word(text);
-        let text = in_one_word.as_deref().unwrap_or(text);
-        // Only right after it. Later the model sees what was said.
-        let last = self.last_sum.take().filter(|_| session.pending.is_none());
-        if let Some((last, ago)) = last {
-            if let Some(sum) = sum_goes_on(text, last) {
-                return self.calculate(&sum);
-            }
-            // One other thing in between, and it still goes on from there.
-            self.last_sum = (ago < 1).then_some((last, ago + 1));
-        }
         if let Some(reply) = self.by_shortcut(session, text, progress) {
             return reply;
         }
-        if session.pending.is_none() {
-            if let Some(ask) = preferences::word_for_word(text) {
-                return self.change_setting(&ask);
-            }
-        }
-        if let Some(reply) = self.how_it_was_worked_out(text) {
+        // He isn't told of it, so no AI could make anything of it.
+        if let Some(reply) = self.about_the_self_test(session, text) {
             return reply;
         }
-        if let Some(reply) = self.teaches(session, text, progress) {
+        if let Some(yes) = old_talk::may_it_go(text) {
+            return self.old_talk_may_go(session, yes, progress);
+        }
+        if let Some(asked) = goes_along::for_this_chat(session, text) {
+            self.goes_along_in = Some(self.conversation);
+            return self.after_going_along(session, &asked, true, progress);
+        }
+        if let Some(reply) = self.in_words_of_theirs(session, text, progress) {
             return reply;
+        }
+        let bare_yes = !self.has_tools() && confirmation(text).is_some();
+        if !bare_yes && self.is_for_the_ai(session, text) {
+            return match self.has_tools() {
+                true => self.straight_to_the_ai(session, text, progress),
+                false => self.without_an_ai(session, text, progress),
+            };
         }
         if let Some((_, ago)) = &mut self.last_taught {
             *ago += 1;
-        }
-        if session.pending.is_none() {
-            if let Some(yes) = goes_along::understand(text) {
-                return self.asks_before_the_cloud(yes);
-            }
-            if let Some(reply) = self.asks_into_a_closed_one(text) {
-                return reply;
-            }
-        }
-        // The buttons of the frustration log, in their own words.
-        if let Some(reply) = self.about_frustrations(text) {
-            return reply;
-        }
-        let needs_reading = self.needs_reading(session, text);
-        if session.pending.is_none() && !self.in_a_shortcut && !needs_reading {
-            // Keys that are pressed together come before words that are typed.
-            let bare = unwrapped(text).map(|(bare, _)| bare);
-            if let Some(wish) = hot_keys::understand(bare.as_deref().unwrap_or(text)) {
-                return self.hot_keys(session, wish);
-            }
-            if let Some(wish) = self.wants_a_shortcut(text) {
-                return self.do_with_shortcuts(session, wish);
-            }
         }
         let answers_a_question = session.pending.is_some();
         let later = std::mem::take(&mut session.later);
@@ -2070,212 +2005,70 @@ impl Assistant {
                 session.pending = None;
                 return self.bash(session, &script, progress);
             }
-            Read::Without { script, program } if !answers_a_question => {
-                return self.no_such_program(session, &script, &program);
-            }
             Read::Talk
                 if !answers_a_question
                     && confirmation(text).is_none()
-                    && bash_or_talk::is_one_word(text) =>
+                    && bash_or_talk::is_one_word(text)
+                    && bash_or_talk::runs_alone(text) =>
             {
                 // There is a program called `sam`, and people are called Sam.
-                let is_me = self.first_words
-                    && self.first_name(text).is_some()
-                    && (!slips::has_their_words() || slips::is_a_name(text));
-                let program = !is_me && bash_or_talk::runs_alone(text);
-                if program && !self.knows(text) && !self.is_an_app(text) {
+                let is_me = self.first_words && self.first_name(text).is_some();
+                if !is_me && !self.knows(text) && !self.is_an_app(text) {
                     return self.bash(session, text, progress);
                 }
             }
-            Read::Talk if !answers_a_question && text.lines().count() > 1 => {
-                if let Some(reply) = self.about_a_pasted_log(session, text) {
-                    return reply;
-                }
-            }
-            Read::Talk if !answers_a_question && what_follows(text).is_some() => {
-                if let Some(reply) = self.about_what_follows(session, text, progress) {
-                    return reply;
-                }
-            }
-            Read::About { ask, script } => {
-                session.pending = None;
-                return self.about_a_script(session, &ask, &script, progress);
-            }
             _ => {}
         }
-        if !self.pressed && session.pending.is_none() {
-            if let Some(reply) = self.at_first_sight(session, text, progress) {
-                session.choices = reply.choices.clone();
-                return reply;
-            }
+        if let Some(reply) = self.answered(session, text, progress) {
+            return match later.is_empty() {
+                true => reply,
+                false => self.the_rest(session, later, text, reply, progress),
+            };
         }
-        // No rule comes before this one, unless it takes in every word.
-        if needs_reading {
-            if let Some(reply) = self.read_whole(session, text, progress) {
-                return reply;
-            }
+        // Something else said instead of an answer drops the rest.
+        if answers_a_question {
+            session.pending = None;
+            return self.answer(session, text, progress);
         }
-        // Letter by letter as it was written, so before any slip is mended.
-        if let Some(wish) = typed_in::understand(text) {
-            return self.type_it_in(session, wish);
-        }
-        // About something he did, whatever it was about. Before any word in it
-        // leads somewhere else, and with the slips taken out: it only looks.
-        let as_meant = || slips::likeliest(text).and_then(|t| did_that::understand(&t));
-        if let Some(asked) = did_that::understand(text).or_else(as_meant) {
-            let reply = self.why_i_did_that(&asked);
-            return self.still_asking(session, reply);
-        }
-        if let Some(asked) = did_that::asks_what_he_did(text) {
-            let reply = self.what_i_just_did(&asked);
-            return self.still_asking(session, reply);
-        }
-        if (answers_a_question || self.offered.is_some()) && did_that::asks_what_for(text) {
-            if let Some(reply) = self.why_i_ask() {
-                return self.still_asking(session, reply);
-            }
-        }
-        if let Some(reply) = self.go_ahead(session, text, progress) {
-            return reply;
-        }
-        // Every word of it is about their desktops, so nothing below takes it
-        // apart or looks for a file in it.
-        if !answers_a_question {
-            if let Some(reply) = self.desktops(session, text, progress) {
-                return reply;
-            }
-        }
-        if !answers_a_question && !self.pressed && pick(text, &session.choices).is_none() {
-            // Slips of the finger go first, so everything below reads what
-            // was meant.
-            if let Some(mended) = self.without_slips(text) {
-                self.whole = self.whole.take().map(|_| mended.clone());
-                return self.as_mended(session, &mended, progress);
-            }
-        }
-        if !answers_a_question {
+        // "Swap desktop 1 and desktop 2" is one thing.
+        if !self.is_about_desktops(text) {
             if let Some(asks) = asks::split(text, &(self.parts.apps)()) {
                 return self.one_by_one(session, asks, progress);
             }
         }
-        // Before a plain "undo", which takes the last change whatever it was.
-        // What names one thing and one place for it is no way back, whatever
-        // was changed last: "put the network icon back in the menu".
-        let plain_undo = match exactly(text) {
-            Some(Intent::PutBack(PutBack::Last)) => true,
-            Some(_) => false,
-            None => !is_known_exactly(text) || again::understand(text).is_some(),
-        };
-        if !answers_a_question && !self.pressed && plain_undo {
-            if let Some(reply) = self.back_to_before(session, text) {
-                return reply;
-            }
+        self.do_the_order(session, text, progress)
+    }
+
+    /// The very words that they taught him, or that led there before.
+    fn in_words_of_theirs(
+        &mut self,
+        session: &mut Session,
+        text: &str,
+        progress: OnProgress,
+    ) -> Option<Reply> {
+        if self.is_of_his_own() || session.pending.is_some() {
+            return None;
         }
-        // A time in it makes it something for later. Whoever can only do it now
-        // never gets it.
-        if !answers_a_question && reading::of(text).is_none() {
-            if let Some(reply) = self.for_a_time_i_didnt_get(text) {
-                return reply;
-            }
+        let way = self.their_words_for(text)?;
+        let reply = self.as_settled(session, &way, progress);
+        if !self.is_private() {
+            self.learned.was_used(text);
         }
-        // Something else said instead of an answer drops the rest.
-        let go_on = answers_a_question && !later.is_empty() && !is_built_in(text);
-        let reply = self.first_answer(session, text, progress);
-        if go_on {
-            return self.the_rest(session, later, text, reply, progress);
-        }
-        if !reply.missed || answers_a_question || runner::stopping() {
-            return reply;
-        }
-        // The name of a program that could be here, and no word at all.
-        if bash_or_talk::is_one_word(text) && bash_or_talk::could_be_had(text) {
-            return self.no_such_program(session, text, text);
-        }
-        if let Some(reply) = self.as_other_words(session, text, progress) {
-            return reply;
-        }
-        // A model reads through a slip that the rules couldn't, and finds the
-        // thing I can do behind words that I don't know.
-        if !self.only_asks && (slips::likeliest(text).is_some() || might_be_an_order(text)) {
-            if let Some(reply) = self.as_understood_by_model(session, text, progress) {
-                return reply;
-            }
-        }
-        if let Some(reply) = self.settings_page_for(text) {
-            return reply;
-        }
-        if self.goes_on_talking(text) {
-            let talk = self.chat(session, text, progress);
-            if talk.ok {
-                return talk;
-            }
-        }
-        progress(Progress::Doing(t!("engine.looking_further").into()));
-        let further = self.work_on(session, Job::after_a_miss(text, &reply.text), progress);
-        // Its own miss says it better than a job that got nowhere.
-        if further.ok || further.asks {
-            further
-        } else {
-            reply
-        }
+        Some(reply)
     }
 
     fn is_an_app(&self, name: &str) -> bool {
         matches!(apps::find(&(self.parts.apps)(), name), Found::One(_))
     }
 
-    /// "Where do I find the main valve?" in the middle of a talk about a tap is
-    /// part of that talk, and not about a file. The model still says when it
-    /// would have to look here.
-    fn goes_on_talking(&self, text: &str) -> bool {
-        let mut said = self.turns.iter().rev().filter(|t| t.role == "user");
-        let was_talk = said.nth(1).is_some_and(|before| before.sent.is_some());
-        let low = text.to_lowercase();
-        let theirs = low.split_whitespace().any(|w| ["my", "our"].contains(&w));
-        was_talk && ends_open(text) && !theirs && !is_about_the_computer(text)
-    }
-
-    /// What can only be read in the light of what was said or done before.
-    fn after_what_was_before(
+    /// The answer to whatever is open: a question, an offer of the greeting or
+    /// the number of a button. `None` when they say something else.
+    fn answered(
         &mut self,
         session: &mut Session,
         text: &str,
         progress: OnProgress,
     ) -> Option<Reply> {
-        if let Some(any) = self.another_of_any(text) {
-            if let Some(reply) = self.play_any(session, any, progress) {
-                return Some(reply);
-            }
-        }
-        if let Some(wish) = self.another_suggestion(text) {
-            return Some(self.suggest(session, wish, progress));
-        }
-        if let Some(before) = self.the_desktop_before(text) {
-            return Some(self.place(before));
-        }
-        if self.only_smaller_again(text) {
-            return Some(self.place(place::Place::To("as-it-was")));
-        }
-        if let Some(reply) = self.move_what_is_there(session, text, progress) {
-            return Some(reply);
-        }
-        // "I meant the folder" has a step of its own further down.
-        if meant::correction(text).is_none() {
-            if let Some(reply) = self.put_right_in_their_words(session, text, true, progress) {
-                return Some(reply);
-            }
-        }
-        self.roughly_meant(text)
-            .or_else(|| self.half_understood(session, text, progress))
-    }
-
-    pub(super) fn first_answer(
-        &mut self,
-        session: &mut Session,
-        text: &str,
-        progress: OnProgress,
-    ) -> Reply {
-        let before = self.data_before;
         let asked_in_the_greeting = self.asked_for_the_terminal.get() == Some(true);
         if asked_in_the_greeting {
             self.asked_for_the_terminal.set(Some(false));
@@ -2291,7 +2084,7 @@ impl Assistant {
             let said = picked.as_deref().unwrap_or(text);
             session.pending = None;
             if let Some(reply) = self.first_model(session, needs, said) {
-                return reply;
+                return Some(reply);
             }
         }
         self.has_seen_the_news();
@@ -2300,7 +2093,7 @@ impl Assistant {
         if let Some(offer) = self.in_the_hello.take() {
             match offer.answered(text) {
                 Some(whole) if offer.is_left_alone(whole) => {
-                    return Reply::say(t!("engine.okay"));
+                    return Some(Reply::say(t!("engine.okay")));
                 }
                 Some(whole) if offer == super::untouched::Offer::Care => {
                     let every_day = whole == offer.answers()[0];
@@ -2309,13 +2102,13 @@ impl Assistant {
                         false => Housekeeping::AskFirst,
                     };
                     let wish = housekeeping::Wish::Set(Which::All, how);
-                    return self.housekeeping(session, wish, progress);
+                    return Some(self.housekeeping(session, wish, progress));
                 }
                 Some(whole)
                     if offer == super::untouched::Offer::LessMemory
                         && whole == offer.answers()[0] =>
                 {
-                    return self.keep_less_in_memory(session, progress);
+                    return Some(self.keep_less_in_memory(session, progress));
                 }
                 Some(whole) if offer == super::untouched::Offer::Tidy => {
                     let how = match whole == offer.answers()[0] {
@@ -2326,32 +2119,21 @@ impl Assistant {
                         Which::These(vec![update_rows::Part::CleanUp]),
                         how,
                     );
-                    return self.housekeeping(session, wish, progress);
+                    return Some(self.housekeeping(session, wish, progress));
                 }
-                Some(whole) => return self.answer(session, whole, progress),
+                Some(whole) => return Some(self.as_settled(session, whole, progress)),
                 None => {}
             }
         }
         if let Some(reply) = self.about_my_list(session, text, progress) {
-            return reply;
-        }
-        if session.pending.is_none() {
-            if let Some(reply) = self.heard_about_a_to_do(session, text) {
-                return reply;
-            }
-        }
-        if session.pending.is_none() && just_happened::points_right_at_it(text) {
-            if let Some(reply) = self.about_what_just_happened(session, text, progress) {
-                return reply;
-            }
+            return Some(reply);
         }
         if session.pending.is_some() {
             if let Some(reply) = self.answer_later(text) {
                 session.pending = None;
-                return reply;
+                return Some(reply);
             }
         }
-        let will_remember = std::mem::take(&mut self.will_remember);
         if let Some(pending) = session.pending.take() {
             // The number of a button is that button.
             let picked = session
@@ -2364,31 +2146,35 @@ impl Assistant {
             // A no is read before anything else, wherever it stands in it.
             let answer = match self.what_was_answered(session, &pending, text) {
                 Answer::Clear(answer) => Some(answer),
-                Answer::AskAgain => return ask_again(session, pending),
-                Answer::Off => return Reply::say(voice::left_alone()),
+                Answer::AskAgain => return Some(ask_again(session, pending)),
+                Answer::Off => return Some(Reply::say(voice::left_alone())),
                 Answer::Else => None,
             };
             match answer {
                 None if matches!(pending, Pending::Setup(_)) => {
                     if let Pending::Setup(name) = pending {
-                        return self.setup(session, &name, Wish::Is(setups::split_list(text)));
+                        return Some(self.setup(
+                            session,
+                            &name,
+                            Wish::Is(setups::split_list(text)),
+                        ));
                     }
                 }
                 None if matches!(pending, Pending::DesktopName(_)) => {
                     if let Pending::DesktopName(number) = pending {
-                        return self.name_desktop_as_said(number, text);
+                        return Some(self.name_desktop_as_said(number, text));
                     }
                 }
                 None if matches!(pending, Pending::Shortcut(_)) => {
                     if let Pending::Shortcut(words) = pending {
-                        return self.make_a_shortcut(&words, text.trim());
+                        return Some(self.make_a_shortcut(&words, text.trim()));
                     }
                 }
                 None if matches!(pending, Pending::When(_)) => {
                     let said = pick(text, &session.choices).unwrap_or_else(|| text.to_string());
                     if let Pending::When(draft) = pending {
                         if let Some(reply) = self.answer_when(session, draft, &said) {
-                            return reply;
+                            return Some(reply);
                         }
                     }
                 }
@@ -2397,7 +2183,7 @@ impl Assistant {
                         == "just this once" =>
                 {
                     if let Pending::Look(ask) = pending {
-                        return self.look_once(session, &ask, progress);
+                        return Some(self.look_once(session, &ask, progress));
                     }
                 }
                 _ if matches!(pending, Pending::DeleteChats(_))
@@ -2410,12 +2196,12 @@ impl Assistant {
                         }
                         let mut reply = self.delete_chats(&doomed, false);
                         reply.text.push_str(t!("engine.from_now_on_one_chat_goes"));
-                        return reply;
+                        return Some(reply);
                     }
                 }
                 _ if matches!(pending, Pending::DeleteChats(_)) && text == "yes, everything" => {
                     if let Pending::DeleteChats(doomed) = pending {
-                        return self.delete_chats(&doomed, true);
+                        return Some(self.delete_chats(&doomed, true));
                     }
                 }
                 None if matches!(pending, Pending::Town(_))
@@ -2425,7 +2211,7 @@ impl Assistant {
                     && text.split_whitespace().count() <= 5 =>
                 {
                     if let Pending::Town(ask) = pending {
-                        return self.town(session, text, ask);
+                        return Some(self.town(session, text, ask));
                     }
                 }
                 None if matches!(pending, Pending::WhichNumber(..))
@@ -2433,37 +2219,7 @@ impl Assistant {
                 {
                     let number = episodes::number_in(text);
                     if let (Pending::WhichNumber(group, play), Some(number)) = (pending, number) {
-                        return self.it_is_number(session, &group, *play, number, progress);
-                    }
-                }
-                None if matches!(pending, Pending::Meant(_)) && !is_a_way_out(text) => {
-                    let picked = pick(text, &session.choices);
-                    let explained = match meant::correction(text) {
-                        Some(meant::Correction::Meant(whole)) => Some(whole),
-                        _ => None,
-                    };
-                    // "Say it another way, and I'll remember it." With a
-                    // question they went on to something else.
-                    let promised = will_remember && !super::front::only_asks_all_along(text);
-                    let surely = picked.is_some() || explained.is_some() || promised;
-                    let whole = explained.or(picked).unwrap_or_else(|| text.to_string());
-                    if let Pending::Meant(before) = pending {
-                        let before = self.before.take().unwrap_or(Before {
-                            text: before,
-                            ..Before::default()
-                        });
-                        return self.do_what_was_meant(session, &before, &whole, surely, progress);
-                    }
-                }
-                // "Make it 3 gigs": the same job, only not quite as it was
-                // shown. No yes was given yet, so it is shown anew.
-                None if matches!(pending, Pending::Job(_))
-                    && says_how(text)
-                    && !is_a_way_out(text)
-                    && !self.knows(text) =>
-                {
-                    if let Pending::Job(job) = pending {
-                        return self.work_on(session, job.but(text), progress);
+                        return Some(self.it_is_number(session, &group, *play, number, progress));
                     }
                 }
                 // The next thing said is the name, or the place.
@@ -2473,7 +2229,7 @@ impl Assistant {
                     && text.split_whitespace().count() <= 8 =>
                 {
                     let said = pick(text, &session.choices).unwrap_or_else(|| text.to_string());
-                    return self.make(session, answered(pending, &said));
+                    return Some(self.make(session, answered(pending, &said)));
                 }
                 None if matches!(pending, Pending::Blank(_))
                     && !is_a_way_out(text)
@@ -2481,20 +2237,21 @@ impl Assistant {
                 {
                     let said = pick(text, &session.choices).unwrap_or_else(|| text.to_string());
                     if let Pending::Blank(start) = pending {
-                        return self.answer(session, &format!("{start}{said}"), progress);
+                        let whole = format!("{start}{said}");
+                        return Some(self.as_settled(session, &whole, progress));
                     }
                 }
                 _ if matches!(pending, Pending::Size)
                     && resolution::keeps_the_size(text).is_some() =>
                 {
                     let keep = resolution::keeps_the_size(text).unwrap_or_default();
-                    return self.keep_the_size(keep);
+                    return Some(self.keep_the_size(keep));
                 }
                 _ if matches!(pending, Pending::SeeTerminal) => {
                     let picked = pick(text, &session.choices);
                     let text = picked.as_deref().unwrap_or(text);
                     if let Some(see) = commands::answer(text) {
-                        return self.see_the_terminal(see);
+                        return Some(self.see_the_terminal(see));
                     }
                 }
                 // A bare yes to "the trash, or for good?" is the one that can
@@ -2504,37 +2261,37 @@ impl Assistant {
                     let said = picked.as_deref().unwrap_or(text);
                     let which = yes_or_no::trash_or_gone(said, &session.question);
                     let Pending::Remove(removes, trashes) = pending else {
-                        return Reply::say(voice::left_alone());
+                        return Some(Reply::say(voice::left_alone()));
                     };
                     match which {
                         yes_or_no::Which::Gone => {
                             let mut removes = removes;
                             removes.for_good = true;
-                            return self.run_plan(session, &removes, progress);
+                            return Some(self.run_plan(session, &removes, progress));
                         }
                         yes_or_no::Which::Trash => {
-                            return self.run_plan(session, &trashes, progress)
+                            return Some(self.run_plan(session, &trashes, progress))
                         }
                         yes_or_no::Which::Neither => {
-                            return Reply::say(t!("engine.okay_nothing_is_deleted"))
+                            return Some(Reply::say(t!("engine.okay_nothing_is_deleted")))
                         }
                         yes_or_no::Which::Unclear => {
-                            return ask_again(session, Pending::Remove(removes, trashes))
+                            return Some(ask_again(session, Pending::Remove(removes, trashes)))
                         }
                         yes_or_no::Which::Other => {}
                     }
                 }
-                Some(answer) => return self.settle(session, pending, answer, progress),
+                Some(answer) => return Some(self.settle(session, pending, answer, progress)),
                 // "Back up before every update" is no other wish. It joins the
                 // update that waits for a yes, and nothing is asked twice.
                 None if matches!(&pending, Pending::Plan(plan) if snapshots::is_an_update(plan)) => {
                     let picked = pick(text, &session.choices);
                     let said = picked.as_deref().unwrap_or(text);
                     let Pending::Plan(plan) = pending else {
-                        return Reply::say(voice::left_alone());
+                        return Some(Reply::say(voice::left_alone()));
                     };
                     if snapshots::understand(said) == Some(snapshots::Wish::BeforeUpdates(true)) {
-                        return self.on_and_then_update(session, plan, progress);
+                        return Some(self.on_and_then_update(session, plan, progress));
                     }
                 }
                 // While the box is open, someone may ask where keys come from.
@@ -2543,13 +2300,16 @@ impl Assistant {
                     let picked = pick(text, &session.choices);
                     let text = picked.as_deref().unwrap_or(text);
                     match understand(text) {
-                        Some(Intent::Key(wish)) => return self.about_key(session, wish),
+                        Some(Intent::Key(wish)) => return Some(self.about_key(session, wish)),
+                        Some(Intent::SearchKey(wish)) => {
+                            return Some(self.about_search_key(session, wish))
+                        }
                         _ => session.pending = None,
                     }
                 }
                 // "Delete it?" "Keep it."
                 None if resolution::only_keep(text) => {
-                    return self.settle(session, pending, Confirmation::No, progress);
+                    return Some(self.settle(session, pending, Confirmation::No, progress));
                 }
                 // Anything else is a new request, and the old one is dropped.
                 None => self.log("INFO", "pending request dropped"),
@@ -2557,21 +2317,20 @@ impl Assistant {
         } else {
             match confirmation(text) {
                 // Nothing was asked, so there is nothing to guess.
-                None if resolution::only_keep(text) => return Reply::say(voice::yes_to_what()),
-                Some(Confirmation::No) => {
-                    let about = self.about_what_was_done(session, text, progress);
-                    return about.unwrap_or_else(|| Reply::say(t!("engine.okay")));
+                None if resolution::only_keep(text) => {
+                    return Some(Reply::say(voice::yes_to_what()))
                 }
+                Some(Confirmation::No) => return Some(Reply::say(t!("engine.okay"))),
                 Some(_) if self.may_look_up.is_some() => {
                     if let Some(reply) = self.about_looking_up(session, "look it up", progress) {
-                        return reply;
+                        return Some(reply);
                     }
                 }
                 // It is done, and they are glad: no reason to take it back.
                 Some(_)
                     if !session.choices.is_empty() && session.choices.iter().all(takes_it_back) =>
                 {
-                    return Reply::say(t!("engine.okay"));
+                    return Some(Reply::say(t!("engine.okay")));
                 }
                 // One button is an offer, and this takes it.
                 Some(_)
@@ -2579,69 +2338,97 @@ impl Assistant {
                         || session.choices.iter().any(|c| c.say == "no") =>
                 {
                     let only = session.choices.remove(0).say;
-                    return self.press(session, &only, progress);
+                    return Some(self.press(session, &only, progress));
                 }
                 // I did ask, in my own words, and a yes goes on from there.
                 Some(_) if self.asked_in_talk == Some(self.asked_so_far - 1) => {
-                    return self.chat(session, text, progress)
+                    return Some(self.without_an_ai(session, text, progress))
                 }
-                Some(_) if self.asked_last() => return Reply::say(t!("voice.what_will_it_be")),
-                Some(_) => return Reply::say(voice::yes_to_what()),
+                Some(_) if self.asked_last() => {
+                    return Some(Reply::say(t!("voice.what_will_it_be")))
+                }
+                Some(_) => return Some(Reply::say(voice::yes_to_what())),
                 None => {}
-            }
-        }
-        // What waited for an answer got something new instead. It is read as
-        // anything else that they say.
-        let unread = self.was_read.as_deref() != Some(text);
-        if unread && self.needs_reading(session, text) {
-            if let Some(reply) = self.read_whole(session, text, progress) {
-                return reply;
             }
         }
         // The number on a button is that button, whatever was talked about
         // before it.
         if let Some(say) = numbered(text, &session.choices) {
             session.choices.clear();
-            return self.press(session, &say, progress);
+            return Some(self.press(session, &say, progress));
         }
         let slipped = text.trim().parse().is_ok_and(|n: usize| n > 0 && n < 30);
         let talking = self.asked_in_talk == Some(self.asked_so_far.saturating_sub(1));
         if slipped && session.pending.is_none() && session.choices.len() > 1 && !talking {
             let count = session.choices.len();
-            return Reply {
+            return Some(Reply {
                 choices: std::mem::take(&mut session.choices),
                 ..Reply::ask_back(t!("engine.only_so_many", count = count))
-            };
+            });
         }
         if session.pending.is_none() && !is_known_exactly(text) {
             if let Some(say) = session.earlier_button(text) {
-                return self.answer(session, &say, progress);
+                return Some(self.press(session, &say, progress));
             }
+        }
+        // The greeting asked, and this is the first thing said after it.
+        if asked_in_the_greeting {
+            if let Some(see) = commands::answer(text) {
+                return Some(self.see_the_terminal(see));
+            }
+        }
+        None
+    }
+
+    /// One order that says all there is to say, from a tool, a button, the menu
+    /// or a phrase of theirs.
+    pub(super) fn do_the_order(
+        &mut self,
+        session: &mut Session,
+        text: &str,
+        progress: OnProgress,
+    ) -> Reply {
+        let before = self.data_before;
+        if let Some(ask) = preferences::word_for_word(text) {
+            return self.change_setting(&ask);
+        }
+        if let Some(reply) = self.how_it_was_worked_out(text) {
+            return reply;
+        }
+        if let Some(yes) = goes_along::understand(text) {
+            return self.asks_before_the_cloud(yes);
+        }
+        if let Some(reply) = self.asks_into_a_closed_one(text) {
+            return reply;
+        }
+        // The buttons of the frustration log, in their own words.
+        if let Some(reply) = self.about_frustrations(text) {
+            return reply;
+        }
+        if !self.in_a_shortcut {
+            // Keys that are pressed together come before words that are typed.
+            let bare = unwrapped(text).map(|(bare, _)| bare);
+            if let Some(wish) = hot_keys::understand(bare.as_deref().unwrap_or(text)) {
+                return self.hot_keys(session, wish);
+            }
+            if let Some(wish) = self.wants_a_shortcut(text) {
+                return self.do_with_shortcuts(session, wish);
+            }
+        }
+        if let Some(wish) = typed_in::understand(text) {
+            return self.type_it_in(session, wish);
+        }
+        if let Some(asked) = did_that::understand(text) {
+            return self.why_i_did_that(&asked);
+        }
+        if let Some(asked) = did_that::asks_what_he_did(text) {
+            return self.what_i_just_did(&asked);
         }
         if let Some(reply) = self.desktops(session, text, progress) {
             return reply;
         }
-        if !self.pressed {
-            if let Some(reply) = self.after_what_was_before(session, text, progress) {
-                return reply;
-            }
-        }
-        if is_a_hello(text) {
-            let reply = Reply::say(self.greeting());
-            return match self.asked_for_the_terminal.get() {
-                Some(true) => self.ask_for_the_terminal(session, Reply::say(t!("engine.hey_2"))),
-                _ => reply,
-            };
-        }
         if let Some(wish) = self.timer_wish(text) {
             return self.timers(session, wish);
-        }
-        // The greeting asked, and this is the first thing said after it.
-        // A hello has no numbers beside what can be picked.
-        if asked_in_the_greeting && text.trim().parse::<u32>().is_err() {
-            if let Some(see) = commands::answer(text) {
-                return self.see_the_terminal(see);
-            }
         }
         let bare = unwrapped(text).map(|(bare, _)| bare);
         if let Some(wish) = commands::understand(bare.as_deref().unwrap_or(text)) {
@@ -2654,16 +2441,6 @@ impl Assistant {
             }
         }
         let in_the_menu = self.by_menu && self.pressed;
-        if !in_the_menu {
-            if let Some(reply) = self.about_what_was_done(session, text, progress) {
-                return reply;
-            }
-        }
-        if self.settings.voice.speak && self.speaker.was_just_heard() {
-            if let Some(to) = cloud_voice::only_louder(text) {
-                return self.act(session, Intent::Voice(VoiceWish::Loud(to)), progress);
-            }
-        }
         if let Some(wish) = save_it::understand(text) {
             if let Some(reply) = self.save_a_copy(wish) {
                 return reply;
@@ -2672,9 +2449,6 @@ impl Assistant {
         // Undo goes back through everything, one step at a time.
         if !is_plain_undo(text) && !in_the_menu {
             if let Some(reply) = self.about_what_was_dropped(session, text, progress) {
-                return reply;
-            }
-            if let Some(reply) = self.about_what_is_kept(session, text) {
                 return reply;
             }
             if let Some(reply) = self.about_a_web_page(session, text, progress) {
@@ -2693,37 +2467,12 @@ impl Assistant {
                 session.choices = reply.choices.clone();
                 return reply;
             }
-            if let Some(reply) = self.about_the_subject(session, text, progress) {
-                return reply;
-            }
         }
         if let Some(reply) = self.about_their_ways(text) {
             return reply;
         }
         if let Some(reply) = self.about_looking_up(session, text, progress) {
             return reply;
-        }
-        if let Some(what) = meant::correction(text) {
-            if let Some(reply) = self.put_it_right(session, what, progress) {
-                return reply;
-            }
-        }
-        if let Some(reply) = self.put_right_in_their_words(session, text, false, progress) {
-            return reply;
-        }
-        // Words that were explained once, unless they lead to each other.
-        if !self.following && !in_the_menu {
-            let theirs = self.learned.wants(text);
-            if let Some(whole) = theirs.filter(|whole| !whole.eq_ignore_ascii_case(text)) {
-                self.whole = None;
-                self.following = true;
-                let reply = self.answer(session, &whole, progress);
-                self.following = false;
-                return reply;
-            }
-        }
-        if let Some(yes) = goes_along::understand(text) {
-            return self.asks_before_the_cloud(yes);
         }
         if let Some(yes) = reads_at_once::may_offer_the_cloud(text) {
             return self.offers_the_cloud(yes);
@@ -2746,15 +2495,6 @@ impl Assistant {
         if let Some(list) = session.behind.take().filter(|_| text == running::SHOW) {
             return Reply::say(voice::here_it_is()).details(list);
         }
-        if let Some(reply) = self.why_it_went_away(session) {
-            return reply;
-        }
-        if understand(text).is_none() && self.asks_why_that_failed() {
-            return self.explain_failure(session, false, progress);
-        }
-        if self.asks_about_what_is_shown(text) {
-            return self.explain(session, What::Last, progress);
-        }
         if let Some(name) = self.first_name(text).filter(|_| self.first_words) {
             let reply = self.learn(session, Lesson::CallMe(name));
             if let Some(reply) = self.set_up_the_model(session, &reply.text, progress) {
@@ -2773,7 +2513,7 @@ impl Assistant {
         }
         if let Some(picked) = pick(text, &session.choices) {
             session.choices.clear();
-            return self.answer(session, &picked, progress);
+            return self.press(session, &picked, progress);
         }
         // Only right after it, and once more after that.
         let last = self
@@ -2839,7 +2579,8 @@ impl Assistant {
                 return reply;
             }
         }
-        if let Some(wish) = suggest::understand(text) {
+        let wish = || self.another_suggestion(text);
+        if let Some(wish) = suggest::understand(text).or_else(wish) {
             return self.suggest(session, wish, progress);
         }
         if let Some(wish) = firewall::understand(text) {
@@ -2887,10 +2628,6 @@ impl Assistant {
                 Err(reply) => *reply,
             };
         }
-        if let Some(one) = self.a_paper_they_mean(text) {
-            session.results = vec![one.clone()];
-            return self.read_documents(session, text, vec![one], progress);
-        }
         if let Some(which) = said_before::understand(text) {
             return self.said_before(which);
         }
@@ -2934,6 +2671,9 @@ impl Assistant {
             if let Some(reply) = self.resolution(session, &wish) {
                 return reply;
             }
+        }
+        if installers::finishes_later(text) {
+            return Reply::say(t!("installers.fine_later"));
         }
         if let Some(wish) = installers::understand(text) {
             return self.installers(session, &wish, text, progress);
@@ -2995,7 +2735,7 @@ impl Assistant {
             Some(places::Wish::WhatIsInTheTrash) => return self.show_trash(false),
             Some(places::Wish::LostAFile) => return self.show_trash(true),
             Some(places::Wish::EmptyTheTrash) if text.trim() != EMPTY_THE_TRASH => {
-                return self.first_answer(session, EMPTY_THE_TRASH, progress);
+                return self.do_the_order(session, EMPTY_THE_TRASH, progress);
             }
             _ => {}
         }
@@ -3003,10 +2743,6 @@ impl Assistant {
             if let Some(reply) = self.open_in_parts(&parts) {
                 return reply;
             }
-        }
-        // Words from another kind of computer, where they lead to something.
-        if let Some(here) = super::elsewhere::certain(text).filter(|here| self.knows(here)) {
-            return self.first_answer(session, &here, progress);
         }
         if let Some(wish) = speaks::understand(text) {
             return self.speak_a_language(wish);
@@ -3098,12 +2834,17 @@ impl Assistant {
         if let Some(wish) = pieces::understand(bare.as_deref().unwrap_or(text)) {
             return match wish {
                 pieces::Wish::TimeOrClock if self.clock_is_there() => {
-                    self.answer(session, "what time is it", progress)
+                    self.do_the_order(session, "what time is it", progress)
                 }
                 wish => self.pieces(wish),
             };
         }
         if let Some(to) = browser::understand(text) {
+            if let browser::To::Search(words, None) = &to {
+                if let Some(told) = self.told_from_the_web(words, false, progress) {
+                    return told;
+                }
+            }
             return self.browse(&to);
         }
         if let Some(wish) = open_key::understand(bare.as_deref().unwrap_or(text)) {
@@ -3207,46 +2948,14 @@ impl Assistant {
             }
         }
         if let Some(intent) = intent {
-            // A long request that names no real folder says more than I heard.
-            let misheard = match &intent {
-                Intent::FindFiles(FileRequest {
-                    folder: Some(folder),
-                    ..
-                }) => text.split_whitespace().count() > 7 && self.folder(folder).is_none(),
-                _ => false,
-            };
-            if let Some(better) = self.second_opinion(text, &intent) {
-                return self.as_mended(session, &better, progress);
-            }
-            // One word of a long sentence isn't enough to switch something.
-            if matches!(intent, Intent::System(_)) && !self.sensing && !self.agrees(text, &intent) {
-                if let Some(reply) = self.as_understood_by_model(session, text, progress) {
-                    return reply;
-                }
-                self.hunch = intent.in_words();
-                let unsure = Reply::missed(t!("engine.im_not_sure_what_you_meant"));
-                return self.go_by_the_hunch(session, text, unsure, progress);
-            }
-            if !misheard {
-                return self.act(session, intent, progress);
-            }
-            return self.work_on(session, Job::new(text), progress);
-        }
-        if let Some(other) = opposite::turned_round(bare.as_deref().unwrap_or(text)) {
-            self.stood_for = other.in_words();
-            return self.act(session, other, progress);
-        }
-        // "Again" and "real quick" change nothing about what it is. Read with
-        // them, only a guess would be left, and that could be another job.
-        if let Some(plain) = without_small_words(text).filter(|plain| is_built_in(plain)) {
-            return self.first_answer(session, &plain, progress);
+            return self.act(session, intent, progress);
         }
         // The same request in a politer or more careful wrapping.
         if let Some((bare, only_asks)) = unwrapped(text).filter(|(bare, _)| is_built_in(bare)) {
             if only_asks {
                 return Reply::say(t!("engine.yes_i_can")).choice(t!("engine.do_it"), bare);
             }
-            return self.first_answer(session, &bare, progress);
+            return self.do_the_order(session, &bare, progress);
         }
         if let Some(lesson) = self.learned.notice(text) {
             return self.learn(session, lesson);
@@ -3258,134 +2967,12 @@ impl Assistant {
         if about::asks_which_version(text) {
             return Reply::say(which_version()).for_anyone();
         }
-        if let Some(reply) = self.as_other_words(session, text, progress) {
-            return reply;
-        }
-        self.no_known_request(session, text, progress)
-    }
-
-    /// None of the rules knows it. Then it is a question, a wish in other
-    /// words, or talk.
-    pub(super) fn no_known_request(
-        &mut self,
-        session: &mut Session,
-        text: &str,
-        progress: OnProgress,
-    ) -> Reply {
-        if let Some(reply) = self.told_before(text) {
-            return reply;
-        }
-        if let Some(reply) = self.about_what_just_happened(session, text, progress) {
-            return reply;
-        }
-        if !is_about_the_computer(text) {
-            if let Some(reply) = self.known_from_media(text) {
-                return reply;
-            }
-            if let Some(reply) = self.read_before(text) {
-                return reply;
-            }
-        }
-        if let Some(answer) = self.canon_answer(text) {
-            self.data_subject = my_data::is_about(text);
-            return Reply::say(self.with_where_it_runs(answer)).for_anyone();
-        }
-        // How TalkOS works is known. A model would guess.
-        match self.about(text) {
-            Some(About::Known(answer)) => {
-                self.data_subject = my_data::is_about(text);
-                return Reply::say(self.with_where_it_runs(answer)).for_anyone();
-            }
-            // What it sees and keeps is no matter of taste: the model isn't
-            // even asked.
-            Some(About::WithCanon(_)) if my_data::asks_about_keeping(text) => {
-                return self.what_i_do_know(text)
-            }
-            Some(About::WithCanon(_)) => {
-                // "Can my boss read our chats" has an answer of its own.
-                if let Some(Near::Data(what, wants)) = self.data_near(text) {
-                    self.data_subject = Some(what);
-                    return Reply::say(self.about_their_data((what, wants))).for_anyone();
-                }
-                return self.chat_about(session, text, progress);
-            }
-            None => {}
-        }
         if let Some((name, _)) = whereis::asked(text) {
             if let Some(reply) = self.where_is(session, &name, false) {
                 return reply;
             }
         }
-        // A long wish means several things at once to a search by meaning:
-        // "take the file called ... and let it go, it has been sent". Read
-        // whole, a model says it in a few words that I know.
-        if wishes_at_length(text) && !self.only_asks {
-            if let Some(reply) = self.as_understood_by_model(session, text, progress) {
-                return reply;
-            }
-        }
-        if let Some(reply) = self.as_the_nearest(session, text, progress) {
-            return reply;
-        }
-        if settings::asks_where(text) {
-            if let Some(reply) = self.settings_page_for(text) {
-                return reply;
-            }
-        }
-        if in_manuals::may_be_in_them(text) {
-            if let Some(reply) = self.ask_the_manuals(text, progress) {
-                return reply;
-            }
-        }
-        // A question about this computer is answered by looking.
-        if asks_about_this_computer(text) {
-            return self.work_on(session, Job::question(text), progress);
-        }
-        if asks_how(text) {
-            progress(Progress::Doing(t!("engine.looking_up_how").into()));
-            if let Some(reply) = self.show_how(session, text) {
-                return reply;
-            }
-        }
-        if let Some(reply) = self.settings_page_for(text) {
-            return reply;
-        }
-        if let Some(wish) = pieces::thing_and_place(text) {
-            return self.pieces(wish);
-        }
-        // These can only mean work on files, so there is nothing to ask first.
-        if !self.only_asks && is_file_work(text) || is_an_investigation(text) {
-            return self.work_on(session, Job::new(text), progress);
-        }
-        let likely = slips::likeliest(text);
-        // A few words that ask and tell nothing are most likely an order. With
-        // a model for meanings, that was looked at above.
-        let short = self.parts.embedder.is_none()
-            && self.hunch.is_none()
-            && (2..=6).contains(&text.split_whitespace().count())
-            && !text.contains('?')
-            && !talks_or_asks(text)
-            && !only_tells(text)
-            && !is_writing(text);
-        let may_do =
-            short || might_be_an_order(text) || likely.as_deref().is_some_and(might_be_an_order);
-        if may_do && !self.only_asks && !shape::is_only_words(text) {
-            if let Some(reply) = self.as_understood_by_model(session, text, progress) {
-                return reply;
-            }
-        }
-        if let Some(reply) = self.page_instead(text).filter(|_| !self.only_asks) {
-            return reply;
-        }
-        // For a few words, asking back is quicker than talking around it.
-        if text.split_whitespace().count() <= 8 && !text.contains('?') {
-            let nothing = Reply::sorry("");
-            let reply = self.go_by_the_hunch(session, text, nothing, progress);
-            if reply.ok {
-                return reply;
-            }
-        }
-        self.chat(session, text, progress)
+        self.with_the_nearest(text, Reply::missed(t!("without_an_ai.no_such_order")))
     }
 
     // -- acting -----------------------------------------------------------
@@ -3474,7 +3061,6 @@ impl Assistant {
             Intent::Installed => when_installed(),
             Intent::Files(change) => self.change_files(session, change),
             Intent::Command(command) => self.propose_command(session, &command, progress),
-            Intent::WorkOn(goal) => self.work_on(session, Job::new(&goal), progress),
             Intent::Recipe { summary, command } => {
                 let command = self.where_it_is(command);
                 // Packing nothing makes an empty file and no complaint.
@@ -3519,6 +3105,7 @@ impl Assistant {
             Intent::AskCloud(question) => self.ask_the_cloud(session, question, progress),
             Intent::Voice(wish) => self.change_voice(session, wish, progress),
             Intent::Key(wish) => self.about_key(session, wish),
+            Intent::SearchKey(wish) => self.about_search_key(session, wish),
             Intent::Speak(on) => self.set_voice(
                 |v| v.speak = on,
                 if on {
@@ -3592,6 +3179,12 @@ impl Assistant {
             if let Pending::AnotherOne(lesson) = pending {
                 return self.keep_lesson(lesson, false);
             }
+            if let Pending::OldTalk(asked) = pending {
+                return self.after_old_talk(session, &asked, false, progress);
+            }
+            if let Pending::GoesAlong(asked) = pending {
+                return self.after_going_along(session, &asked, false, progress);
+            }
             if let Pending::SelfChange(proposal) = &pending {
                 proposal.discard();
             }
@@ -3606,19 +3199,11 @@ impl Assistant {
             }
             // No to the cloud is no to the cloud, and not to what they asked.
             if self.brain.could_do_it_here() && !self.brain.private {
-                match pending {
-                    Pending::Job(job) => {
-                        if let Some(job) = job.done_here() {
-                            return self.work_on(session, job, progress);
-                        }
-                    }
-                    Pending::Send { question, private } => {
-                        self.brain.here_this_time = true;
-                        let reply = self.finish_answer(session, question, false, private, progress);
-                        self.brain.here_this_time = false;
-                        return reply;
-                    }
-                    _ => {}
+                if let Pending::Send { question, private } = pending {
+                    self.brain.here_this_time = true;
+                    let reply = self.finish_answer(session, question, false, private, progress);
+                    self.brain.here_this_time = false;
+                    return reply;
                 }
             }
             return Reply::say(voice::left_alone());
@@ -3626,7 +3211,9 @@ impl Assistant {
         session.said_yes_to = pending.lines();
         match pending {
             Pending::SeeTerminal => self.see_the_terminal(See::Always),
-            Pending::Offered(request) => self.answer(session, &request, progress),
+            Pending::Offered(request) => self.as_settled(session, &request, progress),
+            Pending::OldTalk(asked) => self.after_old_talk(session, &asked, true, progress),
+            Pending::GoesAlong(asked) => self.after_going_along(session, &asked, true, progress),
             Pending::HotKey(combo, does) => self.take_the_key(session, combo, does),
             Pending::ReadIn(path, then) => self.read_in_after_yes(session, &path, then, progress),
             Pending::Commands(keep) => self.keep_commands(keep),
@@ -3757,14 +3344,10 @@ impl Assistant {
                 self.answer(session, &then, progress)
             }
             Pending::Write(later) => self.write_after_all(session, later),
-            Pending::Meant(before) => {
-                session.pending = Some(Pending::Meant(before));
-                Reply::ask_back(t!("engine.which_one_say_it_in_other"))
-            }
             Pending::Job(job) => {
                 let here = self.here(session);
                 let waiting = job.waiting().map(|plan| may_go_unasked(plan, &here));
-                let mut reply = self.work_on(session, *job, progress);
+                let mut reply = self.after_their_yes(session, *job, progress);
                 // Only for what came to something. A step that led nowhere is
                 // nothing to run unasked next time.
                 if let Some(may) = waiting.filter(|_| reply.ok) {
@@ -3939,31 +3522,9 @@ impl Assistant {
         plan.typed = true;
         let mut reply = self.run_plan(session, &plan, &mut |_| {});
         reply.ran = Some(command.clone());
+        // Nobody learns anything from a slip that is mended without a word.
+        reply.text = t!("engine.mended", command = command, says = reply.text);
         Some(reply)
-    }
-
-    /// "What does this do?" with a script under it. Only "run this" runs it.
-    fn about_a_script(
-        &mut self,
-        session: &mut Session,
-        ask: &str,
-        script: &str,
-        progress: OnProgress,
-    ) -> Reply {
-        let low = ask.to_lowercase();
-        let has = |any: &[&str]| {
-            low.split(|c: char| !c.is_alphanumeric())
-                .any(|w| any.contains(&w))
-        };
-        let runs = has(&["run", "execute", "try", "do"]);
-        let asks = ask.contains('?') || has(&["what", "why", "how", "explain", "does", "not"]);
-        if runs && !asks {
-            return self.bash(session, script, progress);
-        }
-        let evidence = vec![Evidence::new("the script that was pasted", script)];
-        let question = t!("engine.this_is_about_the_script_dont", ask = ask);
-        self.explain_evidence(session, &question, evidence, progress)
-            .choice(t!("engine.run_it"), format!("$ {script}"))
     }
 
     /// A command the user typed. A mistake they may not see is said first.
@@ -4366,7 +3927,7 @@ impl Assistant {
         progress(Progress::Doing(match plan.typed {
             true => t!(
                 "engine.running",
-                command = shorten(&plan.commands.join("; "), 60)
+                command = its_beginning(&plan.commands.join("; "))
             ),
             false => plan.summary.clone(),
         }));
@@ -4529,7 +4090,8 @@ impl Assistant {
         }
         let text = match (changed, output.is_empty()) {
             _ if but.is_some() => but.unwrap_or_default(),
-            (true, _) => voice::done(),
+            // What it printed may say that it didn't work, and nobody read it.
+            (true, true) => voice::done(),
             (false, true) if self.moved_to(session, plan) => {
                 return Reply::say(t!(
                     "engine.youre_in_now",
@@ -4537,7 +4099,7 @@ impl Assistant {
                 ))
             }
             (false, true) => voice::nothing_to_say(),
-            (false, false) => voice::here_it_is(),
+            (_, false) => voice::here_it_is(),
         };
         Reply::say(text).details_from_the_end(whole, SHOWN_LINES)
     }
@@ -4600,6 +4162,13 @@ impl Assistant {
                 there.by_enter = plan.by_enter;
                 there.on_a_screen = Some(t!("engine.that_program").to_string());
                 return self.propose(session, there, &mut |_| {});
+            }
+            _ if plan.typed
+                && self.has_tools()
+                && !session.looked_for
+                && bash_or_talk::could_be_said(command) =>
+            {
+                return self.straight_to_the_ai(session, command, &mut |_| {});
             }
             _ if plan.typed => match self.find_it_and_go_on(session, &record) {
                 Some(reply) => return reply,
@@ -4672,7 +4241,12 @@ impl Assistant {
 
     /// A line written like a command, for a program that isn't here. Nothing
     /// runs, because the rest of the line might.
-    fn no_such_program(&mut self, session: &mut Session, line: &str, name: &str) -> Reply {
+    pub(super) fn no_such_program(
+        &mut self,
+        session: &mut Session,
+        line: &str,
+        name: &str,
+    ) -> Reply {
         let outcome = Outcome {
             exit_code: Some(127),
             stderr: format!("bash: line 1: {name}: command not found"),
@@ -5089,93 +4663,6 @@ impl Assistant {
         self.explain_evidence(session, t!("engine.explain_this"), evidence, progress)
     }
 
-    /// A log with or without a question above or under it.
-    fn about_a_pasted_log(&mut self, session: &mut Session, text: &str) -> Option<Reply> {
-        let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-        let is_log = |line: &str| logs::read(line, said_at::now()).is_some();
-        let from = lines.iter().position(|l| is_log(l)).filter(|at| *at < 3)?;
-        let to = lines.iter().rposition(|l| is_log(l))?;
-        self.about_a_log(session, &lines[from..=to].join("\n"))
-    }
-
-    /// "What does this mean: segfault at 0": it is about what follows, whatever
-    /// happened here a moment ago.
-    fn about_what_follows(
-        &mut self,
-        session: &mut Session,
-        text: &str,
-        progress: OnProgress,
-    ) -> Option<Reply> {
-        let (ask, what) = what_follows(text)?;
-        if let Some(reply) = self.about_a_log(session, what) {
-            return Some(reply);
-        }
-        let evidence = vec![Evidence::new(t!("engine.what_you_typed"), what)];
-        session.results.clone_from(&evidence);
-        Some(self.explain_evidence(session, ask, evidence, progress))
-    }
-
-    /// "What does that mean?", "is this bad?", right under what a command
-    /// printed.
-    fn asks_about_what_is_shown(&self, text: &str) -> bool {
-        let low = text.to_lowercase();
-        let words: Vec<&str> = low
-            .split(|c: char| !(c.is_alphanumeric() || c == '\''))
-            .filter(|w| !w.is_empty())
-            .collect();
-        let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
-        let points = has(&["that", "this", "it", "these", "those", "all", "here", "any"]);
-        let about = has(&[
-            "mean",
-            "means",
-            "meaning",
-            "bad",
-            "serious",
-            "normal",
-            "worry",
-            "worried",
-            "wrong",
-            "problem",
-            "problems",
-            "trouble",
-            "okay",
-            "ok",
-            "fine",
-            "understand",
-            "english",
-            "concern",
-            "concerned",
-            "dangerous",
-            "matter",
-            "matters",
-            "important",
-        ]);
-        let asks = text.trim_end().ends_with('?')
-            || has(&[
-                "what", "what's", "whats", "is", "are", "should", "do", "does", "explain",
-            ]);
-        if !points || !about || !asks || words.len() > 12 {
-            return false;
-        }
-        let Some((said, shown)) = &self.last_answer else {
-            return false;
-        };
-        if self.verdict.as_ref() == Some(said) {
-            return true;
-        }
-        let Some(shown) = shown else {
-            return false;
-        };
-        let first = shown
-            .lines()
-            .find(|l| !l.trim().is_empty())
-            .unwrap_or_default();
-        let printed = self.commands_that_ran().pop();
-        !first.is_empty()
-            && printed
-                .is_some_and(|r| r.stdout_tail.contains(first) || r.stderr_tail.contains(first))
-    }
-
     /// Whether something is wrong, from the lines of a log.
     fn about_a_log(&mut self, session: &mut Session, text: &str) -> Option<Reply> {
         let now = said_at::now();
@@ -5321,6 +4808,9 @@ impl Assistant {
             list = list.join(" and "),
             host = host
         );
+        if self.brain.why_not_here.is_some() {
+            says = [t!("work.the_one_here_is_silent"), &says].join(" ");
+        }
         if self.brain.could_do_it_here() && !self.brain.private {
             says = [&says, t!("work.or_the_one_here")].join(" ");
         }
@@ -5346,10 +4836,6 @@ impl Assistant {
     pub(super) fn look_up(&self, command: &str) -> crate::core::exec::runner::Outcome {
         if let Some(known) = self.known.borrow().get(command) {
             return known.clone();
-        }
-        if only_asks(command) {
-            self.log("INFO", &format!("only asked, not run: {command}"));
-            return not_run();
         }
         let run = || {
             self.parts
@@ -5452,6 +4938,9 @@ impl Assistant {
         let page = place
             .trim_end_matches(" settings")
             .trim_end_matches(" preferences");
+        if let Some(panel) = self.page_called(page).filter(|_| page != place) {
+            return self.launch(&t!("engine.settings", page = panel.name), &panel.command);
+        }
         if page != place || crate::core::desktop::gnome::settings_page(page).is_some() {
             if let Some(command) = self.parts.desktop.settings_command(Some(page)) {
                 return self.launch(&t!("engine.settings", page = page), &command);
@@ -5518,6 +5007,28 @@ impl Assistant {
                 reply
             }
         }
+    }
+
+    /// A page of Ubuntu's Settings that has no short name of its own, by the
+    /// name that stands on it.
+    fn page_called(&self, page: &str) -> Option<panels::Panel> {
+        let all = (self.parts.panels)();
+        let own = all.iter().find(|one| one.name.eq_ignore_ascii_case(page));
+        match crate::core::desktop::gnome::settings_page(page) {
+            _ if own.is_some() => own.cloned(),
+            Some(_) => None,
+            None => panels::best(&all, page),
+        }
+    }
+
+    /// "Network settings" are there, on whatever page they stand.
+    pub(super) fn has_settings_for(&self, name: &str) -> bool {
+        let low = name.trim_start_matches("the ").to_lowercase();
+        let page = low.strip_suffix(" settings");
+        page.is_some_and(|page| {
+            crate::core::desktop::gnome::settings_page(page).is_some()
+                || self.page_called(page).is_some()
+        })
     }
 
     fn open_hit(&mut self, hit: &Hit) -> Reply {
@@ -5873,80 +5384,15 @@ impl Assistant {
         self.changed(&ask.setting, outcome)
     }
 
-    /// What TalkOS has no setting for still has a page in GNOME's Settings.
-    /// This one is sure of itself, and comes before a model.
-    fn settings_page_for(&mut self, text: &str) -> Option<Reply> {
-        // There is a better idea already, and it waits to be asked.
-        if self.hunch.is_some() && !settings::wants_the_page(text) {
-            return None;
-        }
-        if !self.parts.desktop.has_preferences() || !settings::may_be_one(text) {
-            return None;
-        }
-        let panels = (self.parts.panels)();
-        let panel = match settings::asks_for_a_page(text) {
-            true => panels::best(&panels, text),
-            // What a model could still set for them goes to the model first.
-            false if preferences::mentioned(text) => None,
-            // One word of a long sentence is little to go by.
-            false if text.split_whitespace().count() >= meant::LONG => None,
-            // Only a page that has the switch comes before a model, which may
-            // know something here that does it.
-            false => panels::sure(&panels, text)
-                .filter(|page| panels::fit(&panels, page, text) == panels::Fit::Holds)
-                .filter(|page| !wants_more_than(page, text)),
-        };
-        match panel {
-            Some(panel) if settings::wants_the_page(text) => Some(self.open_page(&panel, text)),
-            Some(panel) => self.offer_the_page(&panel, text),
-            None if settings::names_settings(text) => {
-                let open = self.parts.desktop.settings_command(None)?;
-                Some(self.launch("Settings", &open))
-            }
-            None => None,
-        }
-    }
-
-    /// The page to end at when nothing else could do it.
-    pub(super) fn page_instead(&mut self, text: &str) -> Option<Reply> {
-        if self.hunch.is_some() && !settings::wants_the_page(text) {
-            return None;
-        }
-        if !self.parts.desktop.has_preferences() || !settings::may_be_one(text) {
-            return None;
-        }
-        let panel = panels::best(&(self.parts.panels)(), text)?;
-        match settings::wants_the_page(text) {
-            true => Some(self.open_page(&panel, text)),
-            false => self.offer_the_page(&panel, text),
-        }
-    }
-
-    /// They want something done, and one word of it led to a page. That is good
-    /// for an offer, and opening it unasked would be something else.
-    fn offer_the_page(&mut self, panel: &panels::Panel, text: &str) -> Option<Reply> {
-        let name = &panel.name;
-        match panels::fit(&(self.parts.panels)(), panel, text) {
-            // A plain order for something on that page, and I can't do it.
-            panels::Fit::Holds
-                if might_be_an_order(text) && !self.only_asks && !wants_more_than(panel, text) =>
-            {
-                Some(self.open_page(panel, text))
-            }
-            panels::Fit::Not => Some(self.open_page(panel, text)),
-            _ => Some({
-                Reply::sorry(t!("engine.no_switch_for_that_yet", name = name)).choice(
-                    t!("engine.open_that_page"),
-                    t!("engine.open_the_settings_for", name = name),
-                )
-            }),
-        }
-    }
-
     /// Open the page that has what was asked for. Where no page has it, that is
     /// what I say, with what I can do about the same thing.
     pub(super) fn open_page(&mut self, panel: &panels::Panel, asked: &str) -> Reply {
         let name = &panel.name;
+        // Whether the switch is really there is for whoever knows that page. A
+        // page that they ask for by its name just opens.
+        if self.has_tools() && !settings::wants_the_page(asked) {
+            return Reply::sorry(t!("tools.only_a_page", name = name));
+        }
         let says = match panels::fit(&(self.parts.panels)(), panel, asked) {
             panels::Fit::Holds => {
                 t!("engine.i_cant_change_that_one_myself", name = name)
@@ -6019,7 +5465,7 @@ impl Assistant {
         let says = [outcome.says.as_str(), also.as_deref().unwrap_or_default()].join(" ");
         let says = says.trim();
         if outcome.set.is_empty() && back.is_none() {
-            return Reply::say(says);
+            return Reply::so_already(says);
         }
         if let Some(clock) = outcome.set.iter().find(|set| is_the_clock(set)) {
             self.counts_to_24 = clock.after.contains("24h");
@@ -6601,6 +6047,17 @@ impl Assistant {
         }
     }
 
+    /// The same as facts, for whoever puts them into an answer.
+    pub(super) fn health_facts(&mut self) -> String {
+        let checked = self.check_the_computer();
+        let parts = self.each_part(&checked);
+        let wrong = match checked.wrong.is_empty() {
+            true => t!("health.nothing_wrong").to_string(),
+            false => t!("health.wrong", list = checked.wrong.join("; ")),
+        };
+        [wrong, parts].join("\n")
+    }
+
     /// "Is anything wrong with my computer?", from what the system reports.
     fn health(&mut self) -> Reply {
         let checked = self.check_the_computer();
@@ -6673,8 +6130,7 @@ impl Assistant {
                 names = many.join(", ")
             )),
         }
-        let disks =
-            self.run_quietly("df -P -l -x tmpfs -x squashfs -x overlay -x devtmpfs -x efivarfs");
+        let disks = self.run_quietly(super::trouble::WHAT_FILLS_UP);
         if disks.success() {
             looked.push("the disks");
         }
@@ -7488,61 +6944,6 @@ impl Assistant {
 
     // -- memory -----------------------------------------------------------
 
-    /// What was said before that has the words of this question in it.
-    fn recall_talk(&mut self, question: &str) -> Vec<Evidence> {
-        self.from_another_chat = true;
-        let words = telling_words(question);
-        if words.is_empty() {
-            return Vec::new();
-        }
-        if let Err(e) = self.search.index_chats(&self.parts.memory) {
-            self.log("WARN", &format!("chat index update failed: {e:?}"));
-        }
-        let scope = SearchScope {
-            sources: Some(vec![SearchSource::Chat]),
-            ..SearchScope::default()
-        };
-        let options = SearchOptions {
-            top_k: 12,
-            min_score: Some(0.12),
-        };
-        let embedder = self.parts.embedder.as_deref();
-        let found = self
-            .search
-            .find(&words.join(" "), &scope, &options, embedder);
-        let asked = question.trim();
-        found
-            .into_iter()
-            .filter_map(|hit| {
-                // Only what they said themselves counts, and the question is
-                // in there by now too.
-                let lines: Vec<&str> = hit
-                    .text
-                    .lines()
-                    .filter(|l| l.starts_with("user: ") && !l.ends_with(asked))
-                    .collect();
-                let said = lines.iter().max_by_key(|line| overlap(line, &words))?;
-                // One shared word is chance, unless there is only one.
-                (overlap(said, &words) >= words.len().min(2)).then(|| {
-                    let when = hit
-                        .time_ms
-                        .and_then(chrono::DateTime::from_timestamp_millis)
-                        .map_or_else(
-                            || "earlier".to_string(),
-                            |t| {
-                                t.with_timezone(&chrono::Local)
-                                    .format("%B %-d, %Y")
-                                    .to_string()
-                            },
-                        );
-                    let said = said.trim_start_matches("user: ");
-                    Evidence::new(format!("our chat on {when}"), shorten(said, 400))
-                })
-            })
-            .take(3)
-            .collect()
-    }
-
     pub(super) fn learn(&mut self, session: &mut Session, lesson: Lesson) -> Reply {
         let care = lesson.care();
         if !matches!(care, Care::Never) {
@@ -7618,7 +7019,9 @@ impl Assistant {
         if !shortcuts.is_empty() {
             lines.push(t!("shortcuts.yours", all = shortcuts.join("; ")));
         }
-        let reply = Reply::say(t!("engine.this_is_what_i_know_about")).details(lines.join("\n"));
+        let mut reply = Reply::say(t!("engine.this_is_what_i_know_about"));
+        reply.about_them = true;
+        let reply = reply.details(lines.join("\n"));
         let reply = match ways {
             0 => reply,
             _ => reply.choice(t!("engine.how_i_say_things"), meant::SHOW_WAYS),
@@ -7634,7 +7037,7 @@ impl Assistant {
         self.forget_matching(words)
     }
 
-    fn forget_matching(&mut self, words: &str) -> Reply {
+    pub(super) fn forget_matching(&mut self, words: &str) -> Reply {
         match self.learned.forget(words, &self.parts.memory) {
             Ok(gone) if gone.is_empty() => Reply::say(t!(
                 "engine.you_havent_told_me_anything_about",
@@ -7714,8 +7117,16 @@ impl Assistant {
                 self.log("WARN", &format!("old chats not cleaned: {e}"));
             }
             let lower = wording.to_lowercase();
-            self.turns
-                .retain(|t| !t.text.to_lowercase().contains(&lower));
+            let inside = as_in_json(&lower);
+            // What stood under an answer goes along with the next question.
+            let says_it = |turn: &Turn| {
+                let things = serde_json::to_string(&turn.things).unwrap_or_default();
+                turn.text.to_lowercase().contains(&lower) || things.to_lowercase().contains(&inside)
+            };
+            self.turns.retain(|turn| !says_it(turn));
+            for turn in &mut self.turns {
+                turn.as_read.take_if(|read| read.has(&lower));
+            }
         }
     }
 
@@ -8051,7 +7462,7 @@ impl Assistant {
     // -- talking ----------------------------------------------------------
 
     /// What the canon has on a question that none of its facts match exactly.
-    fn about(&self, text: &str) -> Option<About> {
+    pub(super) fn about(&self, text: &str) -> Option<About> {
         let settings = self.parts.memory.load_character_settings().ok()?;
         let character = self.characters.get(&settings.active_character)?;
         about::read(
@@ -8062,43 +7473,33 @@ impl Assistant {
         )
     }
 
-    fn canon_answer(&self, text: &str) -> Option<String> {
+    /// What is written about TalkOS and about him, where the question is one of
+    /// those that stand there word for word.
+    pub(super) fn canon_answer(&self, text: &str) -> Option<String> {
         let settings = self.parts.memory.load_character_settings().ok()?;
         let character = self.characters.get(&settings.active_character)?;
-        // To the project it asks about TalkOS. To someone talking to Paco it
-        // asks about Paco.
-        let asked = text.to_lowercase();
-        let text = match asked.trim_end_matches(['?', '!', '.', ' ']) {
-            "who are you" => "tell me who you are",
-            _ if about::asks_who_made_it(text) => "who invented talkos",
-            _ => text,
-        };
-        // "Paco, who are you?", "so you're Paco, right?"
         let name = character.name().to_lowercase();
-        let bare = asked.replace(',', " ");
-        let bare = bare.trim_end_matches(['?', '!', '.', ' ']);
-        let called = bare
+        let low = text.to_lowercase().replace(',', " ");
+        let low = low.trim_end_matches(['?', '!', '.', ' ']).trim();
+        // "Paco, who are you?"
+        let bare = low
             .strip_prefix(&format!("{name} "))
-            .or_else(|| bare.strip_suffix(&format!(" {name}")))
-            .map(str::trim);
-        if called == Some("who are you") {
-            return self.canon_answer("who are you");
-        }
+            .or_else(|| low.strip_suffix(&format!(" {name}")))
+            .map_or(low, str::trim);
         let canon = character.character_canon();
-        self.canon
-            .resolve(text, canon)
-            .or_else(|| self.canon.resolve(called?, canon))
+        // To the project it asks about TalkOS. To someone who talks to him it
+        // asks about him.
+        if bare == "who are you" {
+            return self.canon.resolve("tell me who you are", canon);
+        }
+        let whole = self.canon.resolve(text, canon);
+        whole.or_else(|| self.canon.resolve(bare, canon))
     }
 
-    /// For a question about what TalkOS sees or keeps that has no answer of its
-    /// own: what is certain, and that the rest isn't written down.
-    fn what_i_do_know(&mut self, text: &str) -> Reply {
-        let what = my_data::is_about(text).unwrap_or(my_data::What::All);
-        self.data_subject = Some(what);
-        let known = self.about_their_data((what, my_data::Wants::Sees));
-        Reply::say(t!("engine.i_dont_have_exactly_that_written", known = known))
-            .choice(t!("engine.what_do_you_store_2"), "what do you store?")
-            .choice(t!("engine.how_private_are_you"), "how private are you?")
+    pub(super) fn canon_for(&self, text: &str) -> Option<String> {
+        match self.about(text)? {
+            About::Known(facts) | About::WithCanon(facts) => Some(facts),
+        }
     }
 
     pub(super) fn about_their_data(&self, asked: (my_data::What, my_data::Wants)) -> String {
@@ -8120,27 +7521,6 @@ impl Assistant {
         )
     }
 
-    /// The part of the talk with the model that stays the same.
-    pub(super) fn how_to_talk(&self) -> String {
-        let mut system = self.persona();
-        system.push_str(&abilities::all_for_prompt());
-        let temper = self.parts.memory.load_character_settings();
-        system.push_str(&temper::for_the_model(&temper.unwrap_or_default()));
-        system.push_str(match self.learned.brief() {
-            Some(true) => "Answer in one or two sentences.\n",
-            Some(false) => "Answer in full, with the detail that helps.\n",
-            None => "",
-        });
-        system.push_str(&format!(
-            "When a question has two or three likely meanings, answer each in a few words: \
-             \"Mercury? The planet is ..., the metal is ...\".\n\
-             If the answer depends on this very computer, such as its date of installation, \
-             what is on it, how it is set up, how it is doing or what happened on it, then \
-             don't answer: write only the word {LOOK}, and it will be looked up.\n"
-        ));
-        system
-    }
-
     /// How this desktop writes the time, for the times beside messages.
     pub fn look_at_the_clock(&mut self) {
         let format = self.look_up("gsettings get org.gnome.desktop.interface clock-format");
@@ -8151,24 +7531,45 @@ impl Assistant {
     /// Let the model read what every question starts with, so the first one
     /// doesn't have to wait for that.
     pub fn get_ready(&self) {
-        let Some(local) = self.brain.local.clone() else {
-            return;
-        };
-        if self.brain.mode == AiMode::Cloud {
-            return;
+        if let Some(read) = self.reads_ahead() {
+            std::thread::spawn(read);
         }
-        let requests: Vec<_> = [
-            (Task::Understand, super::front::how_to_read()),
-            (Task::Chat, self.how_to_talk()),
-        ]
-        .into_iter()
-        .map(|(task, system)| self.brain.opening(task, system))
-        .collect();
-        std::thread::spawn(move || {
-            for request in requests {
-                local.prepare(request);
+    }
+
+    /// The same after a chat, for the one here that has read a lot by then.
+    pub(super) fn get_ready_again(&self) {
+        let local = self.brain.local.clone().filter(|_| self.has_tools_here());
+        if let Some(local) = local {
+            let opening = self.opening_with_tools();
+            std::thread::spawn(move || runner::quietly(|| local.prepare_again(opening)));
+        }
+    }
+
+    /// The same as something to do, for whoever wants to wait for it.
+    pub(super) fn reads_ahead(&self) -> Option<impl FnOnce() + Send + 'static> {
+        let local = self.brain.local.clone()?;
+        if self.brain.mode == AiMode::Cloud {
+            return None;
+        }
+        let request = match self.has_tools_here() {
+            true => self.opening_with_tools(),
+            false => self.brain.opening(Task::Chat, self.how_to_talk()),
+        };
+        // It gives way to whoever types. What it has read until then stays
+        // read, and in the next quiet moment it goes on from there.
+        const TRIES: usize = 20;
+        Some(move || {
+            for _ in 0..TRIES {
+                let interrupted = runner::quietly(|| {
+                    local.prepare(request.clone());
+                    runner::gives_way()
+                });
+                if !interrupted {
+                    break;
+                }
+                std::thread::sleep(Duration::from_secs(5));
             }
-        });
+        })
     }
 
     pub(super) fn persona(&self) -> String {
@@ -8189,356 +7590,15 @@ impl Assistant {
                     .map_or("the user".to_string(), |n| format!("the user, {n}"));
                 t!(
                     "engine.you_are_the_person_writing_to",
-                    build = PromptBuilder::new(character.as_ref(), &settings).build(),
+                    build = PromptBuilder::new(character.as_ref(), &settings)
+                        .with_character(self.settings.paco.character)
+                        .build(),
                     name = name,
                     user = user
                 )
             }
             None => String::new(),
         }
-    }
-
-    /// Let a model name one of the known actions. It never acts by itself.
-    /// The sentence without its slips of the finger, when that makes it one
-    /// that I know and it isn't one yet.
-    fn without_slips(&self, text: &str) -> Option<String> {
-        let likeliest = slips::likeliest(text)?;
-        if self.knows(text) {
-            return None;
-        }
-        let mended = slips::mended(text, |text| self.knows(text));
-        if let Some(mended) = &mended {
-            if !self.is_private() {
-                self.log("INFO", &format!("read as \"{mended}\""));
-            }
-        }
-        // Two requests in one: each of them has to be known.
-        mended.or_else(|| {
-            asks::split(&likeliest, &(self.parts.apps)())
-                .filter(|asks| asks.iter().all(|ask| self.knows(ask)))
-                .map(|_| likeliest)
-        })
-    }
-
-    /// The gist is clear and some of the words aren't: asked back, in words of
-    /// mine that do it.
-    fn roughly_meant(&mut self, text: &str) -> Option<Reply> {
-        if self.sensing || self.by_menu || self.following || self.stood_for.is_some() {
-            return None;
-        }
-        let request = place::roughly(text).or_else(|| suggest::roughly(text))?;
-        let settled = self.learned.wants(text).is_some()
-            || self.learned.is_known_wrong(text, request)
-            || self.corrects(text)
-            || self.knows(text)
-            || told::read(text, None).is_some();
-        if settled {
-            return None;
-        }
-        self.offered = Some((text.to_string(), request.to_string()));
-        Some(
-            Reply::did_you_mean(t!("engine.did_you_mean_2", request = request))
-                .choice(t!("engine.yes_do_that"), request),
-        )
-    }
-
-    /// What was typed with slips in it is done as it was meant. Where a wrong
-    /// guess would hurt, I say what I understood first.
-    pub(super) fn as_mended(
-        &mut self,
-        session: &mut Session,
-        mended: &str,
-        progress: OnProgress,
-    ) -> Reply {
-        if self.would_hurt(mended) {
-            return Reply::did_you_mean(t!("engine.did_you_mean", mended = mended))
-                .choice(t!("engine.yes_do_that"), mended);
-        }
-        self.stood_for = Some(mended.to_string());
-        self.answer(session, mended, progress)
-    }
-
-    /// Whether this takes something away without asking first by itself.
-    pub(super) fn would_hurt(&self, text: &str) -> bool {
-        // What "it" stands for was asked for before.
-        if pieces::understand(text).is_some() || again::understand(text).is_some() {
-            return false;
-        }
-        if chats::understand(text).is_some() {
-            return self.settings.chats.delete_without_asking && takes_away(text);
-        }
-        match exactly(text) {
-            Some(Intent::Files(FileChange::Trash { .. } | FileChange::Move { .. })) => {
-                icons::understand(text).is_none()
-            }
-            Some(
-                Intent::Forget(_)
-                | Intent::ForgetFolder(_)
-                | Intent::Command(_)
-                | Intent::Several(_)
-                | Intent::UndoSelfChange
-                | Intent::Recipe { .. },
-            ) => true,
-            // These say what they are about to do, and wait for a yes.
-            Some(Intent::Power(_) | Intent::System(_) | Intent::Change(_)) => false,
-            _ => takes_away(text) && icons::understand(text).is_none(),
-        }
-    }
-
-    /// Let a model work out what was asked. It gets what I can do, and what it
-    /// picks goes the same way as if it had been typed.
-    pub(super) fn as_understood_by_model(
-        &mut self,
-        session: &mut Session,
-        text: &str,
-        progress: OnProgress,
-    ) -> Option<Reply> {
-        if asks_what_was(text) {
-            return None;
-        }
-        // Read once is enough, and an order of his own needs no reading.
-        let was_read = self.was_read.as_deref() == Some(text);
-        if self.way != super::front::Way::Rules
-            && !was_read
-            && !self.settled
-            && !self.sensing
-            && !self.nobody_reads()
-        {
-            return self.by_the_model(session, text, progress);
-        }
-        progress(Progress::Doing(
-            t!("engine.working_out_what_you_mean").into(),
-        ));
-        let (intent, clean) = self.ask_for_an_action(text)?;
-        let clean = clean.filter(|clean| {
-            !clean.eq_ignore_ascii_case(text)
-                && self.knows(clean)
-                && !forgets_the_name(text, clean)
-                && !(sense::wants_to_be_told(text) && sense::writes(clean))
-        });
-        // The words say the same to a rule: two who agree are no guess.
-        let agreed = self.sense_of(text).map(|sense| sense.request);
-        let clean = clean.filter(|clean| !self.learned.is_known_wrong(text, clean));
-        // Two or three words out of a whole sentence are no reading of it. An
-        // order that nothing of mine is for gets worked out step by step.
-        let says_little = |clean: &String| super::fits::leaves_most(text, clean);
-        let guess = clean
-            .clone()
-            .or_else(|| intent.as_ref().and_then(Intent::in_words));
-        if guess.as_ref().is_some_and(says_little) && might_be_an_order(text) && !self.only_asks {
-            return Some(self.work_on(session, Job::new(text), progress));
-        }
-        let clean = clean.filter(|clean| !says_little(clean));
-        let writes = |request: &str| {
-            (sense::writes(request) || pieces::changes_it_all(request))
-                && !agreed
-                    .as_ref()
-                    .is_some_and(|a| a.eq_ignore_ascii_case(request))
-        };
-        let changes = |request: &str| {
-            writes(request)
-                || matches!(
-                    exactly(request),
-                    Some(Intent::System(_) | Intent::Change(_) | Intent::Power(_))
-                )
-        };
-        let request = clean
-            .clone()
-            .or_else(|| intent.as_ref().and_then(Intent::in_words))
-            .filter(|request| changes(request));
-        let wonders = |request: &String| super::fits::only_wonders(text, request);
-        if request.as_ref().is_some_and(wonders) {
-            return None;
-        }
-        // What was named is left out, so it isn't that.
-        let request = request.filter(|request| !self.leaves_out_a_name(text, request));
-        let clean = clean.filter(|clean| !self.leaves_out_a_name(text, clean));
-        if let Some(request) = request.filter(|r| writes(r) || !self.lies_near(text, r)) {
-            self.offered = Some((text.to_string(), request.clone()));
-            return Some(
-                Reply::did_you_mean(t!("engine.did_you_mean_2", request = request))
-                    .choice(t!("engine.yes_do_that"), request)
-                    .choice(t!("reply.no"), "no"),
-            );
-        }
-        // The pick has to say what the sentence says.
-        let guess = clean.clone().or_else(|| intent.as_ref()?.in_words());
-        if let Some(guess) = guess {
-            if let Some(reply) = self.better_than(session, text, &guess, progress) {
-                return Some(reply);
-            }
-        }
-        if let Some(clean) = clean {
-            let reply = self.as_mended(session, &clean, progress);
-            self.note_what_it_meant(text, &clean, &reply);
-            return Some(reply);
-        }
-        // "which time" is no answer to "move the time to the right".
-        if matches!(&intent, Some(Intent::Command(c)) if looks_up_a_word(c, text)) {
-            return None;
-        }
-        Some(match intent? {
-            // The user's own words are a better goal than a retelling.
-            Intent::WorkOn(_) => self.work_on(session, Job::new(text), progress),
-            // Told to change something, a look is the first step and never the
-            // answer.
-            Intent::Command(c) if claims::wants_a_change(text) && only_looks(&c) => {
-                self.work_on(session, Job::new(text), progress)
-            }
-            intent => {
-                let known = intent.in_words();
-                self.a_model_said_it.set(true);
-                let reply = self.act(session, intent, progress);
-                self.a_model_said_it.set(false);
-                if let Some(known) = known {
-                    self.note_what_it_meant(text, &known, &reply);
-                }
-                reply
-            }
-        })
-    }
-
-    /// The action that a model picks, and the request as it understood it.
-    fn ask_for_an_action(&mut self, text: &str) -> Option<(Option<Intent>, Option<String>)> {
-        let names: Vec<&str> = MODEL_ACTIONS.iter().map(|a| a.name).collect();
-        let question = Question {
-            task: Task::Understand,
-            messages: vec![
-                LlmChatMessage::new("system", how_to_understand()),
-                LlmChatMessage::new("user", text),
-            ],
-            schema: Some(json!({
-                "type": "object",
-                "properties": {
-                    "request": { "type": "string" },
-                    "action": { "type": "string", "enum": names },
-                    "target": { "type": "string" }
-                },
-                "required": ["request", "action", "target"]
-            })),
-            max_tokens: Some(160),
-            ..Question::with(Carries::OnlyTheirWords)
-        };
-        let answer = self.brain.ask_once(&question, false, &mut |_| {}).ok()?;
-        let choice: serde_json::Value = super::brain::json_in(&answer.text);
-        let intent = Intent::from_model(choice["action"].as_str()?, choice["target"].as_str()?);
-        let clean = choice["request"].as_str().map(|r| r.trim().to_string());
-        Some((intent, clean.filter(|c| !c.is_empty())))
-    }
-
-    /// Talk changes nothing. When it says that something was done, or is
-    /// about to be, the real thing is done instead, if there is one.
-    fn only_what_is_so(
-        &mut self,
-        session: &mut Session,
-        text: &str,
-        mut reply: Reply,
-        progress: OnProgress,
-    ) -> Reply {
-        if is_writing(text) {
-            return reply;
-        }
-        let all = claims::sentences(&reply.text);
-        // An order that is answered with "I can do that" wasn't done.
-        let acted = all.iter().any(|s| {
-            claims::reports_an_act(s) || (might_be_an_order(text) && claims::only_offers(s))
-        });
-        // "I don't know how" is no place to stop.
-        if !acted && is_told_to(text) && all.iter().any(|s| claims::gives_up(s)) {
-            self.log(
-                "INFO",
-                &format!("gave up, not said: {}", shorten(&reply.text, 200)),
-            );
-            return self.page_instead(text).unwrap_or_else(|| Reply {
-                source: reply.source,
-                took_ms: reply.took_ms,
-                ..self.not_done(text)
-            });
-        }
-        // A command that they would have to type, though I can run it.
-        let mine = match acted || wants_to_type(text) {
-            true => None,
-            false => all.iter().find_map(|s| self.could_run(s)),
-        };
-        // In a talk about Firefox "go to its settings" is what they asked for.
-        let away = |s: &str| !self.is_talk && claims::sends_away(s, text);
-        let wrong = |s: &str| away(s) || self.names_what_i_cant_find(s, text);
-        if !acted && mine.is_none() && !all.iter().any(|s| wrong(s)) {
-            return reply;
-        }
-        self.log(
-            "WARN",
-            &format!("not true, not said: {}", shorten(&reply.text, 200)),
-        );
-        if acted {
-            progress(Progress::Doing(
-                t!("engine.working_out_what_you_mean").into(),
-            ));
-            // Asked before for what looks like an order.
-            let order = might_be_an_order(text);
-            if order {
-                return self.work_on(session, Job::new(text), progress);
-            }
-            if let Some(reply) = self.as_understood_by_model(session, text, progress) {
-                return reply;
-            }
-        }
-        let left = claims::without(&reply.text, |s| {
-            unfounded(s, text)
-                || self.names_what_i_cant_find(s, text)
-                || mine.is_some() && self.could_run(s).is_some()
-        });
-        let offer = mine.and_then(|command| self.offer_to_run(session, &command, &left));
-        if let Some(offer) = offer {
-            return Reply {
-                source: reply.source,
-                took_ms: reply.took_ms,
-                ..offer
-            };
-        }
-        if left.is_empty() {
-            return Reply {
-                source: reply.source,
-                took_ms: reply.took_ms,
-                ..match only_tells(text) {
-                    true => Reply::say(t!("engine.good_to_know")),
-                    false => self.not_done(text),
-                }
-            };
-        }
-        reply.text = left;
-        reply
-    }
-
-    /// The command that a sentence tells someone to type, when I could run it.
-    fn could_run(&self, sentence: &str) -> Option<String> {
-        claims::command_to_type(sentence).filter(|c| is_a_line_of_bash(c))
-    }
-
-    /// Whoever presses it later runs it as the model's, and not as their own.
-    pub(super) fn a_model_wrote(&self, line: &str) {
-        let mut lines = self.models_lines.borrow_mut();
-        lines.push_back(line.to_string());
-        while lines.len() > 50 {
-            lines.pop_front();
-        }
-    }
-
-    /// Ask to do it myself, with what the answer said besides.
-    fn offer_to_run(&mut self, session: &mut Session, command: &str, said: &str) -> Option<Reply> {
-        let mut plan = Plan::new(
-            t!("engine.should_i_do_that_for_you"),
-            vec![command.to_string()],
-        );
-        plan.by_a_model = true;
-        let (plan, _) = self.fit(session, plan).ok()?;
-        if plan.assess().is_forbidden() {
-            return None;
-        }
-        let shown = plan.commands.join("\n");
-        let text = t!("engine.should_i_do_that_for_you_2", said = said);
-        session.pending = Some(Pending::Plan(plan.clone()));
-        Some(ask_permission(text.trim(), &plan, &self.here(session)).details(shown))
     }
 
     /// Without a model there was no answer. What would bring one is offered.
@@ -8576,28 +7636,6 @@ impl Assistant {
         }
     }
 
-    /// Whether a sentence names a button or a menu that isn't known to be
-    /// there: no app, no page of the settings, and nothing they said.
-    fn names_what_i_cant_find(&self, sentence: &str, question: &str) -> bool {
-        // Who asks for the way through an app gets what the model has read.
-        if is_writing(question) || asks_for_the_way(question) {
-            return false;
-        }
-        let names = claims::names_of_controls(sentence);
-        if names.is_empty() {
-            return false;
-        }
-        let asked = question.to_lowercase();
-        let apps = (self.parts.apps)();
-        let pages = (self.parts.panels)();
-        names.iter().any(|name| {
-            let low = name.to_lowercase();
-            !asked.contains(&low)
-                && !apps.iter().any(|app| app.name.to_lowercase() == low)
-                && !pages.iter().any(|page| page.name.to_lowercase() == low)
-        })
-    }
-
     /// The question with the conversation before it, newest first as far as it
     /// fits. What is theirs is only in there when it `stays` here.
     pub(super) fn with_what_was_said(
@@ -8609,7 +7647,7 @@ impl Assistant {
     ) -> Vec<LlmChatMessage> {
         let mut budget = self
             .brain
-            .prompt_budget()
+            .chat_budget()
             .saturating_sub(tokens(system) + tokens(extra) + tokens(text));
         let mut messages = Vec::new();
         // The question that comes before it names what is said in there.
@@ -8623,9 +7661,20 @@ impl Assistant {
                 Some(sent) if stays => sent,
                 _ => &turn.text,
             };
-            let cost = tokens(said) + 4;
+            let mut said = said.clone();
+            let mut cost = tokens(&said) + 4;
             if cost > budget {
-                break;
+                // Without the last two "make it shorter" has nothing to go on,
+                // so of those at least the beginning stays.
+                if messages.len() >= 2 || budget < LEAST_OF_A_TURN {
+                    break;
+                }
+                let room = match messages.is_empty() {
+                    true => budget * 4 / 5,
+                    false => budget,
+                };
+                said = shorten(&said, said.chars().count() * room / cost);
+                cost = room;
             }
             budget -= cost;
             messages.push(match turn.role {
@@ -8643,415 +7692,44 @@ impl Assistant {
         messages
     }
 
-    pub(super) fn chat(
-        &mut self,
-        session: &mut Session,
-        text: &str,
-        progress: OnProgress,
-    ) -> Reply {
-        if let Some(reply) = self.looks_again(session, text, progress) {
-            return reply;
-        }
-        let about = self.about(text);
-        self.chat_with(session, text, about, progress)
-    }
-
-    /// The same, about TalkOS or Paco, whatever words were used.
-    pub(super) fn chat_about(
-        &mut self,
-        session: &mut Session,
-        text: &str,
-        progress: OnProgress,
-    ) -> Reply {
-        let near = self.facts_near(text);
-        let by_word = match self.about(text) {
-            Some(About::WithCanon(facts)) => facts,
-            _ => String::new(),
-        };
-        let mut facts = self.facts_shown(&near);
-        for fact in by_word.lines().take(3) {
-            if !facts.iter().any(|f| f == fact) {
-                facts.push(fact.to_string());
-            }
-        }
-        facts.sort_by_key(|fact| !fact.starts_with("[system]"));
-        let about = (!facts.is_empty()).then(|| About::WithCanon(facts.join("\n")));
-        self.chat_with(session, text, about, progress)
-    }
-
-    fn facts_shown(&self, facts: &[String]) -> Vec<String> {
-        let character = self.parts.memory.load_character_settings().ok();
-        let character = character.and_then(|now| self.characters.get(&now.active_character));
-        character.map_or(Vec::new(), |character| {
-            about::shown(
-                facts,
-                &self.canon,
-                character.character_canon(),
-                &self.settings,
-            )
-        })
-    }
-
-    fn chat_with(
+    /// The whole chat and the skills at hand. What he then says he did is
+    /// still held against what happened.
+    pub(super) fn converse_about(
         &mut self,
         session: &mut Session,
         text: &str,
         about: Option<About>,
         progress: OnProgress,
     ) -> Reply {
-        let reply = self.talk_it_over(session, text, about, progress);
-        let reply = self.with_real_offers(session, text, reply, progress);
+        let mut facts = String::new();
+        // A small model takes a hint for the question. It is told what comes
+        // near when an order means nothing here.
+        if !self.has_tools_here() {
+            facts.push_str(&abilities::for_prompt(text));
+        }
+        facts.push_str(&same_name::for_prompt(text).unwrap_or_default());
+        if let Some(About::WithCanon(canon)) = &about {
+            facts.push_str(&t!("tools.canon", facts = canon));
+        }
+        let mut reply = self.converse(session, text, &facts, progress);
         self.asked_in_talk = reply
             .text
             .trim_end()
             .ends_with('?')
             .then_some(self.asked_so_far);
-        reply
-    }
-
-    fn talk_it_over(
-        &mut self,
-        session: &mut Session,
-        text: &str,
-        about: Option<About>,
-        progress: OnProgress,
-    ) -> Reply {
-        progress(Progress::Doing("Thinking".into()));
-        if about.is_none() {
-            if in_manuals::may_be_in_them(text) {
-                if let Some(reply) = self.ask_the_manuals(text, progress) {
-                    return reply;
-                }
-            }
-            if !is_about_the_computer(text) {
-                if let Some(reply) = self.read_first(text, progress) {
-                    return reply;
-                }
-            }
+        if !reply.ok || reply.asks {
+            return reply;
         }
-        if let Some(reply) = self.does_not_know(text) {
+        if looked_up::admits_it(&reply.text) && !is_about_the_computer(text) {
             return self.offer_to_look(text, reply, progress);
         }
-        // What never changes comes first, because the model reads that once.
-        // What is only for this question goes in front of the question.
-        let system = self.how_to_talk();
-        let mut extra = format!(
-            "It is {}.\n",
-            chrono::Local::now().format(&said_at::by_the_clock("%A, %B %-d, %Y, %-I:%M %p"))
-        );
-        let facts = self.learned.for_prompt(text);
-        if self.is_private() {
-            extra.push_str(
-                "This chat is private: it is thrown away when it ends. While it lasts, use \
-                 everything that was said in it, as in any chat.\n",
-            );
-        }
-        if self.helping {
-            extra.push_str(match self.about_a_job {
-                true => t!("front.a_job"),
-                false => t!("front.helping"),
-            });
-        }
-        extra.push_str(&abilities::for_prompt(text));
-        extra.push_str(&same_name::for_prompt(text).unwrap_or_default());
-        if about.is_none() && self.learned.brief() != Some(true) {
-            extra.push_str(&shape::for_prompt(text, &self.settings.paco));
-        }
-        if let Some(About::WithCanon(facts)) = &about {
-            extra.push_str(&format!(
-                "This may be about TalkOS, the system you are part of, or about you. These facts \
-                 are your canon: they are true, and those marked [system] win. Answer from them \
-                 in your own voice, in a sentence or two. What they don't say about TalkOS or \
-                 you, you don't know: say so instead of guessing. Give no command, and don't \
-                 write {LOOK}.\n{facts}\n"
-            ));
-        }
-        // Who asks him for help here gets it for this computer, and not for
-        // any computer.
-        let here = match self.helping {
-            true => self.known_here(text, None),
-            false => Vec::new(),
-        };
-        // For the cloud there is a second version, without what is theirs.
-        let goes_out = !self.brain.keeps_it_here();
-        let bare = extra.clone();
-        if !facts.is_empty() {
-            extra.push_str(&format!(
-                "What you know about the user. Use it when it helps, without reciting \
-                 it:\n{facts}\n"
-            ));
-        }
-        if !here.is_empty() {
-            let here: Vec<String> = here.into_iter().map(|(_, says)| says).collect();
-            extra.push_str(&t!("front.read_here", facts = here.join("\n")));
-        }
-        let recalled = if about.is_none() && asks_about_their_life(text) {
-            self.recall_talk(text)
-        } else {
-            Vec::new()
-        };
-        if !recalled.is_empty() {
-            let lines: Vec<String> = recalled
-                .iter()
-                .map(|e| format!("{}:\n{}", e.origin, e.text))
-                .collect();
-            let part = format!(
-                "This may be about something from earlier chats with the user. If one of these \
-                 answers it, answer from it and say when that was. If none does, say you don't \
-                 know.\n{}\n",
-                lines.join("\n")
-            );
-            extra.push_str(&part);
-        }
-        // What just happened stands right above the question. It isn't kept
-        // with the talk: next time something else may be the newest.
-        let without = extra.clone();
-        let room = (self.brain.prompt_budget() / 3).min(1600);
-        let last = match about {
-            None => self.just_happened(text, room),
-            Some(_) => None,
-        };
-        if let Some(last) = &last {
-            extra.push_str(&journal::redact(&last.text));
-        }
-        // A short line goes on from the one before. A small model loses that
-        // when it has much to read first.
-        let goes_on = self.way != super::front::Way::Rules
-            && about.is_none()
-            && recalled.is_empty()
-            && last.is_none()
-            && !self.helping
-            && self.turns.len() > 2
-            && text.split_whitespace().count() <= 8;
-        let messages = match self.lean || goes_on {
-            true => {
-                let form = shape::for_prompt(text, &self.settings.paco);
-                let form = [facts.as_str(), "\n", &form].concat();
-                self.few_words_first(form.trim_end(), text)
-            }
-            false => self.with_what_was_said(&system, &extra, text, true),
-        };
-        // To the cloud it goes only when the question is about it, and after a
-        // yes.
-        let meant = last.filter(|last| last.is_meant);
-        let out = goes_out.then(|| {
-            let mut extra = format!(
-                "{bare}What you know about the user, their files and earlier chats stays on their \
-                 computer and isn't in here. If the answer needs that, say so in a few words.\n"
-            );
-            if let Some(last) = &meant {
-                extra.push_str(&journal::redact(&last.text));
-            }
-            self.with_what_was_said(&system, &extra, text, false)
-        });
-        let goes = goes_out && meant.is_some();
-        let put = messages.last().map(|m| m.content.clone());
-        let put = put.map(|put| put.replacen(&extra, &without, 1));
-        if let Some(turn) = self.turns.last_mut().filter(|t| t.role == "user") {
-            turn.sent = put;
-        }
-        let question = Question {
-            messages,
-            out,
-            ..Question::with(match goes {
-                true => Carries::Theirs(vec![Personal(t!("engine.what_just_ran").into())]),
-                false => Carries::OnlyTheirWords,
-            })
-        };
-        let checks = about.is_none()
-            && question.out.is_none()
-            && !(!recalled.is_empty() || self.learned.knows_about(text))
-            && !self.brain.thinks_there()
-            && !is_about_the_computer(text)
-            && sure::wants_a_fact(text);
-        // Nobody should see the word that only says to go and look, and no
-        // report of something that didn't happen, not even for a second.
-        let mut held = String::new();
-        let mut shown = false;
-        let mut reply =
-            self.finish_answer(session, question, false, false, &mut |step| match step {
-                // What may turn out to be made up isn't shown yet.
-                Progress::Text(_) if checks => {}
-                Progress::Text(piece) if !shown => {
-                    held.push_str(&piece);
-                    let begun = claims::sentences(&held);
-                    let whole = begun.len() > 1 || held.len() > 200;
-                    let tells_the_way = claims::command_to_type(&held).is_some()
-                        || !claims::names_of_controls(&held).is_empty();
-                    if whole
-                        && !tells_the_way
-                        && !LOOK.starts_with(begun[0].trim())
-                        && !unfounded(begun[0], text)
-                    {
-                        shown = true;
-                        progress(Progress::Text(std::mem::take(&mut held)));
-                    }
-                }
-                other => progress(other),
-            });
-        if reply.ok && told::wants_it_kept(text) && told::claims_to_keep(&reply.text) {
-            self.log("WARN", "a promise to remember without a save, not said");
-            return Reply::ask_back(t!("engine.i_havent_written_that_down_because"));
-        }
-        let said = claims::sentences(&reply.text);
-        if reply.ok && !is_writing(text) {
-            if said.iter().any(|s| claims::tells_what_ran(s)) {
-                self.log("WARN", "commands from the model, not said");
-                return self.commands(session, commands::Wish::List(Default::default()));
-            }
-            // Nobody looked, so now somebody does.
-            if said.iter().any(|s| claims::says_all_is_well(s)) {
-                self.log("WARN", "all is well, without a look: looking now");
-                return self.as_mended(session, "how is my computer doing", progress);
-            }
-            if said.iter().any(|s| claims::tells_what_is_kept(s)) {
-                self.log("WARN", "a guess about what is kept, not said");
-                // On another question the rest of the answer still stands.
-                let rest: Vec<&str> = said
-                    .iter()
-                    .copied()
-                    .filter(|s| !claims::tells_what_is_kept(s))
-                    .collect();
-                if rest.is_empty() || my_data::asks_about_keeping(text) {
-                    return self.what_i_do_know(text);
-                }
-                return Reply {
-                    text: rest.join(" "),
-                    ..reply
-                };
-            }
-        }
-        // Without a model, what I know by heart is still worth saying.
-        if !reply.ok {
-            let best = match &about {
-                Some(About::WithCanon(facts)) => facts.lines().next(),
-                _ => None,
-            };
-            if let Some((_, answer)) = best.and_then(|fact| fact.split_once("? ")) {
-                return Reply::say(answer).for_anyone();
-            }
-            // And what the computer says about itself needs no model.
-            if asks_how_it_is(text) && is_about_the_computer(text) {
-                return self.work_on(session, Job::question(text), progress);
-            }
-        }
-        // Nothing on this computer says who painted what, so a wish to look
-        // here is only a model that lost its way.
-        if reply.ok && checks && wants_to_look(&reply.text) {
-            if let Some(short) = self.general_knowledge(text) {
-                reply.text = short;
-            } else if self.is_about_the_world(text) {
-                reply.text = t!("sure.i_dont_know").to_string();
-            }
-        }
-        if reply.ok && about.is_none() && wants_to_look(&reply.text) {
-            return self.work_on(session, Job::question(text), progress);
-        }
-        // Said by a voice in the cloud, this would tell its maker something
-        // about the user only when it repeats something of theirs.
-        let own = std::iter::once(facts.as_str())
-            .chain(recalled.iter().map(|e| e.text.as_str()))
-            .chain(
-                self.turns
-                    .iter()
-                    .filter(|t| t.private)
-                    .map(|t| t.text.as_str()),
-            )
-            .any(|theirs| comes_from(&reply.text, theirs, text));
-        reply.anyones = !own;
-        if reply.ok {
-            // Only what the answer took from it is a source.
-            reply.evidence.extend(
-                recalled
-                    .iter()
-                    .filter(|e| comes_from(&reply.text, &e.text, text))
-                    .map(|e| e.origin.clone()),
-            );
-        }
-        if reply.ok && (!self.is_talk || self.knows(text)) {
-            if let Some(ability) = abilities::denied(text, &reply.text) {
-                // Told to do it, so saying that I can is no answer.
-                if is_told_to(text) {
-                    return self.work_on(session, Job::new(text), progress);
-                }
-                self.log(
-                    "WARN",
-                    &format!("denied, though it can: {}", shorten(&reply.text, 200)),
-                );
-                return Reply {
-                    source: reply.source,
-                    took_ms: reply.took_ms,
-                    ..Reply::say(t!(
-                        "engine.yes_i_can_2",
-                        replace = ability.what().replace("your", "my")
-                    ))
-                }
-                .choice(ability.say, ability.say);
-            }
-        }
-        // Talk doesn't look either, so a count or a find in it is made up. Then
-        // it is time to really look.
-        if reply.ok
-            && about.is_none()
-            && says_it_looked(&reply.text)
-            && (might_be_an_order(text) || is_about_the_computer(text))
-        {
-            self.log(
-                "WARN",
-                &format!("not looked up, not said: {}", shorten(&reply.text, 200)),
-            );
-            let job = if might_be_an_order(text) {
-                Job::new(text)
-            } else {
-                Job::question(text)
-            };
-            return self.work_on(session, job, progress);
-        }
-        if reply.ok && about.is_none() {
-            let nothing_of_theirs = recalled.is_empty() && !is_about_the_computer(text);
-            // An offer to look is mine to make, not the model's.
-            // Nor is it for them to look it up somewhere else.
-            let not_said = |s: &str| {
-                looked_up::is_an_offer(s) || nothing_of_theirs && looked_up::is_homework(s)
-            };
-            let own = claims::without(&reply.text, not_said);
-            if !own.is_empty() {
-                reply.text = own;
-            }
-            if checks {
-                // After a few things it didn't know, a model says so of all.
-                let known = looked_up::admits_it(&reply.text)
-                    .then(|| self.known_of_the_world(text))
-                    .flatten();
-                reply = match known {
-                    Some(known) => Reply {
-                        text: known.text,
-                        ..reply
-                    },
-                    None if looked_up::admits_it(&reply.text) => reply,
-                    None => self.if_it_is_sure(text, reply),
-                };
-                // What stands in this chat is no memory of the world.
-                let said_here = self
-                    .turns
-                    .iter()
-                    .any(|turn| turn.role == "user" && comes_from(&reply.text, &turn.text, text));
-                if nothing_of_theirs && !said_here && !looked_up::admits_it(&reply.text) {
-                    reply.credit = Some(t!("looked_up.from_memory").into());
-                }
-            }
-            if nothing_of_theirs && looked_up::admits_it(&reply.text) {
-                return self.offer_to_look(text, reply, progress);
-            }
-            if nothing_of_theirs {
-                reply = self.may_be_old(text, reply);
-            }
-            return self.only_what_is_so(session, text, reply, progress);
+        if !is_about_the_computer(text) {
+            reply = self.may_be_old(text, reply);
         }
         reply
     }
 
-    fn finish_answer(
+    pub(super) fn finish_answer(
         &mut self,
         session: &mut Session,
         question: Question,
@@ -9111,6 +7789,20 @@ impl Assistant {
 
 /// Nothing was done, and the question stays open.
 fn ask_again(session: &mut Session, pending: Pending) -> Reply {
+    // The question says what the key is for, and its box stays open.
+    if let Pending::Key(of) = &pending {
+        let box_says = match of {
+            KeyFor::Search => t!("web_search.paste_your_key"),
+            _ => t!("cloud_voice.paste_your_key"),
+        };
+        session.pending = Some(pending);
+        return Reply {
+            asks: true,
+            secret: Some(box_says.to_string()),
+            choices: session.choices.clone(),
+            ..Reply::say(session.question.clone())
+        };
+    }
     let pending_is_a_name = !matches!(
         pending,
         Pending::Remove(..) | Pending::Plan(_) | Pending::Power(_)
@@ -9191,10 +7883,30 @@ fn numbered(text: &str, choices: &[Choice]) -> Option<String> {
     Some(choice.say.clone())
 }
 
+/// The button that these words are for: pressed, or its label, its number or
+/// what it says typed by hand.
+fn which_button<'a>(text: &str, choices: &'a [Choice]) -> Option<&'a Choice> {
+    let says = pick(text, choices).unwrap_or_else(|| text.trim().to_string());
+    choices
+        .iter()
+        .find(|one| one.say.eq_ignore_ascii_case(says.trim()))
+}
+
 pub(super) fn pick(text: &str, choices: &[Choice]) -> Option<String> {
     let lower = text.trim().trim_end_matches('.').to_lowercase();
-    // What is written on a button can be typed as well.
-    if let Some(choice) = choices.iter().find(|c| c.label.to_lowercase() == lower) {
+    // What is written on a button can be typed as well, without an apostrophe
+    // or a question mark too. "Yes?" is not the button that says "Yes".
+    let plain = |text: &str| -> String {
+        let letters = text.trim().trim_end_matches(['.', '!']).chars();
+        let letters = letters.filter(|c| !['\'', '\u{2019}'].contains(c));
+        letters.flat_map(char::to_lowercase).collect()
+    };
+    let typed = plain(text);
+    let is_it = |c: &&Choice| {
+        let label = plain(&c.label);
+        label == typed || label.strip_suffix('?') == Some(&typed)
+    };
+    if let Some(choice) = choices.iter().find(is_it) {
         return Some(choice.say.clone());
     }
     let word = lower
@@ -9281,26 +7993,6 @@ fn is_another_request(text: &str) -> bool {
     ORDERS.contains(&first.as_str()) && words.next().is_some()
 }
 
-/// A detail of what was just shown, and nothing that stands by itself.
-fn says_how(text: &str) -> bool {
-    const HOW: &[&str] = &[
-        "with", "without", "use", "call", "name", "put", "only", "at", "in", "on", "under", "not",
-        "rather", "for", "every",
-    ];
-    let words: Vec<String> = text
-        .to_lowercase()
-        .split_whitespace()
-        .map(str::to_string)
-        .collect();
-    let short = words.len() <= 4 && text.contains(|c: char| c.is_ascii_digit());
-    let first = words
-        .first()
-        .is_some_and(|word| HOW.contains(&word.as_str()));
-    (1..=14).contains(&words.len())
-        && !super::front::only_asks_all_along(text)
-        && (short || first || super::asking::leans_on_the_last(text))
-}
-
 /// The look that goes along with a dark or a light computer: what is said about
 /// it, and the way back.
 fn goes_with(dark: bool) -> Option<(String, String)> {
@@ -9329,30 +8021,6 @@ fn is_a_way_out(text: &str) -> bool {
     .contains(&low.as_str())
 }
 
-/// Whether it deletes, forgets or empties something.
-fn takes_away(text: &str) -> bool {
-    let low = format!(" {} ", text.to_lowercase());
-    [
-        "delete",
-        "remove",
-        "erase",
-        "trash",
-        "wipe",
-        "clear",
-        "empty",
-        "forget",
-        "get rid of",
-        "uninstall",
-        "kill",
-        "cancel",
-        "throw away",
-        "overwrite",
-        "replace",
-    ]
-    .iter()
-    .any(|verb| low.contains(&format!(" {verb} ")))
-}
-
 /// Said again and again, it goes back step by step.
 pub(super) fn is_plain_undo(text: &str) -> bool {
     let low = text.trim().trim_end_matches(['.', '!']).to_lowercase();
@@ -9377,7 +8045,7 @@ fn takes_it_back(button: &Choice) -> bool {
 }
 
 /// "What did my aunt keep behind the mill?"
-fn asks_about_their_life(text: &str) -> bool {
+pub(super) fn asks_about_their_life(text: &str) -> bool {
     let low = text.trim().to_lowercase();
     let words: Vec<&str> = low
         .split(|c: char| !c.is_alphanumeric() && c != '\'')
@@ -9435,18 +8103,6 @@ pub(super) fn asks_what_was(text: &str) -> bool {
             ["i", "you", "we", "my", "our", "your", "it", "this", "that"].contains(w)
                 || HERE.contains(w)
         })
-}
-
-/// It asks something, with or without the mark for it.
-fn ends_open(text: &str) -> bool {
-    let low = text.trim().to_lowercase();
-    let first = low.split_whitespace().next().unwrap_or_default();
-    low.ends_with('?')
-        || [
-            "who", "what", "when", "where", "which", "why", "how", "is", "are", "do", "does",
-            "can", "should", "where's", "what's",
-        ]
-        .contains(&first)
 }
 
 pub(super) fn is_about_the_computer(text: &str) -> bool {
@@ -9534,54 +8190,8 @@ const THINGS_HERE: &[&str] = &[
 /// The model's way of saying that this has to be looked up.
 pub(super) const LOOK: &str = "LOOK";
 
-fn wants_to_look(answer: &str) -> bool {
-    let says = answer.trim_matches(|c: char| !c.is_alphanumeric());
-    says == LOOK
-        || says.starts_with("LOOK\n")
-        || says.ends_with(" LOOK")
-        || says.ends_with("\nLOOK")
-}
-
-/// "When did I install this os?", "is ssh running here": about this one, not
-/// about computers in general, and something to find out rather than to do.
-pub(super) fn asks_about_this_computer(text: &str) -> bool {
-    let low = text.trim().to_lowercase().replace('\u{2019}', "'");
-    let words: Vec<&str> = low
-        .split(|c: char| !c.is_alphanumeric() && c != '\'')
-        .filter(|w| !w.is_empty())
-        .collect();
-    let asks = [
-        "what", "what's", "whats", "when", "where", "where's", "which", "who", "who's", "how",
-        "is", "are", "do", "does", "did", "am", "was", "were", "has", "have",
-    ];
-    let here = ["this", "my", "here", "i", "our", "the"];
-    let to_do = [
-        "how do i ",
-        "how can i ",
-        "how to ",
-        "how do you ",
-        "how would i ",
-        "how should i ",
-    ];
-    words.len() > 2
-        && words.first().is_some_and(|w| asks.contains(w))
-        && words.iter().any(|w| here.contains(w))
-        && is_about_the_computer(&low)
-        && !to_do.iter().any(|start| low.starts_with(start))
-        && ![
-            "should i",
-            "do i need",
-            "what does",
-            "what is the difference",
-            "the best",
-            "do you",
-        ]
-        .iter()
-        .any(|general| low.contains(general))
-}
-
 /// Whether an answer uses something from a passage that wasn't in the question.
-fn comes_from(answer: &str, passage: &str, question: &str) -> bool {
+pub(super) fn comes_from(answer: &str, passage: &str, question: &str) -> bool {
     let asked = telling_words(question);
     let new: Vec<String> = telling_words(passage)
         .into_iter()
@@ -9590,25 +8200,7 @@ fn comes_from(answer: &str, passage: &str, question: &str) -> bool {
     overlap(answer, &new) > 0
 }
 
-/// The words in a question that say what it is about.
-/// "What does this mean: ..." and "is this bad: ...", with what follows.
-fn what_follows(text: &str) -> Option<(&str, &str)> {
-    let (ask, what) = text.split_once(": ")?;
-    let low = ask.to_lowercase();
-    let words: Vec<&str> = low
-        .split(|c: char| !c.is_alphanumeric() && c != '\'')
-        .filter(|w| !w.is_empty())
-        .collect();
-    let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
-    let asks = has(&["mean", "means", "meaning", "explain", "understand"])
-        || has(&["is", "should"])
-            && has(&["bad", "serious", "normal", "worry", "wrong", "problem"]);
-    let what = what.trim().trim_matches(['"', '`']);
-    (asks && !what.contains('\n') && words.len() <= 9 && what.split_whitespace().count() >= 3)
-        .then_some((ask, what))
-}
-
-fn telling_words(question: &str) -> Vec<String> {
+pub(super) fn telling_words(question: &str) -> Vec<String> {
     const SMALL: &[&str] = &[
         "what", "when", "where", "which", "whose", "does", "have", "were", "with", "that", "this",
         "they", "them", "then", "there", "about", "from", "your", "said", "tell", "told", "many",
@@ -9635,173 +8227,6 @@ fn overlap(line: &str, words: &[String]) -> usize {
                 .any(|w| w.strip_prefix(stem).is_some_and(|rest| rest.len() <= 3))
         })
         .count()
-}
-
-/// "I found 12 PDF files in your Documents folder."
-///
-/// Or the other way around: "I don't have access to your files", which it has,
-/// one step further.
-fn says_it_looked(answer: &str) -> bool {
-    let low = answer.trim().to_lowercase().replace('\u{2019}', "'");
-    let blind = [
-        "don't have access to your",
-        "do not have access to your",
-        "can't access your",
-        "cannot access your",
-        "can't see your",
-        "cannot see your",
-        "can't see or",
-        "unable to access your",
-        "i can check your",
-        "i can look in your",
-        "i can look through your",
-        "i can search your",
-        "i can scan your",
-    ];
-    // Not a bank account or a calendar: those it really can't see.
-    let here = [
-        "file", "folder", "document", "download", "system", "computer", "memory", "disk", "process",
-    ];
-    let first = low.split(". ").next().unwrap_or(&low);
-    if low.starts_with("i ")
-        && blind.iter().any(|said| first.contains(said))
-        && here.iter().any(|thing| first.contains(thing))
-    {
-        return true;
-    }
-    let sentence = low.split(['.', '!']).next().unwrap_or(&low);
-    let looked = ["found", "counted", "checked", "searched", "looked", "see"];
-    let says = ["i ", "i've ", "i have ", "i just "]
-        .iter()
-        .find_map(|start| sentence.strip_prefix(start))
-        .and_then(|rest| rest.split_whitespace().next())
-        .is_some_and(|word| looked.contains(&word));
-    let about_files = [
-        "file", "files", "folder", "folders", "pdf", "pdfs", "computer", "system",
-    ]
-    .iter()
-    .any(|w| {
-        sentence
-            .split(|c: char| !c.is_alphanumeric())
-            .any(|x| x == *w)
-    });
-    says && about_files
-}
-
-/// What the model needs to know to name an action.
-fn how_to_understand() -> String {
-    let actions: String = MODEL_ACTIONS
-        .iter()
-        .map(|a| match a.name {
-            "setting" => format!(
-                "- {}: {}. NAME is one of: {}\n",
-                a.name,
-                a.help,
-                preferences::names()
-            ),
-            _ => format!("- {}: {}\n", a.name, a.help),
-        })
-        .collect();
-    format!(
-        "You turn what a person says to their Ubuntu computer into one action.\n{actions}\
-         They type fast. Read through typos and wrong words, like \"form\" for \"from\".\n\
-         request = what they said with the spelling fixed, as short as one of these when it \
-         means the same: {known}\n\
-         Keep names of files and people as they are, and add nothing they didn't say.\n\
-         Answer with JSON only. Use chat when unsure.",
-        known = abilities::sayings()
-    )
-}
-
-/// "Which command shows my memory?" wants the command, and not a run of it.
-fn wants_to_type(question: &str) -> bool {
-    const WORDS: &[&str] = &[
-        "command", "commands", "bash", "terminal", "shell", "type", "script",
-    ];
-    question
-        .to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .any(|w| WORDS.contains(&w))
-}
-
-/// "How do I add a chart in Calc?"
-fn asks_for_the_way(question: &str) -> bool {
-    let low = question.to_lowercase();
-    [
-        "how do i",
-        "how can i",
-        "how to",
-        "how would i",
-        "where is",
-        "where do i",
-        "where can i",
-    ]
-    .iter()
-    .any(|start| low.contains(start))
-}
-
-/// A sentence that isn't so: an act that nobody carried out, or a place to go
-/// that doesn't exist.
-fn unfounded(sentence: &str, question: &str) -> bool {
-    !is_writing(question)
-        && (claims::reports_an_act(sentence)
-            || claims::tells_what_is_kept(sentence)
-            || claims::tells_what_ran(sentence)
-            || claims::judges_an_order(sentence, question)
-            || claims::sends_away(sentence, question))
-}
-
-/// Something ran that does more than look.
-/// The same for what TalkOS runs itself. Much of that only asks a program
-/// that nobody can vouch for in general. These here change something.
-fn only_reads(command: &str) -> bool {
-    const CHANGE: &[&str] = &[
-        "gsettings set",
-        "gsettings reset",
-        "wpctl set",
-        "gio open",
-        "gio launch",
-        "gio trash",
-        "gio set",
-        "xdg-open",
-        "xdg-mime default",
-        "gnome-control-center",
-        "gnome-extensions enable",
-        "gnome-extensions disable",
-        "bluetoothctl power",
-        "bluetoothctl connect",
-        "bluetoothctl disconnect",
-        "nmcli radio wifi o",
-        "nmcli connection up",
-        "nmcli device connect",
-        "playerctl play",
-        "playerctl pause",
-        "playerctl next",
-        "playerctl previous",
-        "playerctl stop",
-        "MediaPlayer2.Player.",
-        "MediaPlayer2.Quit",
-        "MediaPlayer2.Raise",
-        "loginctl",
-        "SetBrightness",
-        "Properties.Set",
-        "lpoptions -d",
-        "lp -",
-        "talkos-overlay",
-        "pkill",
-        "kill ",
-    ];
-    // These have a way to change nothing.
-    let tries = ["apt-get -s ", "snap refresh --time", "dpkg --audit"];
-    if windows::only_looks(command) || tries.iter().any(|one| command.contains(one)) {
-        return !CHANGE.iter().any(|verb| command.contains(verb));
-    }
-    if command.contains("org.talkos.Desktop.") {
-        return false;
-    }
-    let looked = crate::core::exec::safety::assess(command);
-    looked.risk <= Risk::Build
-        || looked.unsure && !looked.sudo && !CHANGE.iter().any(|verb| command.contains(verb))
 }
 
 pub(super) fn changes_something(command: &str) -> bool {
@@ -9835,7 +8260,7 @@ pub(super) fn not_done(order: &str) -> Reply {
 }
 
 /// Whether anything of a text shows in the window.
-fn has_something_to_see(text: &str) -> bool {
+pub(super) fn has_something_to_see(text: &str) -> bool {
     let mut code = false;
     let mut in_a_tag = false;
     text.lines().any(|line| {
@@ -9871,7 +8296,7 @@ pub(super) fn is_housekeeping(text: &str) -> bool {
 }
 
 /// Told never to, a small model still ends with "Got it, Paco." now and then.
-fn not_to_himself(text: &str) -> String {
+pub(super) fn not_to_himself(text: &str) -> String {
     let mut text = text.to_string();
     for (said, meant) in [
         (", Paco.", "."),
@@ -9902,147 +8327,6 @@ fn not_to_himself(text: &str) -> String {
         }
     }
     text
-}
-
-/// Begins as a question or as small talk does.
-pub(super) fn talks_or_asks(text: &str) -> bool {
-    const BEGIN: &[&str] = &[
-        "the",
-        "a",
-        "an",
-        "there",
-        "this",
-        "that",
-        "say",
-        "what",
-        "who",
-        "whose",
-        "why",
-        "how",
-        "when",
-        "where",
-        "which",
-        "is",
-        "are",
-        "was",
-        "were",
-        "do",
-        "does",
-        "did",
-        "can",
-        "could",
-        "would",
-        "should",
-        "will",
-        "has",
-        "have",
-        "tell",
-        "explain",
-        "thanks",
-        "thank",
-        "thx",
-        "hi",
-        "hey",
-        "hello",
-        "yo",
-        "good",
-        "great",
-        "nice",
-        "cool",
-        "wow",
-        "lol",
-        "haha",
-        "ok",
-        "okay",
-        "yes",
-        "no",
-        "yeah",
-        "nope",
-        "sorry",
-        "bye",
-        "love",
-        "guess",
-        "imagine",
-        "translate",
-        "define",
-    ];
-    let first: String = text
-        .trim()
-        .chars()
-        .take_while(|c| c.is_alphabetic())
-        .collect::<String>()
-        .to_lowercase();
-    BEGIN.contains(&first.as_str())
-}
-
-/// "My cat eats at noon" asks for nothing, so there is nothing to get wrong.
-pub(super) fn only_tells(text: &str) -> bool {
-    const ABOUT: [&str; 12] = [
-        "my", "our", "i", "i'm", "i've", "we", "we're", "he", "she", "they", "it", "it's",
-    ];
-    let low = text.trim().to_lowercase().replace('\u{2019}', "'");
-    let first = low.split_whitespace().next().unwrap_or_default();
-    ABOUT.contains(&first) && !low.ends_with('?') && !might_be_an_order(text)
-}
-
-/// "Is the wifi on", "which program listens here": wants to know something,
-/// and nothing done about it. "Is it possible to..." is a wish all the same.
-pub(super) fn asks_how_it_is(text: &str) -> bool {
-    let low = text.trim().to_lowercase();
-    let begins = |starts: &[&str]| starts.iter().any(|s| low.starts_with(s));
-    begins(&[
-        "is ",
-        "are ",
-        "am ",
-        "was ",
-        "were ",
-        "did ",
-        "does ",
-        "has ",
-        "which ",
-        "who ",
-        "how many ",
-    ]) && !begins(&[
-        "is it possible",
-        "is it ok",
-        "is there a way",
-        "is there any way",
-        "are you able",
-    ])
-}
-
-/// A wish with its reasons and its manners around it.
-fn wishes_at_length(text: &str) -> bool {
-    const WISHES: &[&str] = &[
-        " please ",
-        " i ask ",
-        " i wish ",
-        " i want ",
-        " i need ",
-        " i'd like ",
-        " i would like ",
-        " could you ",
-        " can you ",
-        " would you ",
-        " will you ",
-        " let me ",
-        " make sure ",
-        " i do not want ",
-        " i don't want ",
-        " i do not wish ",
-    ];
-    let words: Vec<String> = text
-        .to_lowercase()
-        .replace('\u{2019}', "'")
-        .split(|c: char| !(c.is_alphanumeric() || c == '\''))
-        .filter(|w| !w.is_empty())
-        .map(str::to_string)
-        .collect();
-    let line = [" ", &words.join(" "), " "].concat();
-    (meant::LONG + 1..=60).contains(&words.len())
-        && !is_writing(text)
-        && !asks_what_was(text)
-        && (might_be_an_order(text) || WISHES.iter().any(|w| line.contains(w)))
 }
 
 /// "Add the bar", not "can you add a bar?"
@@ -10113,102 +8397,6 @@ fn without_commands(details: &str) -> Option<String> {
     (!kept.is_empty()).then_some(kept)
 }
 
-/// Just a hello, with nothing in it to answer.
-fn is_a_hello(text: &str) -> bool {
-    let words: Vec<String> = text
-        .to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty() && !["paco", "there", "talkos"].contains(w))
-        .map(str::to_string)
-        .collect();
-    let said = words.join(" ");
-    [
-        "hello",
-        "hi",
-        "hey",
-        "hiya",
-        "yo",
-        "hola",
-        "howdy",
-        "good morning",
-        "morning",
-        "good afternoon",
-        "good evening",
-        "buenos dias",
-        "hello hello",
-    ]
-    .contains(&said.as_str())
-}
-
-fn is_an_investigation(text: &str) -> bool {
-    let lower = text.trim().to_lowercase();
-    [
-        "find out why ",
-        "figure out why ",
-        "see why ",
-        "check why ",
-        "find out what's ",
-        "look into why ",
-    ]
-    .iter()
-    .any(|start| lower.starts_with(start))
-}
-
-fn is_file_work(text: &str) -> bool {
-    let lower = text.trim().to_lowercase();
-    let lower = ["please ", "can you ", "could you "]
-        .iter()
-        .fold(lower.as_str(), |l, polite| {
-            l.strip_prefix(polite).unwrap_or(l)
-        });
-    let verb = lower.split_whitespace().next().unwrap_or_default();
-    let names_files = [
-        "file",
-        "files",
-        "folder",
-        "folders",
-        "downloads",
-        "documents",
-        "pictures",
-    ]
-    .iter()
-    .any(|w| {
-        lower
-            .split(|c: char| !c.is_alphanumeric())
-            .any(|word| word == *w)
-    });
-    // "make every file in Documents read only"
-    let many = [" every ", " each ", " all "]
-        .iter()
-        .any(|w| lower.contains(w));
-    let changes = [
-        "make", "change", "set", "add", "give", "mark", "number", "copy", "move",
-    ];
-    names_files && many && changes.contains(&verb)
-        || names_files
-            && [
-                "rename", "convert", "resize", "compress", "zip", "extract", "unzip", "merge",
-                "split", "sort", "organize", "organise", "combine",
-            ]
-            .contains(&verb)
-}
-
-/// "Make the dock wobble when I touch it": the page is about the dock, and
-/// nothing on it wobbles.
-pub(super) fn wants_more_than(page: &panels::Panel, text: &str) -> bool {
-    // What comes after these only says whose, where or when.
-    const MORE_OF_IT: &[&str] = &["from", "for", "of", "in", "on", "when", "while", "at", "by"];
-    let words = text.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '\''));
-    let words: Vec<&str> = words.filter(|word| !word.is_empty()).collect();
-    words
-        .iter()
-        .enumerate()
-        .take_while(|(at, word)| *at < 2 || !MORE_OF_IT.contains(word))
-        .map(|(_, word)| *word)
-        .filter(|word| word.len() > 2 && !panels::knows(page, word))
-        .any(super::sense::says_something_else)
-}
-
 /// "How do I …?": a command to learn from, not only to run.
 /// Whether TalkOS knows what this means without a model, also with slips of
 /// the finger in it.
@@ -10265,7 +8453,7 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || get_picture::open_or_only_show(text).is_some()
         || reads_at_once::may_offer_the_cloud(text).is_some()
         || goes_along::understand(text).is_some()
-        || go_ahead::understand(text)
+        || old_talk::may_it_go(text).is_some()
         || bookmarks::connects_the_share(text).is_some()
         || whereis::asked(text).is_some_and(|(_, certain)| certain)
         || about::asks_which_version(text)
@@ -10288,6 +8476,7 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || backup::understand(text).is_some()
         || snapshots::understand(text).is_some()
         || installers::understand(text).is_some()
+        || installers::finishes_later(text)
         || resolution::understand(text).is_some()
         || housekeeping::understand(text).is_some()
         || finish::understand(text).is_some()
@@ -10300,6 +8489,7 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || in_use::understand(text).is_some()
         || folder_levels::understand(text).is_some()
         || read_in::understand(text).is_some()
+        || self_test::understand(text).is_some()
         || sends::understand(text).is_some()
         || stays::understand(text).is_some()
         || timer::understand(text, &[], false).is_some()
@@ -10462,49 +8652,7 @@ pub(super) fn unwrapped(text: &str) -> Option<(String, bool)> {
     (found && !rest.is_empty()).then(|| (rest.to_string(), only_asks))
 }
 
-/// "How tall is it?/": a key beside the one they meant, right before Enter. In
-/// a question it says nothing, and in Bash it may.
-fn without_a_slip(text: &str) -> &str {
-    let first = text.split_whitespace().next().unwrap_or_default();
-    let first = first.to_lowercase();
-    let asks = [
-        "how", "what", "what's", "when", "where", "who", "who's", "why", "is", "are", "was",
-        "were", "can", "could", "do", "does", "did", "will", "would", "should",
-    ];
-    let words = text.split_whitespace().count();
-    let last = text.split_whitespace().last().unwrap_or_default();
-    let bare = last.trim_end_matches(['/', '\\', ']', ';']);
-    let a_place = text.contains('[')
-        || bare.contains(['/', '~', '\\'])
-        || !bare.contains(char::is_alphanumeric);
-    match words > 2 && asks.contains(&first.as_str()) && !a_place {
-        true => &text[..text.len() - (last.len() - bare.len())],
-        false => text,
-    }
-}
-
-pub(super) fn asks_how(text: &str) -> bool {
-    let lower = text.trim().to_lowercase();
-    [
-        "how do i ",
-        "how do you ",
-        "how can i ",
-        "how would i ",
-        "how could i ",
-        "how to ",
-        "what command ",
-        "which command ",
-        "what's the command ",
-        "what is the command ",
-        "whats the command ",
-        "give me a command ",
-        "give me the command ",
-    ]
-    .iter()
-    .any(|start| lower.starts_with(start))
-}
-
-fn only_looks(command: &str) -> bool {
+pub(super) fn only_looks(command: &str) -> bool {
     let rating = Plan::new(String::new(), vec![command.to_string()]).assess();
     rating.risk == Risk::ReadOnly && !rating.unsure
 }
@@ -10764,18 +8912,6 @@ fn which_version() -> String {
     }
 }
 
-/// Named like something that holds a password or a key.
-/// "Copy that", made of "make a copy of the lake pictures": what they named is
-/// gone, and "that" would be something else.
-fn forgets_the_name(said: &str, request: &str) -> bool {
-    let points = |text: &str| {
-        text.to_lowercase()
-            .split(|c: char| !c.is_alphanumeric())
-            .any(|w| ["that", "this", "it", "them", "these", "those"].contains(&w))
-    };
-    points(request) && !points(said) && said.split_whitespace().count() > 4
-}
-
 /// Where a copy with this name goes, next to the first one. It keeps the
 /// ending, and never the name of something that is there.
 fn beside(source: &Path, name: Option<&str>) -> PathBuf {
@@ -10885,6 +9021,14 @@ pub(super) fn indent(text: &str) -> String {
         .to_string()
 }
 
+/// The beginning of a command, for the one line that says it runs. Three dots
+/// come after it there anyway.
+pub(super) fn its_beginning(command: &str) -> String {
+    let first = command.lines().find(|line| !line.trim().is_empty());
+    let first: String = first.unwrap_or_default().trim().chars().take(60).collect();
+    first.trim_end().to_string()
+}
+
 #[cfg(test)]
 mod reads {
     use super::*;
@@ -10920,55 +9064,5 @@ mod reads {
         assert!(session.came_by_hand(&update));
         update.own_idea = true;
         assert!(!session.came_by_hand(&update));
-    }
-
-    #[test]
-    fn a_slip_before_enter_is_no_part_of_a_question() {
-        for (typed, meant) in [
-            (
-                "how many harbors are there?/",
-                "how many harbors are there?",
-            ),
-            ("who runs vell harbor/", "who runs vell harbor"),
-            ("what is in ~/Documents/", "what is in ~/Documents/"),
-            ("ls -d a b?/", "ls -d a b?/"),
-            ("what is [this one]", "what is [this one]"),
-            ("what is /", "what is /"),
-        ] {
-            assert_eq!(without_a_slip(typed), meant);
-        }
-    }
-
-    /// What a question makes him look at himself, and what it may never do.
-    #[test]
-    fn a_look_of_his_own_is_told_from_a_change() {
-        let looks = [
-            "wpctl get-volume @DEFAULT_AUDIO_SINK@",
-            "gsettings get org.gnome.desktop.interface color-scheme",
-            "apt-get -s autoremove",
-            "dpkg --audit",
-            "apt list --upgradable 2>/dev/null",
-            "pgrep -a 'apt|dpkg'",
-            super::super::update_rows::LOOK,
-        ];
-        for look in looks {
-            assert!(only_reads(look), "{look}: {:?}", safety::assess(look));
-        }
-        for change in [
-            "wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 40%",
-            "gsettings set org.gnome.desktop.interface color-scheme prefer-dark",
-            "gio open ~/Desktop",
-            "gio trash ~/a.txt",
-            "mkdir -p ~/new",
-            "mv ~/a ~/b",
-            "sudo snap refresh",
-            "nmcli radio wifi off",
-            "systemctl --user stop talkos-upkeep",
-            "xdg-open https://example.org",
-            &windows::act_command(7, "close"),
-            &windows::place_command("top"),
-        ] {
-            assert!(!only_reads(change), "{change}");
-        }
     }
 }

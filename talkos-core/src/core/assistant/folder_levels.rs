@@ -6,8 +6,6 @@
 //! rules of the system: see [`crate::core::exec::lock`]. What somebody types is
 //! their own business.
 
-use std::path::{Path, PathBuf};
-
 use super::engine::{Assistant, Session};
 use super::reply::Reply;
 use crate::core::exec::lexer;
@@ -17,6 +15,7 @@ use crate::core::exec::safety::Risk;
 use crate::core::paths;
 use crate::core::settings::{May, Settings};
 use crate::t;
+use std::path::{Path, PathBuf};
 
 const NEVER: &str = "never touch my folder ";
 const READ: &str = "only read my folder ";
@@ -121,7 +120,7 @@ fn name_in(words: &[&str]) -> Option<String> {
 }
 
 /// Each file and folder that a command names.
-fn named_in(commands: &[String], cwd: &Path) -> Vec<PathBuf> {
+pub(super) fn named_in(commands: &[String], cwd: &Path) -> Vec<PathBuf> {
     let scripts = commands.iter().filter_map(|line| lexer::parse(line).ok());
     let words = scripts.flat_map(|script| script.commands.into_iter().flat_map(|one| one.words));
     let mut all: Vec<PathBuf> = words.filter_map(|word| at(&word.text, cwd)).collect();
@@ -395,9 +394,6 @@ impl Assistant {
 
     /// The system gets to know them, so that it's more than a promise.
     pub(super) fn hold_to_the_levels(&self) -> bool {
-        if crate::core::hands_off::stay_off() {
-            return lock::holds();
-        }
         let folders = for_the_lock(&self.settings, &self.parts.home);
         match lock::set(&folders) {
             Ok(()) => true,

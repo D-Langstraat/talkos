@@ -24,13 +24,12 @@
 //   - Models: https://github.com/rhasspy/piper/releases/tag/2023.11.14-2
 // ============================================================================
 
+use super::{TtsBackend, TtsError};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
-
-use super::{TtsBackend, TtsError};
 
 // ----------------------------------------------------------------------------
 // PiperTtsBackend

@@ -5,8 +5,6 @@
 //! no folder of theirs gets a place beside the other backgrounds, where the
 //! settings of the desktop list it too: a background needs a file.
 
-use std::path::{Path, PathBuf};
-
 use super::engine::Assistant;
 use super::everyday;
 use super::reply::Reply;
@@ -15,6 +13,7 @@ use crate::core::exec::plan::quote;
 use crate::core::files::find::Kind;
 use crate::core::{paths, stores};
 use crate::t;
+use std::path::{Path, PathBuf};
 
 const BACKGROUND: &[&str] = &["background", "wallpaper", "backdrop"];
 const PUTS: &[&str] = &["make", "set", "use", "put", "turn", "have", "want", "add"];

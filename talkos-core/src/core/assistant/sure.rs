@@ -6,11 +6,10 @@
 //! one right answer is tried a second and a third time, in a few words, and
 //! when no name and no number comes back, it isn't said.
 
-use std::collections::BTreeSet;
-
 use super::engine::Assistant;
 use super::reply::Reply;
 use crate::t;
+use std::collections::BTreeSet;
 
 const TRIES: usize = 2;
 
@@ -128,13 +127,6 @@ impl Assistant {
         sure.then(|| Reply::say(short).for_anyone())
     }
 
-    /// Whether no look at this computer could answer it, as the model sees it.
-    pub(super) fn is_about_the_world(&self, question: &str) -> bool {
-        let ask = t!("sure.computer_or_world", question = question);
-        let says = self.brain.in_short(&ask).unwrap_or_default();
-        says.trim().to_lowercase().starts_with("world")
-    }
-
     /// The question alone, without this computer around it. Nothing when the
     /// model says that it doesn't know.
     pub(super) fn general_knowledge(&self, question: &str) -> Option<String> {
@@ -145,42 +137,6 @@ impl Assistant {
             && !short.to_lowercase().contains("unknown")
             && !super::looked_up::admits_it(&short);
         knows.then_some(short)
-    }
-
-    /// The answer as it is, or that nobody here knows.
-    pub(super) fn if_it_is_sure(&mut self, question: &str, reply: Reply) -> Reply {
-        let facts = facts_in(&reply.text, question);
-        if facts.is_empty() {
-            return reply;
-        }
-        let ask = t!("sure.in_a_few_words", question = question);
-        let mut tries = Vec::new();
-        for _ in 0..TRIES {
-            match self.brain.try_out(&ask) {
-                Some(again) if says_the_same(&facts, &again, question) => return reply,
-                Some(again) => tries.push(again),
-                None => return reply,
-            }
-        }
-        // Asked without a chat around it, it may know after all.
-        let other = self.general_knowledge(question).filter(|short| {
-            let facts = facts_in(short, question);
-            tries
-                .iter()
-                .any(|again| says_the_same(&facts, again, question))
-        });
-        if let Some(text) = other {
-            return Reply { text, ..reply };
-        }
-        self.log(
-            "INFO",
-            "an answer that came out different each time, not said",
-        );
-        Reply {
-            took_ms: reply.took_ms,
-            source: reply.source,
-            ..Reply::say(t!("sure.i_dont_know"))
-        }
     }
 }
 

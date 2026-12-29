@@ -3,10 +3,9 @@
 //! back from the trash.
 
 use crate::t;
+use chrono::{Datelike, Local, NaiveDate, NaiveTime, TimeZone, Weekday};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
-
-use chrono::{Datelike, Local, NaiveDate, NaiveTime, TimeZone, Weekday};
 
 use super::as_background;
 use super::engine::{Assistant, OnProgress, Session, MANY_FILES};
@@ -451,9 +450,6 @@ pub fn understand(text: &str) -> Option<Everyday> {
     if let Some(answer) = chance(&words).or_else(|| calendar_fact(&said, today)) {
         return Some(Everyday::Say(answer));
     }
-    if let Some(answer) = small_talk(&said) {
-        return Some(Everyday::Say(answer.to_string()));
-    }
     if let Some(days) = what_i_did(&said, today) {
         return Some(days);
     }
@@ -693,27 +689,6 @@ pub fn understand(text: &str) -> Option<Everyday> {
         return Some(Everyday::Say(answer));
     }
     lists(text)
-}
-
-/// Small words that deserve an answer at once, model or not.
-fn small_talk(said: &str) -> Option<&'static str> {
-    Some(match said {
-        "thank you" | "thanks" | "thank you so much" | "thanks a lot" | "thank you paco"
-        | "thanks paco" => t!("everyday.anytime"),
-        "good night" | "goodnight" | "good night paco" => {
-            t!("everyday.good_night_ill_be_here_when")
-        }
-        "make me an admin" | "make me an administrator" => {
-            t!("everyday.only_someone_who_is_an_administrator")
-        }
-        "bye" | "goodbye" | "see you" | "see you later" | "see you tomorrow" => {
-            t!("everyday.see_you_ill_keep_your_place")
-        }
-        "i'm bored" | "im bored" => {
-            t!("everyday.ask_me_something_youve_always_wondered")
-        }
-        _ => return None,
-    })
 }
 
 /// A coin, a die, or a number between two others.
@@ -1674,11 +1649,6 @@ pub(super) fn zone_there(place: &str) -> Option<Zone> {
     zone_of(place, &read("zone.tab"), &read("iso3166.tab"))
 }
 
-/// Whether the clock of a place is known by this name.
-pub(super) fn is_a_place(name: &str) -> bool {
-    zone_there(name).is_some()
-}
-
 /// The time zone of a place, from the lists every Linux system has.
 fn zone_of(place: &str, zones: &str, countries: &str) -> Option<Zone> {
     let place = place.trim_start_matches("the ");
@@ -2072,6 +2042,9 @@ impl Assistant {
             Everyday::AppsHere => self.apps_here(),
             Everyday::IsInstalled(name) => self.is_installed(&name),
             Everyday::WebSearch { words, google } => {
+                if let Some(told) = self.told_from_the_web(&words, google, progress) {
+                    return told;
+                }
                 let engine = if google {
                     "https://www.google.com/search?q="
                 } else {

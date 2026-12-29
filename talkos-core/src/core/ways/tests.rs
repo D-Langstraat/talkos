@@ -1,4 +1,3 @@
-use super::near::tests::phrase;
 use super::*;
 
 fn new_ones() -> (tempfile::TempDir, Ways) {
@@ -89,10 +88,8 @@ fn what_is_forgotten_is_in_no_table_and_not_in_the_file() {
     ways.learn(&new("louder", "volume up"), How::Done, true)
         .unwrap();
     let id = ways.exactly(one.said).unwrap().id;
-    ways.place(id, &phrase(1)).unwrap();
     ways.forget(&[id]).unwrap();
     assert_eq!(ways.count(), 1);
-    assert!(ways.nearest(&phrase(1), 3).is_empty());
     let db = ways.open().unwrap();
     for table in ["learned_words", "learned_history", "learned_near"] {
         let left: i64 = db
@@ -107,21 +104,6 @@ fn what_is_forgotten_is_in_no_table_and_not_in_the_file() {
     drop(db);
     let bytes = std::fs::read(dir.path().join("memory.db")).unwrap();
     assert!(!bytes.windows(8).any(|w| w == b"zanzibar"));
-}
-
-#[test]
-fn another_model_means_another_graph() {
-    let (_dir, ways) = new_ones();
-    ways.learn(&new("louder", "volume up"), How::Done, true)
-        .unwrap();
-    ways.is_placed_by("one").unwrap();
-    let (id, _) = ways.without_a_place(10)[0];
-    ways.place(id, &phrase(1)).unwrap();
-    ways.is_placed_by("one").unwrap();
-    assert!(ways.without_a_place(10).is_empty());
-    assert_eq!(ways.nearest(&phrase(1), 3)[0].0.said, "louder");
-    ways.is_placed_by("two").unwrap();
-    assert_eq!(ways.without_a_place(10).len(), 1);
 }
 
 /// `WAYS=50000 cargo test --release years_of_it -- --ignored --nocapture`
@@ -139,7 +121,6 @@ fn years_of_it() {
     for way in 1..=count {
         let said = said(way);
         put(&all, &new(&said, "open Firefox"), How::Done, true, 1).unwrap();
-        Near::new(&all).add(way, &phrase(way.into())).unwrap();
     }
     all.commit().unwrap();
     let filled = start.elapsed();
@@ -175,21 +156,11 @@ fn years_of_it() {
     );
     let w = at(&ways);
     took(
-        "the nearest five",
-        300,
-        Box::new(move |n| {
-            assert_eq!(w.nearest(&phrase(u64::from(n) + 9_000_000), 5).len(), 5);
-        }),
-    );
-    let w = at(&ways);
-    took(
         "one more",
         100,
         Box::new(move |n| {
             let said = format!("a new one {n}");
             w.learn(&new(&said, "open Files"), How::Done, true).unwrap();
-            let (id, _) = w.without_a_place(1)[0].clone();
-            w.place(id, &phrase(id as u64)).unwrap();
         }),
     );
     let w = at(&ways);

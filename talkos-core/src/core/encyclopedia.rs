@@ -5,11 +5,10 @@
 //! The site is Wikipedia. Any site that runs the same software can stand in
 //! for it, so the address is given from outside.
 
-use serde::{Deserialize, Serialize};
-
 use super::encyclopedia_page;
 use super::web_page::{self, Follow, MOST_BYTES};
 pub use super::web_page::{may_ask, Trouble};
+use serde::{Deserialize, Serialize};
 
 pub const SITE: &str = "https://en.wikipedia.org";
 /// How the source is called when I speak of it.

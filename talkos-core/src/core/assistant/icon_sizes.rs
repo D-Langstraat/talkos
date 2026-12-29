@@ -2,11 +2,10 @@
 //! list of apps, in the dock and on the desktop, and people mostly don't say
 //! which. What they do say about them tells: only the list of apps has pages.
 
-use crate::t;
-
 use super::engine::Assistant;
 use super::reply::Reply;
 use crate::core::desktop::preferences::{Ask, To};
+use crate::t;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Which {

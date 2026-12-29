@@ -131,7 +131,7 @@ fn a_failure_in_a_plain_terminal_is_known_too() {
     assert!(fails());
     let (_, said) = service.talkos(&["what", "went", "wrong"]);
     assert!(said.contains("if I can see your terminal. Okay?"), "{said}");
-    service.talkos(&["always see my terminal"]);
+    service.converse(&["always see my terminal", "yes"]);
     assert!(fails());
     // The output wasn't seen, so the harmless command is looked at again.
     let (_, said) = service.talkos(&["what", "went", "wrong"]);
@@ -144,7 +144,7 @@ fn a_failure_in_a_plain_terminal_is_known_too() {
 #[test]
 fn facts_survive_the_service_being_killed() {
     let mut service = Service::start("http://127.0.0.1:9");
-    let (_, said) = service.talkos(&["remember that the spare key is under the blue pot"]);
+    let said = service.converse(&["remember that the spare key is under the blue pot", "yes"]);
     assert!(said.contains("remember that"), "{said}");
     service.stop();
     service.run();
@@ -250,12 +250,14 @@ fn ctrl_c_stops_the_command_and_not_the_service() {
 #[test]
 fn an_ordinary_terminal_needs_no_copying() {
     let service = Service::start("http://127.0.0.1:9");
-    let (_, reply) = service.talkos(&["what were my last terminal commands"]);
+    let (_, reply) = service.talkos(&["show my command history"]);
     assert!(
         reply.contains("if I can see your terminal. Okay?"),
         "{reply}"
     );
-    service.talkos(&["always see my terminal"]);
+    // No AI is there, so an order in exact words is put as a question.
+    let said = service.converse(&["always see my terminal", "yes"]);
+    assert!(said.contains("From now on I see"), "{said}");
     let hook = service.talkos(&["--shell-hook"]).1;
     let rc = format!("HISTCONTROL=ignoreboth\nPS1='> '\n{hook}");
     std::fs::write(service.home().join(".bashrc"), rc).unwrap();
@@ -716,6 +718,9 @@ fn nobody_thinks_on_for_someone_who_hung_up() {
         .unwrap();
     let soon = Duration::from_secs(20);
     assert_eq!(news.recv_timeout(soon), Ok("asked"));
+    // It reads ahead before anybody asks, and gives way to the question.
+    std::thread::sleep(Duration::from_secs(2));
+    assert_ne!(news.try_iter().last(), Some("gone"));
     client.kill().unwrap();
     client.wait().unwrap();
     assert_eq!(news.recv_timeout(soon), Ok("gone"));

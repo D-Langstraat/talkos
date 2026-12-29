@@ -4,11 +4,6 @@
 //! that is said once, with an offer to put it back. Nothing is ever put back
 //! without a yes.
 
-use std::collections::BTreeMap;
-
-use chrono::{DateTime, Local, TimeZone};
-use serde::{Deserialize, Serialize};
-
 use super::changed::some_of;
 use super::chats::on_day_and_time;
 use super::engine::Assistant;
@@ -16,6 +11,9 @@ use super::reply::Reply;
 use super::speaking_up::{self, Topic};
 use crate::core::undo::{Place, Set};
 use crate::t;
+use chrono::{DateTime, Local, TimeZone};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// What was seen the last time.
 #[derive(Debug, Default, Serialize, Deserialize)]

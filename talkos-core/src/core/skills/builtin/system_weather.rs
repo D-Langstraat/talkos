@@ -38,7 +38,6 @@
 
 use serde::Deserialize;
 use serde_json::{json, Value};
-
 use std::time::Duration;
 
 use crate::core::skills::skill::{SkillBackend, SkillResult};

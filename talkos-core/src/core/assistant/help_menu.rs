@@ -8,7 +8,6 @@ use super::engine::Assistant;
 use super::menu::{Choice, Kind, Row, Section, Tab};
 use super::own_keys;
 use super::reply::Reply;
-
 use crate::core::exec::situation;
 use crate::core::settings::AiMode;
 use crate::t;

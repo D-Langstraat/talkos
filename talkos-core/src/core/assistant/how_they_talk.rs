@@ -1,9 +1,8 @@
 //! "How you talk": every phrase and word that he learned from this person,
 //! what it means and how often it was used, with a button to take it out.
 
-use super::ambiguity::ENOUGH;
 use super::engine::Assistant;
-use super::learned::{Questions, Way};
+use super::learned::Way;
 use super::menu::{self, Kind, Row, Section};
 use super::read_in::date_in_words;
 use super::reply::Reply;
@@ -42,35 +41,6 @@ fn line(way: &Way) -> Row {
     row
 }
 
-/// How often he asks about one kind of thing by now.
-fn about_questions(one: &Questions) -> Row {
-    let label = match one.kind.split_once(' ') {
-        Some(("deed", area)) => t!("how_you_talk.what_to_do", area = area_in_words(area)),
-        Some(("thing", area)) => t!("how_you_talk.which_one", area = area_in_words(area)),
-        _ => t!("how_you_talk.a_detail").to_string(),
-    };
-    let mut row = menu::row(&label, Kind::Fact, &[], None);
-    row.about = Some(match one.in_a_row >= ENOUGH {
-        true => t!("how_you_talk.stopped_asking").to_string(),
-        false => t!("how_you_talk.still_asks").to_string(),
-    });
-    let (yes, wrong) = (one.yes as usize, one.wrong as usize);
-    row.aside = Some(t!("how_you_talk.right_and_wrong", yes = yes, wrong = wrong));
-    row
-}
-
-fn area_in_words(area: &str) -> &'static str {
-    match area {
-        "files" => t!("how_you_talk.files"),
-        "programs" => t!("how_you_talk.programs"),
-        "settings" => t!("how_you_talk.settings"),
-        _ => t!("how_you_talk.other_things"),
-    }
-}
-
-/// What the button under them says.
-pub(super) const FORGET_QUESTIONS: &str = "ask me as if we just met";
-
 impl Assistant {
     pub(super) fn row_for_how_they_talk(&self) -> Row {
         let count = self.learned.how_many_ways() + self.shortcuts().len();
@@ -100,18 +70,6 @@ impl Assistant {
         );
         let mut sections: Vec<Section> = told.into_iter().collect();
         sections.push(menu::section("", ways.iter().map(line).collect()));
-        let questions = self.learned.questions();
-        if !questions.is_empty() {
-            let mut rows: Vec<Row> = questions.iter().map(about_questions).collect();
-            let button = [(t!("how_you_talk.forget"), FORGET_QUESTIONS)];
-            rows.push(menu::row(
-                t!("how_you_talk.start_over"),
-                Kind::Acts,
-                &button,
-                None,
-            ));
-            sections.push(menu::section(t!("how_you_talk.when_he_asks"), rows));
-        }
         let more = self.learned.how_many_ways().saturating_sub(ways.len());
         if more > 0 {
             let note = t!("how_you_talk.and_more", count = more);
@@ -122,14 +80,6 @@ impl Assistant {
         }
         sections.push(menu::section("", vec![all]));
         sections
-    }
-
-    /// He asks again as he did on the first day, and still knows their words.
-    pub(super) fn forget_questions(&mut self) -> Reply {
-        match self.learned.forget_questions() {
-            Ok(()) => Reply::say(t!("how_you_talk.asks_again")),
-            Err(e) => Reply::sorry(t!("meant.i_couldnt_forget_that", e = e)),
-        }
     }
 
     pub(super) fn forget_one_phrase(&mut self, id: i64) -> Reply {

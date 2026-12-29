@@ -1,11 +1,11 @@
 //! What a person can ask TalkOS to do.
 
-use std::time::Duration;
-
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
 use super::cloud_voice::{KeyWish, VoiceWish};
 use super::learned::Lesson;
+use super::search_key::SearchWish;
 use super::windows::Order;
 use crate::core::desktop::preferences::{self, Ask};
 use crate::core::desktop::{Level, PowerAction, SystemAction};
@@ -52,8 +52,6 @@ pub enum Intent {
     Files(FileChange),
     /// A command line, typed as one.
     Command(String),
-    /// A goal to reach at the command line, step by step.
-    WorkOn(String),
     /// A known job at the command line: what it does and the command.
     Recipe {
         summary: String,
@@ -109,6 +107,8 @@ pub enum Intent {
     Voice(VoiceWish),
     /// The user's key for the cloud.
     Key(KeyWish),
+    /// The key to search the web with.
+    SearchKey(SearchWish),
     WhatWasSent,
     ReadFolder(String),
     ForgetFolder(String),
@@ -214,129 +214,7 @@ pub enum FileChange {
     List(String),
 }
 
-/// One action a language model may choose, with how to describe it to the
-/// model. The model fills in at most a target; it never writes an [`Intent`].
-pub struct ModelAction {
-    pub name: &'static str,
-    pub help: &'static str,
-}
-
-/// Everything a model may pick from. "chat" means "just answer".
-pub const MODEL_ACTIONS: &[ModelAction] = &[
-    ModelAction {
-        name: "chat",
-        help: "answer or talk; use this unless the user wants something done on the computer",
-    },
-    ModelAction {
-        name: "open",
-        help: "open an app, folder, file or website; target = its name, or SITE in BROWSER",
-    },
-    ModelAction {
-        name: "find_files",
-        help: "find files by name; target = words in the name",
-    },
-    ModelAction {
-        name: "search_in_files",
-        help: "find files by their contents; target = the topic",
-    },
-    ModelAction {
-        name: "search_chats",
-        help: "recall earlier conversations; target = the topic",
-    },
-    ModelAction {
-        name: "volume",
-        help: "target = up, down, mute, unmute or a number 0-100",
-    },
-    ModelAction {
-        name: "brightness",
-        help: "target = up, down or a number 0-100",
-    },
-    ModelAction {
-        name: "wifi",
-        help: "target = on or off",
-    },
-    ModelAction {
-        name: "bluetooth",
-        help: "target = on or off",
-    },
-    ModelAction {
-        name: "dark_mode",
-        help: "target = on or off",
-    },
-    ModelAction {
-        name: "do_not_disturb",
-        help: "target = on or off",
-    },
-    ModelAction {
-        name: "setting",
-        help: "change how the desktop looks or behaves; target = NAME = VALUE, where VALUE is on, off, \
-               bigger, smaller, normal, or a word or number that fits",
-    },
-    ModelAction {
-        name: "screenshot",
-        help: "take a picture of the screen",
-    },
-    ModelAction {
-        name: "power",
-        help: "target = shutdown, restart, sleep, lock or logout",
-    },
-    ModelAction {
-        name: "disk_space",
-        help: "how full the disk is",
-    },
-    ModelAction {
-        name: "memory_use",
-        help: "how much memory is in use",
-    },
-    ModelAction {
-        name: "busy",
-        help: "what is slowing the computer down",
-    },
-    ModelAction {
-        name: "health",
-        help: "whether anything is wrong with the computer",
-    },
-    ModelAction {
-        name: "command",
-        help: "anything else to do or find out on the computer; target = the goal in plain words",
-    },
-];
-
 impl Intent {
-    /// How to ask for this, when a few words can say all of it.
-    pub fn in_words(&self) -> Option<String> {
-        let on = |on: &bool| if *on { "on" } else { "off" };
-        Some(match self {
-            Intent::Open(what) => format!("open {what}"),
-            Intent::System(action) => match action {
-                SystemAction::Volume(Level::Up) => "turn the volume up".into(),
-                SystemAction::Volume(Level::Down) => "turn the volume down".into(),
-                SystemAction::Mute(true) => "mute the sound".into(),
-                SystemAction::Mute(false) => "unmute the sound".into(),
-                SystemAction::Brightness(Level::Up) => "make the screen brighter".into(),
-                SystemAction::Brightness(Level::Down) => "dim the screen".into(),
-                SystemAction::Wifi(way) => format!("turn wifi {}", on(way)),
-                SystemAction::Bluetooth(way) => format!("turn bluetooth {}", on(way)),
-                SystemAction::DarkMode(true) => "make everything dark".into(),
-                SystemAction::DarkMode(false) => "make everything light".into(),
-                SystemAction::NightLight(way) => format!("turn {} night light", on(way)),
-                SystemAction::DoNotDisturb(way) => format!("turn {} do not disturb", on(way)),
-                SystemAction::Screenshot => "take a screenshot".into(),
-                SystemAction::Playing(true) => "play the music".into(),
-                SystemAction::Playing(false) => "pause the music".into(),
-                SystemAction::NextTrack => "next song".into(),
-                SystemAction::PreviousTrack => "previous song".into(),
-                _ => return None,
-            },
-            Intent::Power(PowerAction::Lock) => "lock the screen".into(),
-            Intent::Voice(VoiceWish::Loud(Level::Up)) => "talk louder".into(),
-            Intent::Voice(VoiceWish::Loud(Level::Down)) => "talk softer".into(),
-            Intent::Voice(VoiceWish::Loud(Level::Set(to))) => format!("set your voice to {to}%"),
-            Intent::Change(ask) => preferences::in_words(ask)?,
-            _ => return None,
-        })
-    }
-
     /// Read a model's choice. `None` means it chose to talk, or chose
     /// something that makes no sense.
     pub fn from_model(action: &str, target: &str) -> Option<Intent> {
@@ -394,9 +272,44 @@ impl Intent {
             "memory_use" => Some(Intent::Fact(Fact::Memory)),
             "busy" => Some(Intent::Fact(Fact::Busy)),
             "health" => Some(Intent::Fact(Fact::Health)),
-            "command" => named().map(Intent::WorkOn),
             _ => None,
         }
+    }
+
+    /// How to ask for this, when a few words can say all of it.
+    pub fn in_words(&self) -> Option<String> {
+        let on = |on: &bool| if *on { "on" } else { "off" };
+        Some(match self {
+            Intent::Open(what) => format!("open {what}"),
+            Intent::System(action) => match action {
+                SystemAction::Volume(Level::Up) => "turn the volume up".into(),
+                SystemAction::Volume(Level::Down) => "turn the volume down".into(),
+                SystemAction::Volume(Level::Set(to)) => format!("set the volume to {to}%"),
+                SystemAction::Brightness(Level::Set(to)) => format!("set the brightness to {to}%"),
+                SystemAction::Mute(true) => "mute the sound".into(),
+                SystemAction::Mute(false) => "unmute the sound".into(),
+                SystemAction::Brightness(Level::Up) => "make the screen brighter".into(),
+                SystemAction::Brightness(Level::Down) => "dim the screen".into(),
+                SystemAction::Wifi(way) => format!("turn wifi {}", on(way)),
+                SystemAction::Bluetooth(way) => format!("turn bluetooth {}", on(way)),
+                SystemAction::DarkMode(true) => "make everything dark".into(),
+                SystemAction::DarkMode(false) => "make everything light".into(),
+                SystemAction::NightLight(way) => format!("turn {} night light", on(way)),
+                SystemAction::DoNotDisturb(way) => format!("turn {} do not disturb", on(way)),
+                SystemAction::Screenshot => "take a screenshot".into(),
+                SystemAction::Playing(true) => "play the music".into(),
+                SystemAction::Playing(false) => "pause the music".into(),
+                SystemAction::NextTrack => "next song".into(),
+                SystemAction::PreviousTrack => "previous song".into(),
+                _ => return None,
+            },
+            Intent::Power(PowerAction::Lock) => "lock the screen".into(),
+            Intent::Voice(VoiceWish::Loud(Level::Up)) => "talk louder".into(),
+            Intent::Voice(VoiceWish::Loud(Level::Down)) => "talk softer".into(),
+            Intent::Voice(VoiceWish::Loud(Level::Set(to))) => format!("set your voice to {to}%"),
+            Intent::Change(ask) => preferences::in_words(ask)?,
+            _ => return None,
+        })
     }
 }
 

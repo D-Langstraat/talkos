@@ -1,11 +1,10 @@
 //! One answer from an address on the web, as it comes: nothing in it runs,
 //! and nothing that it points at is fetched.
 
+use reqwest::Url;
 use std::io::Read;
 use std::net::IpAddr;
 use std::time::Duration;
-
-use reqwest::Url;
 
 /// More than any page is long. Without an end, one could fill the memory.
 pub const MOST_BYTES: u64 = 8 * 1024 * 1024;

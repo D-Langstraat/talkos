@@ -5,11 +5,10 @@
 //! `files.indexed_folders`; taking a folder off that list removes its text at
 //! the next update.
 
+use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
-
-use rusqlite::{params, Connection, OptionalExtension};
 
 use super::find::NOISE;
 use crate::core::paths;

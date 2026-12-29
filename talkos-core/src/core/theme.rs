@@ -7,10 +7,9 @@
 
 use crate::core::lang;
 use crate::t;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::paths;
 
@@ -566,9 +565,6 @@ impl Theme {
     }
 
     pub fn save(&self) -> Result<(), String> {
-        if super::hands_off::stay_off() {
-            return Err("only asked about".into());
-        }
         let path = Self::path();
         if *self == Self::default() {
             return match std::fs::remove_file(&path) {

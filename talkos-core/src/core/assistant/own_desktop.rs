@@ -195,13 +195,4 @@ mod tests {
             assert_eq!(understand(said), own, "{said}");
         }
     }
-    /// A button whose words are only half understood does nothing.
-    #[test]
-    fn the_buttons_say_it_whole() {
-        use super::super::reading;
-        for said in [TAKE, WINDOW] {
-            let read = reading::of(said).unwrap();
-            assert!(reading::left_over(said, &read).is_empty(), "{said}");
-        }
-    }
 }

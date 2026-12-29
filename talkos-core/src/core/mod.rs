@@ -58,6 +58,7 @@ pub mod undo;
 // records stored in a local SQLite database. Used heavily by routing,
 // conversation tracking, and system skills.
 pub mod chat_name;
+pub mod chat_pictures;
 pub mod keep;
 pub mod keys;
 pub mod lang;
@@ -167,7 +168,6 @@ pub mod semantic_search;
 //   - Repository root discovery and path resolution
 //   - Safe path joining with security checks
 pub mod fs;
-pub mod hands_off;
 
 // ----------------------------------------------------------------------------
 // Capture Infrastructure
@@ -220,3 +220,4 @@ pub mod assistant;
 pub mod ways;
 
 pub mod web_page;
+pub mod web_search;

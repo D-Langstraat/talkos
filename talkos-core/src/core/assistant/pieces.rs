@@ -25,8 +25,6 @@ pub(super) enum Wish {
     TimeOrClock,
     /// The clock to a corner, of which only a part was said: "the bottom".
     ClockTo(Option<&'static str>, Option<&'static str>),
-    /// Something that can't be moved to a place on the screen, like "wifi".
-    NotThat(String),
     /// The icons on the dock, and how long it is.
     OnTheDock(dock::Wish),
     Change(Change),
@@ -118,16 +116,6 @@ const NAMES: &[(&str, &str)] = &[
     ("switch on", "show"),
     ("give me", "show"),
 ];
-
-/// This changes the whole desktop at once, so a guess isn't enough for it.
-pub(super) fn changes_it_all(request: &str) -> bool {
-    matches!(
-        understand(request),
-        Some(Wish::Change(
-            Change::ShowAll | Change::HideAll | Change::Ours
-        ))
-    )
-}
 
 pub(super) fn understand(text: &str) -> Option<Wish> {
     // "Change to desktop 2" is a place, and not the usual desktop.
@@ -224,13 +212,6 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     }
     if let Some(wish) = dock::beside(&words) {
         return Some(Wish::OnTheDock(wish));
-    }
-    // "Remove the trash from the dock" has its verb, and there the trash is a
-    // thing.
-    if !words.iter().any(|w| USUAL.contains(w)) {
-        for word in &mut words {
-            *word = with_a_usual_word(word);
-        }
     }
     if words.len() > 2 && ["what", "how"].contains(&words[0]) && words[1] == "about" {
         words.drain(..2);
@@ -401,23 +382,6 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
             }
         }
     })
-}
-
-/// Words for a deed that the rules below know.
-const USUAL: &[&str] = &[
-    "show", "add", "want", "need", "back", "get", "bring", "have", "open", "put", "move", "place",
-    "set", "stick", "make", "switch", "change", "take", "hide", "remove", "lose", "no", "disable",
-    "kill", "delete", "close", "see", "display", "start", "go", "new", "turn", "keep", "grab",
-    "run",
-];
-
-/// "Include the time at the top left" is said with another word for showing it.
-fn with_a_usual_word(word: &str) -> &str {
-    match super::sense::shows_or_hides(word) {
-        Some(true) => "show",
-        Some(false) => "hide",
-        None => word,
-    }
 }
 
 /// "Turn the clock off" is "hide the clock", wherever the "off" stands, and
@@ -802,31 +766,6 @@ fn about_the_clock(words: &[&str]) -> Option<Wish> {
     }
 }
 
-/// "Move wifi to the bottom right": something and a corner, which is about the
-/// screen even when I don't know the thing.
-pub(super) fn thing_and_place(text: &str) -> Option<Wish> {
-    let low = text.to_lowercase();
-    let low = low.trim_end_matches(['.', '!', '?', ' ']);
-    let low = low.strip_prefix("please ").unwrap_or(low);
-    let low = low.strip_prefix("can you ").unwrap_or(low);
-    let rest = ["move ", "put ", "shift ", "place ", "drag ", "stick "]
-        .iter()
-        .find_map(|v| low.strip_prefix(v))?;
-    let (what, place) = [" to ", " in ", " at ", " on "]
-        .iter()
-        .filter_map(|join| rest.rsplit_once(join))
-        .min_by_key(|(what, _)| what.len())?;
-    let words: Vec<&str> = place.split(' ').collect();
-    let small = [
-        "the", "of", "my", "side", "screen", "corner", "hand", "desktop", "edge",
-    ];
-    let sides = ["left", "right", "top", "bottom", "upper", "lower"];
-    let fits = words.iter().all(|w| small.contains(w) || sides.contains(w));
-    let what_words = what.split(' ').count();
-    (fits && words.iter().any(|w| sides.contains(w)) && what_words <= 4 && !what.contains('.'))
-        .then(|| Wish::NotThat(what.to_string()))
-}
-
 impl Assistant {
     /// Once after an update from 0.2, so that the screen stays as it was.
     pub fn carry_over_desktop(&self) {
@@ -852,12 +791,6 @@ impl Assistant {
                 let corner = format!("{}-{}", down.unwrap_or(&row), across.unwrap_or(&side));
                 let corner = CORNERS.iter().find(|c| **c == corner);
                 self.change_piece(&Change::ClockAt(corner.unwrap_or(&"top-right")))
-            }
-            Wish::NotThat(what) => {
-                Reply::sorry(t!("pieces.i_cant_move_on_the_screen", what = what))
-                    .choice(t!("pieces.the_clock"), "move the clock to the bottom right")
-                    .choice(t!("pieces.the_dock"), "move the dock")
-                    .choice(t!("pieces.my_window"), "put yourself on the right")
             }
             Wish::What => self.what_can_change(),
             Wish::WhichSide => Reply::say(t!("pieces.where_should_the_dock_go"))
@@ -896,24 +829,6 @@ impl Assistant {
                     None => self.what_can_change(),
                 }
             }
-        }
-    }
-
-    /// "The other side", from where a piece is now.
-    pub(super) fn other_side_of(&self, piece: &str) -> Option<String> {
-        let now = pieces::now(&|c| self.look_up(c));
-        match piece {
-            "the dock" => match now.dock? {
-                (_, Side::Left) => Some("put the dock on the right".to_string()),
-                (_, Side::Right) => Some("put the dock on the left".to_string()),
-                (_, Side::Bottom | Side::Top) => Some("move the dock".to_string()),
-            },
-            "the clock" => {
-                let (row, side) = now.corner.split_once(' ').filter(|_| now.clock)?;
-                let other = if side == "left" { "right" } else { "left" };
-                Some(format!("move the clock to the {row} {other}"))
-            }
-            _ => None,
         }
     }
 
@@ -1004,7 +919,7 @@ impl Assistant {
         if done.undo.is_empty() {
             return match done.failed.first() {
                 Some(why) => Reply::sorry(t!("pieces.that_didnt_change")).details(why.clone()),
-                None => Reply::say(already(wish, &before)),
+                None => Reply::so_already(already(wish, &before)),
             };
         }
         let mut says = says(wish, &before);

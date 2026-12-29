@@ -3,14 +3,13 @@
 //! "Make Firefox my default browser", "start Spotify when I log in", "mute my
 //! mic". These are the settings that people send each other screenshots for.
 
-use crate::core::lang;
-use crate::t;
-use serde::{Deserialize, Serialize};
-
 use super::engine::Assistant;
 use super::reply::Reply;
 use crate::core::desktop::apps::{self, App, Found};
 use crate::core::exec::plan::quote;
+use crate::core::lang;
+use crate::t;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Wish {

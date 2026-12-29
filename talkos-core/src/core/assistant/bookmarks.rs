@@ -5,12 +5,11 @@
 //! called when that isn't the folder's own name. Lines that aren't about what
 //! was asked stay as they are, also when they point to somewhere else.
 
-use crate::t;
-use std::path::{Path, PathBuf};
-
 use super::engine::{ask_permission, Assistant, OnProgress, Pending, Session};
 use super::reply::Reply;
 use crate::core::exec::plan::{quote, Plan, Undo};
+use crate::t;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Wish {

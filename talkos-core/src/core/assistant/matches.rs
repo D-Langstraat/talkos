@@ -6,14 +6,12 @@
 //! and doesn't wait for the assistant, which may be busy.
 
 use crate::t;
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use serde::{Deserialize, Serialize};
-
 use super::intent::Intent;
-use super::sense::Own;
 use super::setups::Setups;
 use super::understand::understand;
 use crate::core::desktop::apps::App;
@@ -285,33 +283,6 @@ fn phrase_score(phrase: &str, typed: &[&str]) -> Option<u32> {
         (0, _) => Some(75),
         _ => Some(55),
     }
-}
-
-/// Everything someone has that this sentence may name.
-pub(super) fn own_things(apps: Vec<App>, home: &Path, said: &str) -> Vec<Own> {
-    let words: Vec<&str> = said.split(' ').collect();
-    let named = |name: &str| {
-        name.split(|c: char| !c.is_alphanumeric())
-            .find(|part| !part.is_empty())
-            .is_some_and(|first| words.contains(&first))
-    };
-    let apps = apps
-        .into_iter()
-        .filter(|app| {
-            app.name
-                .to_lowercase()
-                .split(' ')
-                .any(|part| words.contains(&part))
-        })
-        .map(|app| Own::App(app.name));
-    let files = names_under(home)
-        .into_iter()
-        .filter(|file| named(&file.name))
-        .map(|file| match file.path.is_dir() {
-            true => Own::Folder(file.path),
-            false => Own::File(file.path),
-        });
-    apps.chain(files).collect()
 }
 
 fn names_under(root: &Path) -> Vec<File> {

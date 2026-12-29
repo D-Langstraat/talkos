@@ -8,6 +8,7 @@
 //! sentence makes one.
 
 use super::bash_or_talk::{self, Read};
+use super::claims;
 use super::engine::{Assistant, OnProgress, Pending, Session};
 use super::menu::{self, Row};
 use super::reply::Reply;
@@ -451,6 +452,89 @@ pub(super) fn words_of(todo: &Todo) -> &str {
     }
 }
 
+/// "Print good morning everyone" as a step: the words are what was asked for,
+/// and they are here already. `knows` tells whether it is an order for
+/// something else, like "show the weather".
+pub(super) fn words_to_say(step: &str, knows: &dyn Fn(&str) -> bool) -> Option<String> {
+    const SAYS: &[&str] = &[
+        "answer with",
+        "reply with",
+        "respond with",
+        "answer",
+        "reply",
+        "respond",
+        "print out",
+        "print",
+        "say",
+        "write",
+        "tell me",
+    ];
+    /// These begin the name of a thing, and that thing is somewhere.
+    const NAMES: &[&str] = &[
+        "a",
+        "an",
+        "the",
+        "my",
+        "our",
+        "your",
+        "this",
+        "that",
+        "these",
+        "those",
+        "it",
+        "them",
+        "all",
+        "every",
+        "each",
+        "some",
+        "what",
+        "how",
+        "when",
+        "where",
+        "who",
+        "which",
+        "why",
+        "whether",
+        "if",
+        "about",
+        "to",
+        "in",
+        "on",
+        "out",
+        "me",
+        "today",
+        "today's",
+        "something",
+        "down",
+    ];
+    let step = step.trim();
+    let low = step.to_lowercase();
+    let verb = SAYS.iter().find(|verb| {
+        let rest = low.strip_prefix(**verb);
+        rest.is_some_and(|rest| rest.starts_with([' ', ':']))
+    })?;
+    let rest = step.get(verb.len()..)?.trim_start_matches([' ', ':']);
+    let words = without_quotes(rest);
+    let quoted = words.len() < rest.len() || low[verb.len()..].starts_with(':');
+    let first = words.split_whitespace().next()?.to_lowercase();
+    let is_a_file = || {
+        words
+            .split_whitespace()
+            .any(|w| w.contains('/') || has_an_ending(w))
+    };
+    let plain = !NAMES.contains(&first.as_str()) && !is_a_file() && !knows(step);
+    (quoted || plain).then(|| words.to_string())
+}
+
+/// "report.pdf", and not "Hello."
+fn has_an_ending(word: &str) -> bool {
+    let end = word
+        .rsplit_once('.')
+        .map(|(_, end)| end)
+        .unwrap_or_default();
+    (2..=4).contains(&end.len()) && end.chars().all(char::is_alphanumeric)
+}
+
 impl Assistant {
     pub(super) fn shortcuts(&self) -> Vec<Todo> {
         let all = self.parts.todos.open().unwrap_or_default();
@@ -487,19 +571,6 @@ impl Assistant {
         understand(text, &|rest| self.could_be_said(rest))
     }
 
-    /// "When I say "snack board" I mean ...": a word explained in so many
-    /// words. Nobody has to read into that, and it changes nothing else.
-    pub(super) fn explains_a_word(&self, text: &str) -> bool {
-        let Some(words) = trigger_at(text.trim()).and_then(|at| text.trim().get(at..)) else {
-            return false;
-        };
-        let quoted = words.starts_with(['"', '\u{201c}', '`']);
-        let explains = quoted || words.to_lowercase().contains(" i mean ");
-        explains
-            && !text.contains('?')
-            && matches!(self.wants_a_shortcut(text), Some(Wish::Make(_, does)) if !does.is_empty())
-    }
-
     /// What was typed is one of theirs. While an answer is waited for, it is
     /// that answer instead.
     pub(super) fn by_shortcut(
@@ -525,10 +596,20 @@ impl Assistant {
         session.choices.clear();
         self.in_a_shortcut = true;
         let steps: Vec<&str> = row.text.split('\n').collect();
-        self.stood_for = Some(steps.join(" and "));
         let mut whole: Option<Reply> = None;
+        let several = steps.len() > 1;
         for step in steps {
-            let one = self.answer(session, step, progress);
+            let mut one = match words_to_say(step, &|text| self.knows(text)) {
+                Some(words) => Reply::say(words),
+                None => self.answer(session, step, progress),
+            };
+            // How it is now. What each one does besides is for whoever asks
+            // for that one alone, and may be over by the last step.
+            if several && one.ok && !one.asks && one.word.is_some() {
+                if let Some(first) = claims::sentences(&one.text).first() {
+                    one.text = first.trim().to_string();
+                }
+            }
             whole = Some(match whole {
                 None => one,
                 Some(before) => before.and_then(one),
@@ -552,7 +633,10 @@ impl Assistant {
                 session.pending = Some(Pending::Shortcut(words));
                 Reply::ask_back(ask)
             }
-            Wish::Make(words, does) => self.make_a_shortcut(&words, &does),
+            Wish::Make(words, does) => {
+                let (words, does) = self.with_what_it_did(words, does);
+                self.make_a_shortcut(&words, &does)
+            }
             Wish::List => self.list_shortcuts(),
             Wish::Remove(name) => {
                 let all = self.shortcuts();
@@ -718,6 +802,26 @@ mod tests {
             }
         }
         (right, wrong)
+    }
+
+    #[test]
+    fn words_that_are_the_point_are_said_word_for_word() {
+        let knows = |text: &str| text == "say good night to the computer";
+        for (step, words) in [
+            ("print good morning Ostrava", Some("good morning Ostrava")),
+            ("say \"the kettle is on\"", Some("the kettle is on")),
+            ("answer with Yes, chef!", Some("Yes, chef!")),
+            ("reply: on my way", Some("on my way")),
+            ("print the invoice", None),
+            ("print ticket.pdf", None),
+            ("tell me a joke", None),
+            ("tell me when the oven is hot", None),
+            ("say good night to the computer", None),
+            ("saying hello", None),
+            ("open the mail", None),
+        ] {
+            assert_eq!(words_to_say(step, &knows).as_deref(), words, "{step}");
+        }
     }
 
     #[test]

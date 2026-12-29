@@ -5,19 +5,27 @@
 //! that into commands, so four hundred folders come out as right as one. What
 //! could mean two things is asked, and big jobs are shown before they run.
 
-use crate::t;
-use std::path::{Path, PathBuf};
-
-use serde::{Deserialize, Serialize};
-use serde_json::json;
-
 use super::brain::{Carries, Question, Task};
 use super::engine::{Assistant, Pending, Session};
+use super::office;
 use super::reply::{Progress, Reply};
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::exec::plan::{quote, Plan};
 use crate::core::files::find::{self, Kind, Query};
 use crate::core::paths;
+use crate::t;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::path::{Path, PathBuf};
+
+/// "Notes with the answers to 'who is it?'" says more than a name does.
+pub(super) fn is_no_name(name: &str) -> bool {
+    const WORDS: usize = 8;
+    const LETTERS: usize = 80;
+    name.split_whitespace().count() > WORDS
+        || name.chars().count() > LETTERS
+        || name.contains(['?', '"', '\u{201c}', '\u{201d}', '\n', '*', '<', '>', '|'])
+}
 
 /// More than this is surely a misunderstanding.
 const MOST_FOLDERS: usize = 5_000;
@@ -56,6 +64,23 @@ impl Paper {
             Paper::Spreadsheet => include_bytes!("blank/spreadsheet.xlsx"),
             Paper::Slides => include_bytes!("blank/presentation.odp"),
             Paper::Text | Paper::Markdown | Paper::Named => b"",
+        }
+    }
+
+    /// The same with something in it.
+    fn with(self, text: &str) -> Vec<u8> {
+        match self {
+            Paper::Document => office::document(text),
+            Paper::Spreadsheet => office::spreadsheet(text),
+            Paper::Slides => self.blank().to_vec(),
+            Paper::Text | Paper::Markdown | Paper::Named => {
+                let end = if text.is_empty() || text.ends_with('\n') {
+                    ""
+                } else {
+                    "\n"
+                };
+                [text, end].concat().into_bytes()
+            }
         }
     }
 
@@ -636,6 +661,10 @@ impl Assistant {
         if name.contains('/') || name.starts_with('.') {
             return Reply::sorry(t!("make.a_file_name_cant_have_a"));
         }
+        // A sentence that was taken for a name.
+        if is_no_name(&name) {
+            return Reply::sorry(t!("make.no_name", name = name));
+        }
         // The ending they gave it decides, whatever they called the file, and
         // it never gets a second one.
         let mut by_name = None;
@@ -696,7 +725,11 @@ impl Assistant {
                 quote(&folder.to_string_lossy())
             ));
         }
-        let plain = matches!(wanted.paper, Paper::Named | Paper::Markdown);
+        let inside = self.to_write_in.take();
+        let plain = matches!(wanted.paper, Paper::Named | Paper::Markdown) || inside.is_some();
+        let bytes = inside.map_or(wanted.paper.blank().to_vec(), |text| {
+            wanted.paper.with(&text)
+        });
         let (stem, ending) = match wanted.paper.ending() {
             "" => match name.rsplit_once('.').filter(|(stem, _)| !stem.is_empty()) {
                 Some((stem, end)) => (stem, format!(".{end}")),
@@ -721,10 +754,9 @@ impl Assistant {
                 .create_new(true)
                 .open(&path);
             match new {
-                Ok(mut file) => Some(
-                    std::io::Write::write_all(&mut file, wanted.paper.blank())
-                        .map(|()| (path, n > 1)),
-                ),
+                Ok(mut file) => {
+                    Some(std::io::Write::write_all(&mut file, &bytes).map(|()| (path, n > 1)))
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => None,
                 Err(e) => Some(Err(e)),
             }

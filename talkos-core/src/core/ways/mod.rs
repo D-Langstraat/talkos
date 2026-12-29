@@ -4,17 +4,13 @@
 //! they said, what it turned out to mean, and how that came out. One row here
 //! is one phrase of theirs. The very same words are found by an index, so a
 //! phrase from years ago takes as long as one from yesterday. A word that only
-//! they use leads to every phrase that it was in, and what lies near a phrase
-//! is found in a graph of its own (`near`). Only the very same words may stand
-//! for a deed. Whatever is merely like it goes to the model as an example.
+//! they use leads to every phrase that it was in. Only the very same words may
+//! stand for a deed.
 //!
 //! A deed is kept by what it is about, an app by its name and a folder as it
 //! is seen from home, and never by a number or a place that only this computer
 //! has. So it means the same on the next one.
 
-pub mod near;
-
-use near::Near;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -60,6 +56,18 @@ const TABLES: &str = "
         meant TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS learned_history_way ON learned_history (way, at_ms);
+";
+
+/// Nothing is written here any more. An older version that somebody goes back
+/// to still looks for these, so they stay, and go empty with the rest.
+const OF_OLDER_ONES: &str = "
+    CREATE TABLE IF NOT EXISTS learned_near (
+        way INTEGER PRIMARY KEY REFERENCES learned_ways(id) ON DELETE CASCADE,
+        level INTEGER NOT NULL,
+        vector BLOB NOT NULL,
+        links BLOB NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS learned_near_top ON learned_near (level) WHERE level > 0;
     CREATE TABLE IF NOT EXISTS learned_questions (
         kind TEXT PRIMARY KEY,
         in_a_row INTEGER NOT NULL,
@@ -86,16 +94,6 @@ pub enum How {
     Undone,
     /// He asked, and they went on with something else.
     PassedOver,
-}
-
-/// What came of one kind of question.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Questions {
-    pub kind: String,
-    /// Yeses in a row, since a guess of this kind was wrong.
-    pub in_a_row: u32,
-    pub yes: u32,
-    pub wrong: u32,
 }
 
 impl How {
@@ -328,14 +326,12 @@ impl Ways {
         find().unwrap_or_default()
     }
 
-    /// Forget these, with their words, their history and their place in the
-    /// graph.
+    /// Forget these, with their words and their history.
     pub fn forget(&self, ids: &[i64]) -> Result<(), String> {
         let forget = || -> rusqlite::Result<()> {
             let mut db = self.open()?;
             let all = db.transaction()?;
             for id in ids {
-                Near::new(&all).take_out(*id as u32)?;
                 all.execute("DELETE FROM learned_ways WHERE id = ?1", [id])?;
             }
             all.commit()
@@ -348,9 +344,9 @@ impl Ways {
             let mut db = self.open()?;
             let all = db.transaction()?;
             for table in [
-                "learned_near",
                 "learned_history",
                 "learned_words",
+                "learned_near",
                 "learned_questions",
             ] {
                 all.execute(&format!("DELETE FROM {table}"), [])?;
@@ -379,103 +375,6 @@ impl Ways {
         };
         find().unwrap_or_default()
     }
-
-    /// A guess of this kind was right, or it was wrong.
-    pub fn answered(&self, kind: &str, right: bool) -> Result<(), String> {
-        let now = chrono::Utc::now().timestamp_millis();
-        let count = "INSERT INTO learned_questions (kind, in_a_row, yes, wrong, last_ms)
-             VALUES (?1, ?2, ?2, 1 - ?2, ?3)
-             ON CONFLICT (kind) DO UPDATE SET
-                 in_a_row = CASE ?2 WHEN 1 THEN in_a_row + 1 ELSE 0 END,
-                 yes = yes + ?2, wrong = wrong + 1 - ?2, last_ms = ?3";
-        let done = self
-            .open()
-            .and_then(|db| db.execute(count, params![kind, right, now]));
-        done.map(|_| ()).map_err(text)
-    }
-
-    pub fn questions(&self) -> Vec<Questions> {
-        let find = || -> rusqlite::Result<Vec<Questions>> {
-            let db = self.open()?;
-            let mut ask = db.prepare(
-                "SELECT kind, in_a_row, yes, wrong FROM learned_questions ORDER BY kind",
-            )?;
-            let found = ask.query_map([], |row| {
-                Ok(Questions {
-                    kind: row.get(0)?,
-                    in_a_row: row.get(1)?,
-                    yes: row.get(2)?,
-                    wrong: row.get(3)?,
-                })
-            })?;
-            found.collect()
-        };
-        find().unwrap_or_default()
-    }
-
-    pub fn forget_questions(&self) -> Result<(), String> {
-        let done = self
-            .open()
-            .and_then(|db| db.execute("DELETE FROM learned_questions", []));
-        done.map(|_| ()).map_err(text)
-    }
-
-    /// Phrases that have no place in the graph yet, the newest first.
-    pub fn without_a_place(&self, most: usize) -> Vec<(i64, String)> {
-        let find = || -> rusqlite::Result<Vec<(i64, String)>> {
-            let db = self.open()?;
-            let mut ask = db.prepare(
-                "SELECT id, said FROM learned_ways w WHERE NOT EXISTS
-                     (SELECT 1 FROM learned_near WHERE way = w.id)
-                 ORDER BY id DESC LIMIT ?1",
-            )?;
-            let found = ask.query_map([most as i64], |row| Ok((row.get(0)?, row.get(1)?)))?;
-            found.collect()
-        };
-        find().unwrap_or_default()
-    }
-
-    pub fn place(&self, id: i64, vector: &[f32]) -> Result<(), String> {
-        let place = || -> rusqlite::Result<()> {
-            let mut db = self.open()?;
-            let all = db.transaction()?;
-            Near::new(&all).add(id as u32, vector)?;
-            all.commit()
-        };
-        place().map_err(text)
-    }
-
-    /// The phrases whose meaning lies nearest, and how near.
-    pub fn nearest(&self, vector: &[f32], most: usize) -> Vec<(Way, f32)> {
-        let find = || -> rusqlite::Result<Vec<(Way, f32)>> {
-            let db = self.open()?;
-            let found = Near::new(&db).nearest(vector, most)?;
-            let ask = format!("SELECT {COLUMNS} FROM learned_ways WHERE id = ?1");
-            let mut ask = db.prepare(&ask)?;
-            let found = found.into_iter();
-            found
-                .map(|(id, near)| Ok((ask.query_row([id], way)?, near)))
-                .collect()
-        };
-        find().unwrap_or_default()
-    }
-
-    /// Another model puts everything elsewhere, so the graph is made again.
-    pub fn is_placed_by(&self, model: &str) -> Result<(), String> {
-        let check = || -> rusqlite::Result<()> {
-            let db = self.open()?;
-            let was: Option<String> = db
-                .query_row("SELECT model FROM learned_format", [], |row| row.get(0))
-                .optional()?
-                .flatten();
-            if was.as_deref() != Some(model) {
-                db.execute("DELETE FROM learned_near", [])?;
-                db.execute("UPDATE learned_format SET model = ?1", [model])?;
-            }
-            Ok(())
-        };
-        check().map_err(text)
-    }
 }
 
 /// Bring the tables to the newest format, one step after the other.
@@ -490,7 +389,7 @@ fn move_on(db: &Connection) -> rusqlite::Result<()> {
     )?;
     let format: i64 = db.query_row("SELECT format FROM learned_format", [], |r| r.get(0))?;
     if format < 1 {
-        db.execute_batch(&format!("BEGIN; {TABLES} {} COMMIT;", near::TABLE))?;
+        db.execute_batch(&["BEGIN;", TABLES, OF_OLDER_ONES, "COMMIT;"].concat())?;
     }
     if format < FORMAT {
         db.execute("UPDATE learned_format SET format = ?1", [FORMAT])?;

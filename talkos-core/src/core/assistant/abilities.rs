@@ -185,6 +185,7 @@ const ABILITIES: &[Ability] = &[
     can(MYSELF, "math formula formulas equation symbols signs words show write", "show math in words"),
     can(MYSELF, "statistics percentiles quartiles skewness count excel textbook", "count statistics like a textbook"),
     can(MYSELF, "bullet bullets points list lists sentences answers", "no bullet points"),
+    can(MYSELF, "character personality tone voice sound plain neutral on off", "turn your character off"),
     can(MYSELF, "bring up bug bother speak himself matters quiet unasked notice", "only bring up what matters"),
     can(MYSELF, "typo typos spelling fix correct command without asking always", "fix my typos without asking"),
     can(MYSELF, "terminal watch see look always never", "always watch my terminal"),
@@ -197,6 +198,7 @@ const ABILITIES: &[Ability] = &[
     can(MYSELF, "voice cloud local openai key speak talk", "use the cloud voice"),
     can(MYSELF, "private privacy settings data share", "how private are you?"),
     can(MYSELF, "key api openai cloud", "remove my openai key"),
+    can(MYSELF, "key web search internet online tavily brave", "add a web search key"),
     can(MYSELF, "model download ollama smarter", "get a model"),
     can(MYSELF, "cloud local model online offline sent", "use the local model"),
     can(MYSELF, "code source yourself own logs change improve fix", "how does your code handle volume"),
@@ -347,18 +349,6 @@ pub(super) fn about(question: &str) -> Vec<&'static Ability> {
     found.into_iter().take(3).map(|(_, a)| a).collect()
 }
 
-/// For the model: how each thing is asked for.
-pub(super) fn sayings() -> String {
-    const A_LOOK: &str = "pine";
-    // A small model writes an example as it stands, so it needs every look.
-    let looks = crate::core::theme::names().join(", ").to_lowercase();
-    let all = ABILITIES.iter().map(|a| match a.say.strip_suffix(A_LOOK) {
-        Some(start) => format!("{start}{looks}"),
-        None => a.say.to_string(),
-    });
-    all.collect::<Vec<_>>().join("; ")
-}
-
 /// For the model: all of it in short.
 pub(super) fn all_for_prompt() -> String {
     let all: Vec<String> = ABILITIES.iter().map(to_the_model).collect();
@@ -410,30 +400,6 @@ fn turned_around(text: &str) -> String {
     turned.collect::<Vec<_>>().join(" ")
 }
 
-/// An answer that says no to something that is on the list.
-pub(super) fn denied(question: &str, answer: &str) -> Option<&'static Ability> {
-    let low = answer.to_lowercase().replace('\u{2019}', "'");
-    let first: String = low.chars().take(160).collect();
-    let no = [
-        "i can't",
-        "i cannot",
-        "i'm not able",
-        "i am not able",
-        "i'm unable",
-        "i am unable",
-        "i don't have the ability",
-        "i do not have the ability",
-        "i don't have access",
-        "i do not have access",
-        "i have no way",
-        "i don't have a way",
-    ];
-    if !no.iter().any(|n| first.contains(n)) {
-        return None;
-    }
-    about(question).into_iter().next()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -472,7 +438,7 @@ mod tests {
                 I::Fact(_) | I::Installed => "say how this computer",
                 I::Files(_) => "move, copy, rename",
                 I::Command(_) | I::DescribeCommand(_) => "run commands",
-                I::WorkOn(_) | I::Recipe { .. } => "install and update",
+                I::Recipe { .. } => "install and update",
                 I::ExplainFailure | I::Explain(_) => "explain errors",
                 I::FixFailure => "fix what went wrong",
                 I::InspectSelf(_) | I::ImproveSelf(_) | I::UndoSelfChange => "read my own code",
@@ -485,6 +451,7 @@ mod tests {
                 I::Forget(_) => "forget what I know",
                 I::Voice(_) => "use a voice in the cloud",
                 I::Key(_) => "keep or remove your key",
+                I::SearchKey(_) => "search the whole web, with a key",
                 I::SetMode(_) | I::AskCloud(_) | I::WhatWasSent => "answer with a model",
                 I::ReadFolder(_) | I::ForgetFolder(_) => "read the folders",
                 I::Calculate(_) => "do sums",
@@ -595,16 +562,5 @@ mod tests {
         ] {
             assert_eq!(turned_around(says), hears);
         }
-    }
-
-    #[test]
-    fn a_wrong_no_is_noticed() {
-        let no = "I can't delete chats. Clear your browser history instead.";
-        assert_eq!(
-            denied("is it possible to erase one chat", no).map(|a| a.say),
-            Some("delete this chat")
-        );
-        assert!(denied("send an email to ann", "I can't send mail yet.").is_none());
-        assert!(denied("can chats be deleted", "Yes. Say \"delete this chat\".").is_none());
     }
 }

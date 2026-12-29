@@ -12,7 +12,6 @@
 //! from what is there right now.
 
 use crate::core::canon::live::fill_in;
-use crate::core::lang;
 use crate::core::settings::{AiMode, Settings};
 use crate::t;
 
@@ -461,76 +460,6 @@ fn subject(low: &str, words: &[String]) -> Option<What> {
     None
 }
 
-/// Plain ways to ask each of these, for whoever says it in other words. Where
-/// there is no subject, it is a question after another one.
-pub(super) fn ways_to_ask() -> impl Iterator<Item = (String, Option<What>, Wants)> {
-    const SUBJECTS: &[(What, &str)] = &[
-        (What::Commands, "the commands i type in the terminal"),
-        (What::Chats, "our chats and conversations"),
-        (What::Facts, "what you know about me, like my name"),
-        (What::Files, "what is written in my documents and files"),
-        (What::Screen, "what is on my screen"),
-        (What::Sound, "my voice and what the microphone hears"),
-        (What::Passwords, "my password"),
-        (What::Changes, "the changes you made for me"),
-        (What::Media, "my movies and music"),
-        (What::Plans, "my reminders and timers"),
-        (What::All, "my data"),
-        (What::All, "everything about me"),
-    ];
-    const ASKS: &[(Wants, &[&str], &[&str])] = &[
-        (
-            Wants::HowMany,
-            &["how many do you keep of {}", "how much of {} is kept"],
-            &["how many do you keep?", "how much of it is there?"],
-        ),
-        (
-            Wants::HowLong,
-            &["how long do you keep {}", "how long is {} stored"],
-            &["how long do you keep it?", "for how long?"],
-        ),
-        (
-            Wants::Where,
-            &["where do you keep {}", "where is {} stored"],
-            &["where do you keep it?", "where is that?"],
-        ),
-        (
-            Wants::Sees,
-            &["can you see or read {}", "do you see {}"],
-            &[
-                "can you see it?",
-                "are you reading it?",
-                "do you look at it?",
-            ],
-        ),
-        (
-            Wants::Who,
-            &["who else can see {}", "does anyone else get {}"],
-            &["who can see it?", "does anyone else see it?"],
-        ),
-        (
-            Wants::Delete,
-            &["how do i delete {}", "how can i get rid of {}"],
-            &["how do i delete it?", "how do i make it go away?"],
-        ),
-    ];
-    let whole = SUBJECTS.iter().flat_map(|(what, name)| {
-        ASKS.iter().flat_map(move |(wants, whole, _)| {
-            whole
-                .iter()
-                .map(move |ask| (ask.replace("{}", name), Some(*what), *wants))
-        })
-    });
-    let short = ASKS
-        .iter()
-        .flat_map(|(wants, _, short)| short.iter().map(move |ask| (ask.to_string(), None, *wants)));
-    whole.chain(short).flat_map(|(ask, what, wants)| {
-        let others = lang::other_ways(&ask).iter().cloned();
-        let all = std::iter::once(ask).chain(others);
-        all.map(move |ask| (ask, what, wants))
-    })
-}
-
 /// "Can my boss read our chats?" asks about someone else, not about Paco.
 pub(super) fn is_about_others(text: &str) -> bool {
     let (_, words) = words_of(text);
@@ -545,26 +474,6 @@ pub(super) fn is_about_others(text: &str) -> bool {
         && words
             .windows(2)
             .any(|two| starts.contains(&two[0].as_str()) && someone.contains(&two[1].as_str()))
-}
-
-/// Whether it asks what TalkOS sees, keeps or passes on, in words that
-/// `understand` can't place.
-pub(super) fn asks_about_keeping(text: &str) -> bool {
-    let (low, words) = words_of(text);
-    let has = |any: &[&str]| words.iter().any(|w| any.contains(&w.as_str()));
-    let hands_on = has(&[
-        "send", "sends", "share", "shares", "sell", "sells", "upload", "uploads", "collect", "leak",
-    ]);
-    // "Did you save my file?" is about one thing that was to be done.
-    let one_thing = has(&["did", "have"])
-        && has(&[
-            "file", "document", "picture", "photo", "note", "letter", "page", "work", "changes",
-        ]);
-    has(HIM)
-        && !one_thing
-        && (has(KEEPING) || has(DELETING) || hands_on || low.contains("privacy"))
-        // "Do you remember what my sister said" wants to be told.
-        && !(has(&["remember"]) && has(&["what", "when", "who", "where", "said", "that"]))
 }
 
 /// What the subject of these words is, for the question after them.

@@ -6,7 +6,6 @@
 //! sign in to the voice again?" is answered with how a voice works. When
 //! nothing on record fits, he says that he doesn't know.
 
-use super::ambiguity::Reason;
 use super::brain::Source;
 use super::engine::{Assistant, Session};
 use super::reply::Reply;
@@ -24,8 +23,6 @@ pub(super) struct Deed {
     pub at: Option<i64>,
     /// Why it went that way, in a sentence. Only when that is certain.
     pub because: Option<String>,
-    /// Why he asked before it, or why he didn't.
-    pub decided: Option<Reason>,
     /// More words that it can be called by.
     pub also: Vec<&'static str>,
     /// What was done, from the list of changes.
@@ -34,8 +31,6 @@ pub(super) struct Deed {
     /// Said by a model.
     pub source: Source,
     pub failed: bool,
-    /// The label of the hidden box, when it opened one.
-    pub secret: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -387,28 +382,6 @@ pub(super) fn asks_what_he_did(text: &str) -> Option<Asked> {
     Some(Asked { words, not: false })
 }
 
-/// The request only opens or shows something, and what was said moves,
-/// renames, copies or deletes. Then the request isn't what was meant.
-pub(super) fn only_shows_what_was_to_be_done(said: &str, request: &str) -> bool {
-    const DELETES: usize = 0;
-    const SHOWS: usize = 1;
-    const MOVES: usize = 4;
-    const RENAMES: usize = 5;
-    let kinds_in = |text: &str| -> Vec<usize> {
-        let words = plain(text);
-        words
-            .split_whitespace()
-            .flat_map(|word| kinds(&stem(word)))
-            .collect()
-    };
-    let (theirs, its) = (kinds_in(said), kinds_in(request));
-    let does = [DELETES, MOVES, RENAMES];
-    its.contains(&SHOWS)
-        && !its.iter().any(|kind| does.contains(kind))
-        && theirs.iter().any(|kind| does.contains(kind))
-        && !theirs.contains(&SHOWS)
-}
-
 fn is_past(verb: &str) -> bool {
     [
         "made", "put", "took", "sent", "said", "told", "went", "gave", "ran", "got", "chose",
@@ -558,25 +531,6 @@ pub(super) fn asks_what_for(text: &str) -> bool {
 }
 
 impl Assistant {
-    /// Why the question that waits is asked. `None` when that isn't known.
-    pub(super) fn why_i_ask(&mut self) -> Option<Reply> {
-        let last = self.deeds.last()?;
-        let decided = last.decided.map(|why| why.in_words().to_string());
-        let because = last.because.clone().or(decided)?;
-        self.told_why = true;
-        Some(Reply::say(because))
-    }
-
-    /// The question that waits goes on waiting, with its buttons or its box.
-    pub(super) fn still_asking(&self, session: &Session, mut reply: Reply) -> Reply {
-        if session.pending.is_some() || self.offered.is_some() {
-            reply.choices = session.choices.clone();
-            reply.asks = true;
-            reply.secret = self.deeds.last().and_then(|deed| deed.secret.clone());
-        }
-        reply
-    }
-
     /// Say why something goes the way it goes, for whoever asks later.
     pub(super) fn because(&self, why: impl Into<String>) {
         *self.because.borrow_mut() = Some(why.into());
@@ -585,7 +539,6 @@ impl Assistant {
     /// Put on record what was just done.
     pub(super) fn note_the_deed(&mut self, session: &Session, asked: &str, reply: &Reply) {
         let because = self.because.borrow_mut().take();
-        let decided = self.decided.take();
         if std::mem::take(&mut self.told_why) {
             return;
         }
@@ -621,13 +574,11 @@ impl Assistant {
             answered: reply.text.clone(),
             at: Some(now.timestamp()),
             because,
-            decided,
             also,
             about: change.map(|c| c.about),
             undone: false,
             source: reply.source.clone(),
             failed: !reply.ok,
-            secret: reply.secret.clone(),
         });
         if self.deeds.len() > KEPT {
             self.deeds.remove(0);
@@ -699,15 +650,6 @@ impl Assistant {
     pub(super) fn why_i_did_that(&mut self, asked: &Asked) -> Reply {
         self.told_why = true;
         let all = self.all_deeds();
-        // "Why didn't you ask?" is about how he decided.
-        let about_asking = !asked.words.is_empty()
-            && asked.words.iter().all(|word| {
-                ["ask", "asked", "asking", "question", "first", "check"].contains(&word.as_str())
-            });
-        let last = all.last().filter(|deed| deed.because.is_none());
-        if let (true, Some(why)) = (about_asking, last.and_then(|deed| deed.decided)) {
-            return Reply::say(why.in_words());
-        }
         let Some(deed) = which(asked, &all) else {
             return match asked.not {
                 true => Reply::say(t!("did_that.you_didnt_ask")),
@@ -815,32 +757,6 @@ mod tests {
             "what did my sister do",
         ] {
             assert_eq!(words(text), None, "{text}");
-        }
-    }
-
-    #[test]
-    fn opening_is_not_moving() {
-        for (said, request) in [
-            (
-                "put everything older than a week in the trash",
-                "open my downloads folder",
-            ),
-            (
-                "put my groceries on the desktop as an icon",
-                "show the dock",
-            ),
-            ("rename the lake pictures", "open my pictures folder"),
-        ] {
-            assert!(only_shows_what_was_to_be_done(said, request), "{said}");
-        }
-        for (said, request) in [
-            ("bring up my photos", "open my pictures folder"),
-            ("kill the lights", "make everything dark"),
-            ("turn it down pls", "make the volume quieter"),
-            ("get rid of the dock", "hide the dock"),
-            ("throw out the trash", "empty the trash"),
-        ] {
-            assert!(!only_shows_what_was_to_be_done(said, request), "{said}");
         }
     }
 

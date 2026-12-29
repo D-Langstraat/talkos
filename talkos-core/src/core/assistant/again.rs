@@ -5,15 +5,14 @@
 //! people say around it, like "lol" or "I regret everything", isn't part of
 //! the order.
 
-use crate::t;
-use std::time::Instant;
-
 use super::engine::{Assistant, OnProgress, Session};
 use super::intent::Intent;
 use super::pieces;
 use super::reply::Reply;
 use super::understand::understand as built_in;
 use super::voice;
+use crate::t;
+use std::time::Instant;
 
 /// The last thing that was done.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -281,7 +280,6 @@ impl Assistant {
             Order::Close => match built_in(&acted.text) {
                 Some(Intent::Open(target)) => {
                     let close = format!("close {target}");
-                    self.stood_for = Some(close.clone());
                     self.answer(session, &close, progress)
                 }
                 _ => return None,
@@ -297,7 +295,6 @@ impl Assistant {
                     Way::Away => format!("hide the {piece}"),
                     Way::Here => format!("show the {piece}"),
                 };
-                self.stood_for = Some(order.clone());
                 self.answer(session, &order, progress)
             }
             Order::Do(way) => {

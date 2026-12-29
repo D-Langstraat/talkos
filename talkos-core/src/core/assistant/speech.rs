@@ -4,6 +4,12 @@
 //! there first; speech follows in the background, says the short version, and
 //! stops at once when told to.
 
+use super::gate::Gate;
+use super::reply::Reply;
+use crate::core::exec::plan::quote;
+use crate::core::settings::VoiceSettings;
+use crate::core::tts::loudness::{Volume, USUAL};
+use crate::core::tts::openai_backend::{CloudVoice, Speakers, Trouble, HOST, MODEL, RATE};
 use crate::t;
 use std::collections::HashMap;
 use std::io::Read;
@@ -13,20 +19,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::gate::Gate;
-use super::reply::Reply;
-use crate::core::exec::plan::quote;
-use crate::core::settings::VoiceSettings;
-use crate::core::tts::loudness::{Volume, USUAL};
-use crate::core::tts::openai_backend::{CloudVoice, Speakers, Trouble, HOST, MODEL, RATE};
-
 /// About fifteen seconds of speech.
 const LONGEST: usize = 220;
 /// After no internet, the voice here talks for this long before another try.
 const REST: Duration = Duration::from_secs(120);
-/// "Louder" is about the voice for this long after it was heard.
-const JUST_NOW: Duration = Duration::from_secs(30);
-
 /// How the cloud voice is doing.
 #[derive(Default)]
 struct Health {
@@ -133,13 +129,6 @@ impl Speaker {
     /// The volume of his voice. Heard at once, also in the middle of a word.
     pub fn set_volume(&self, percent: u8) {
         self.volume.set(percent);
-    }
-
-    /// He talks, or did a moment ago.
-    pub fn was_just_heard(&self) -> bool {
-        let until = *self.heard.until.lock().unwrap_or_else(|e| e.into_inner());
-        self.heard.now.load(Ordering::Relaxed)
-            || until.is_some_and(|until| until.elapsed() < JUST_NOW)
     }
 
     /// The same with the cloud voice. When that doesn't work, the voice here

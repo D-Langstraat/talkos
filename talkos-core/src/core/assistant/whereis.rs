@@ -3,14 +3,13 @@
 //! People say file for a folder and folder for a file. What they want to know
 //! is the place, so both are looked for, and the answer is the place in words.
 
-use crate::t;
-use std::path::Path;
-
 use super::engine::{Assistant, Session};
 use super::explain::Evidence;
 use super::reply::Reply;
 use crate::core::files::find::{self, Hit, Query};
 use crate::core::paths;
+use crate::t;
+use std::path::Path;
 
 /// How a question for a place starts, and how it may end.
 const CERTAIN: &[(&str, &str)] = &[

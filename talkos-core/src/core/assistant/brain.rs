@@ -4,20 +4,20 @@
 //! model on this computer, and to the cloud only when the user has switched it
 //! on. Every answer says who gave it.
 
-use crate::t;
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
-
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-
 use super::gate::{CloudModel, Gate, Personal, Refused};
 use super::plain_math;
-use crate::core::ai_router::{LlmChatMessage, LlmClient, LlmError, LlmRequest};
+use crate::core::ai_router::{
+    LlmChatMessage, LlmClient, LlmError, LlmRequest, LlmResponse, Tool, ToolCall,
+};
 use crate::core::characters::prompt_guardrails::equals;
 use crate::core::exec::runner::stopping;
 use crate::core::settings::{AiMode, LocalSettings, Settings};
+use crate::t;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 /// Who produced an answer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -112,9 +112,11 @@ pub struct Question {
     /// The same question without what is theirs, for the cloud.
     pub out: Option<Vec<LlmChatMessage>>,
     /// What it is about, for a model that can see: a JPEG file as base64.
-    pub picture: Option<String>,
+    pub pictures: Vec<String>,
     /// One line for the program to read, the same one each time.
     pub one_line: bool,
+    /// Skills that may be called before it answers.
+    pub tools: Vec<Tool>,
 }
 
 impl Question {
@@ -126,8 +128,9 @@ impl Question {
             schema: None,
             max_tokens: None,
             out: None,
-            picture: None,
+            pictures: Vec::new(),
             one_line: false,
+            tools: Vec::new(),
         }
     }
 
@@ -142,6 +145,10 @@ pub struct Answer {
     pub text: String,
     pub source: Source,
     pub took_ms: u64,
+    /// Skills that it wants called before it goes on.
+    pub calls: Vec<ToolCall>,
+    /// This turn as the service wrote it, to hand back with what came out.
+    pub as_it_came: Vec<Value>,
 }
 
 /// What is wrong with the program that runs the model.
@@ -272,6 +279,8 @@ pub struct Brain {
     pub(super) share_personal: bool,
     /// They chose the cloud, and want a question each time all the same.
     pub(super) asks_first: bool,
+    /// And to that question they said yes, for this answer.
+    pub(super) said_yes: bool,
     /// They said no to the cloud for this one, so the model here does it.
     pub(super) here_this_time: bool,
     /// Why the model here didn't answer the last question, when it was asked.
@@ -303,6 +312,7 @@ impl Brain {
             said_wrong: Mutex::default(),
             share_personal: settings.cloud.share_personal_context,
             asks_first: settings.cloud.ask_first,
+            said_yes: false,
             here_this_time: false,
             why_not_here: None,
             nothing_went_along: false,
@@ -350,9 +360,43 @@ impl Brain {
         stays || self.share_personal && !self.private
     }
 
+    pub(super) fn has_a_model(&self) -> bool {
+        self.asks_the_cloud() || self.local.is_some()
+    }
+
+    /// Whether the model here answers the next question, and can call tools on
+    /// the way to it.
+    pub(super) fn has_tools_here(&self) -> bool {
+        if self.thinks_there() || self.asks_the_cloud() {
+            return false;
+        }
+        let local = self.local.as_ref();
+        local.is_some_and(|local| local.can_use_tools(self.model_for(Task::Chat)))
+    }
+
     /// Room for the conversation, leaving space for the answer.
     pub fn prompt_budget(&self) -> usize {
-        (self.context_tokens.saturating_sub(self.max_answer_tokens)) as usize
+        (self.context_tokens.saturating_sub(self.longest_here())) as usize
+    }
+
+    /// The same with an answer of this length.
+    pub(super) fn room_beside(&self, answer: u32) -> usize {
+        self.context_tokens.saturating_sub(answer) as usize
+    }
+
+    /// How much of a chat fits before the question. In the cloud that's a long
+    /// one, about fifty pages.
+    pub(super) fn chat_budget(&self) -> usize {
+        const IN_THE_CLOUD: usize = 32_000;
+        match self.asks_the_cloud() {
+            true => IN_THE_CLOUD,
+            false => self.prompt_budget(),
+        }
+    }
+
+    /// The model here holds less, and what it says leaves no room for the chat.
+    fn longest_here(&self) -> u32 {
+        self.max_answer_tokens.min(self.context_tokens / 4)
     }
 
     /// Whether they chose that the cloud thinks. Then it does all of it, and
@@ -374,7 +418,16 @@ impl Brain {
 
     /// Whether what a question needs from this computer goes along with it.
     pub(super) fn shares(&self) -> bool {
-        self.share_personal || self.thinks_there() && !self.asks_first
+        match self.thinks_there() {
+            true => !self.waits_for_a_yes(),
+            false => self.share_personal,
+        }
+    }
+
+    /// They want to be asked before the cloud sees something from here, and
+    /// weren't yet.
+    pub(super) fn waits_for_a_yes(&self) -> bool {
+        self.asks_first && !self.said_yes
     }
 
     /// Whether the next question goes to the model in the cloud.
@@ -431,9 +484,11 @@ impl Brain {
             request_id: uuid::Uuid::new_v4().to_string(),
             messages: Some(with_the_rule(question.task, question.messages.clone())),
             max_tokens: Some(question.max_tokens.unwrap_or(self.max_answer_tokens)),
-            temperature: Some(match question.is_for_the_program() {
-                true => 0.0,
-                false => 0.3,
+            temperature: Some(match () {
+                () if question.is_for_the_program() => 0.0,
+                // The one here loses its way easily with a command to write.
+                () if !question.tools.is_empty() && self.has_tools_here() => 0.1,
+                () => 0.3,
             }),
             stop_sequences: match question.one_line {
                 true => vec!["\n".to_string()],
@@ -442,7 +497,8 @@ impl Brain {
             response_schema: question.schema.clone(),
             context_tokens: Some(self.context_tokens),
             quick: question.task == Task::Understand,
-            picture: question.picture.clone(),
+            pictures: question.pictures.clone(),
+            tools: question.tools.clone(),
             ..LlmRequest::default()
         };
 
@@ -465,12 +521,17 @@ impl Brain {
                 ..request.clone()
             };
             match self.ask_local(here, on_text) {
-                Ok((text, model)) => {
+                Ok(answer) => {
                     let as_is = question.is_for_the_program();
                     return Ok(Answer {
-                        text: if as_is { text } else { shown(&text) },
-                        source: Source::Local(model),
+                        text: match as_is {
+                            true => answer.text,
+                            false => shown(&answer.text),
+                        },
+                        source: Source::Local(answer.model_used),
                         took_ms: started.elapsed().as_millis() as u64,
+                        calls: answer.calls,
+                        as_it_came: answer.as_it_came,
                     });
                 }
                 Err(reason) if self.mode == AiMode::Local || stays || self.here_this_time => {
@@ -492,13 +553,17 @@ impl Brain {
             return Err(NoAnswer::NeedsConsent(items));
         }
         let agreed = agreed || self.shares();
-        let request = LlmRequest {
+        let mut request = LlmRequest {
             messages: match &question.out {
                 Some(out) if !self.keeps_it_here() => Some(out.clone()),
                 _ => request.messages.clone(),
             },
             ..request
         };
+        // How the model here wrote it means nothing to another one.
+        for message in request.messages.iter_mut().flatten() {
+            message.as_it_came.retain(Value::is_object);
+        }
         match self.gate.send(&cloud, request, &personal, agreed, on_text) {
             Ok(answer) => {
                 self.nothing_went_along = personal.is_empty();
@@ -506,6 +571,8 @@ impl Brain {
                     text: shown(answer.text.trim()),
                     source: Source::Cloud(cloud.model().to_string()),
                     took_ms: started.elapsed().as_millis() as u64,
+                    calls: answer.calls,
+                    as_it_came: answer.as_it_came,
                 })
             }
             Err(Refused::NeedsConsent(items)) => Err(NoAnswer::NeedsConsent(items)),
@@ -525,7 +592,9 @@ impl Brain {
     ) -> Result<Answer, NoAnswer> {
         let mut hash = blake3::Hasher::new();
         hash.update(self.mode.to_string().as_bytes());
-        hash.update(question.picture.as_deref().unwrap_or_default().as_bytes());
+        for picture in &question.pictures {
+            hash.update(picture.as_bytes());
+        }
         for message in &question.messages {
             hash.update(message.role.as_bytes());
             hash.update(&[0]);
@@ -577,7 +646,7 @@ impl Brain {
         };
         self.ask_local(request, &mut |_| {})
             .ok()
-            .map(|(text, _)| text)
+            .map(|answer| answer.text)
     }
 
     /// One line from the model here, freely, to see whether it says the same
@@ -595,10 +664,7 @@ impl Brain {
     fn one_line(&self, ask: &str, max_tokens: u32, temperature: f32) -> Option<String> {
         let request = LlmRequest {
             model: Some(self.model_for(Task::Chat).to_string()),
-            messages: Some(vec![LlmChatMessage {
-                role: "user".into(),
-                content: ask.into(),
-            }]),
+            messages: Some(vec![LlmChatMessage::new("user", ask)]),
             max_tokens: Some(max_tokens),
             temperature: Some(temperature),
             context_tokens: Some(self.context_tokens),
@@ -611,7 +677,7 @@ impl Brain {
         }
         self.ask_local(request, &mut |_| {})
             .ok()
-            .map(|(text, _)| text)
+            .map(|answer| answer.text)
     }
 
     /// The model here can't do this one. What it said itself is for the log,
@@ -651,7 +717,7 @@ impl Brain {
         &self,
         request: LlmRequest,
         on_text: &mut dyn FnMut(&str),
-    ) -> Result<(String, String), String> {
+    ) -> Result<LlmResponse, String> {
         // Whoever asks it: the cloud thinks, and that means all of it.
         if self.thinks_there() {
             return Err(t!("brain.the_cloud_thinks").to_string());
@@ -663,15 +729,24 @@ impl Brain {
         &self,
         mut request: LlmRequest,
         on_text: &mut dyn FnMut(&str),
-    ) -> Result<(String, String), String> {
+    ) -> Result<LlmResponse, String> {
         let Some(local) = &self.local else {
             return Err(t!("brain.theres_no_model_on_this_computer").to_string());
         };
         *self.beyond.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        if request.max_tokens == Some(self.max_answer_tokens) {
+            request.max_tokens = Some(self.longest_here());
+        }
         // A little stays free, because this only estimates.
         let answer = request.max_tokens.unwrap_or(self.max_answer_tokens) as usize;
         let room = (self.context_tokens as usize).saturating_sub(answer + 32);
-        if let Some(messages) = &mut request.messages {
+        // A chat with tools was made to fit already, and its beginning has to
+        // stay as it is.
+        if let Some(messages) = request
+            .messages
+            .as_mut()
+            .filter(|_| request.tools.is_empty())
+        {
             made_to_fit(messages, room);
         }
         let model = request.model.clone().unwrap_or_default();
@@ -684,7 +759,10 @@ impl Brain {
         if let (Err(raw), Some(messages)) = (&answer, &mut request.messages) {
             if beyond(raw) == Some(Beyond::TooLong) {
                 let now: usize = messages.iter().map(|m| weighs(&m.content) + AROUND).sum();
-                made_to_fit(messages, now.min(room) * 3 / 5);
+                match request.tools.is_empty() {
+                    true => made_to_fit(messages, now.min(room) * 3 / 5),
+                    false => made_to_fit(&mut messages[1..], room * 2 / 5),
+                };
                 answer = local.stream(request.clone(), on_text);
             }
         }
@@ -714,8 +792,11 @@ impl Brain {
             }
         }
         match answer {
-            Ok(answer) if !answer.text.trim().is_empty() => {
-                Ok((answer.text.trim().to_string(), answer.model_used))
+            Ok(answer) if !answer.text.trim().is_empty() || !answer.calls.is_empty() => {
+                Ok(LlmResponse {
+                    text: answer.text.trim().to_string(),
+                    ..answer
+                })
             }
             Ok(_) => Err(t!("brain.the_model_came_back_with_nothing").to_string()),
             Err(LlmError::Transport(_)) => {
@@ -962,6 +1043,8 @@ pub(crate) mod tests {
             let next = self.answers.lock().unwrap().pop();
             next.unwrap_or(Err(LlmError::Transport("not running".into())))
                 .map(|text| LlmResponse {
+                    calls: Vec::new(),
+                    as_it_came: Vec::new(),
                     request_id: request.request_id,
                     conversation_id: request.conversation_id,
                     model_used: "small-model".into(),

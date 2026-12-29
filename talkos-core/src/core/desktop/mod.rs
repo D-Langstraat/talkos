@@ -15,9 +15,8 @@ pub mod players;
 pub mod preferences;
 pub mod what_they_do;
 
-use std::sync::Arc;
-
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 /// Things the user can switch or adjust.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,14 +176,17 @@ fn on_off(on: bool) -> &'static str {
     }
 }
 
+/// Without `-f` the program itself is what `timeout` ends, and a window that
+/// just came up is gone again. With it only the one who waits is ended.
+///
 /// Hand something to the desktop to open, and fail when that fails. Programs
 /// that take long to show themselves are given the benefit of the doubt.
 pub fn handed_over(command: &str) -> String {
-    format!("timeout 8 setsid -w {command} >/dev/null 2>&1; s=$?; [ $s = 124 ] || (exit $s)")
+    format!("timeout 8 setsid -f -w {command} >/dev/null 2>&1; s=$?; [ $s = 124 ] || (exit $s)")
 }
 
 /// Start a program that stays, and fail when it isn't there or falls over at
 /// once. A second is enough to tell.
 pub fn begun(command: &str) -> String {
-    format!("timeout 1 setsid -w {command} >/dev/null 2>&1; s=$?; [ $s = 124 ] || (exit $s)")
+    format!("timeout 1 setsid -f -w {command} >/dev/null 2>&1; s=$?; [ $s = 124 ] || (exit $s)")
 }

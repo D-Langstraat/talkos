@@ -4,10 +4,6 @@
 //! typed it, and it gives things back. So it says what would go, and offers
 //! both.
 
-use crate::t;
-use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
-
 use super::engine::{out_of_the_trash, Assistant, Pending, Session};
 use super::reply::Reply;
 use crate::core::exec::copies::starred;
@@ -15,6 +11,9 @@ use crate::core::exec::lexer;
 use crate::core::exec::plan::{quote, Plan};
 use crate::core::files::find::human_size;
 use crate::core::paths;
+use crate::t;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// Counting stops here: nobody waits for an exact number.
 const MOST: usize = 50_000;

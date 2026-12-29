@@ -3,10 +3,9 @@
 //! A few letters of the command are enough, and what somebody remembers about
 //! it counts too: "ffmpeg videos october", "ssh failed".
 
+use chrono::{DateTime, Local, TimeZone};
 use std::collections::BTreeSet;
 use std::path::Path;
-
-use chrono::{DateTime, Local, TimeZone};
 
 use super::matches::{Match, Matches};
 use super::said_at;

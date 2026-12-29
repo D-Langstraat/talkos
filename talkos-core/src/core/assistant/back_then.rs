@@ -5,9 +5,8 @@
 //! one moment of it, and how to go back there. What the record doesn't know is
 //! said, and never made up.
 
-use std::path::Path;
-
 use chrono::{DateTime, Datelike, Days, Local, Months, NaiveDate, NaiveTime, TimeZone};
+use std::path::Path;
 
 use super::engine::{Assistant, Pending, Session};
 use super::everyday::{day_before, month};
@@ -140,6 +139,50 @@ fn span_in(words: &[&str], now: DateTime<Local>) -> Option<(Span, std::ops::Rang
         }
     }
     None
+}
+
+impl Span {
+    /// The time that is meant by a few words: "yesterday", "October", "2024",
+    /// "2026-12-24".
+    pub(super) fn named(text: &str) -> Option<Self> {
+        Self::named_at(text, Local::now())
+    }
+
+    fn named_at(text: &str, now: DateTime<Local>) -> Option<Self> {
+        let low = text.trim().to_lowercase();
+        let until = |from: NaiveDate, to: NaiveDate| {
+            Some(Self {
+                from: start_of(from)?,
+                to: start_of(to)?,
+            })
+        };
+        if let Ok(day) = NaiveDate::parse_from_str(&low, "%Y-%m-%d") {
+            return until(day, day.succ_opt()?);
+        }
+        if is_a_year(&low) {
+            let from = NaiveDate::from_ymd_opt(low.parse().ok()?, 1, 1)?;
+            return until(from, from.checked_add_months(Months::new(12))?);
+        }
+        if low == "today" {
+            return until(now.date_naive(), now.date_naive().succ_opt()?);
+        }
+        // A month alone is only read as one after a word like this.
+        ["", "in "].iter().find_map(|before| {
+            let low = [before, low.as_str()].concat();
+            let words = low.split(|c: char| c.is_whitespace() || c == ',');
+            let words: Vec<&str> = words.filter(|word| !word.is_empty()).collect();
+            span_in(&words, now).map(|(span, _)| span)
+        })
+    }
+
+    pub(super) fn in_ms(&self) -> (i64, i64) {
+        (self.from.timestamp_millis(), self.to.timestamp_millis())
+    }
+
+    pub(super) fn has(&self, at: i64) -> bool {
+        let (from, to) = self.in_ms();
+        (from..to).contains(&at)
+    }
 }
 
 fn is_a_year(word: &str) -> bool {
@@ -755,6 +798,28 @@ mod tests {
     fn monday() -> DateTime<Local> {
         // December 28, 2026.
         Local.with_ymd_and_hms(2026, 12, 28, 9, 0, 0).unwrap()
+    }
+
+    #[test]
+    fn a_time_is_named_in_a_few_words() {
+        let now = Local.with_ymd_and_hms(2026, 12, 23, 9, 30, 0).unwrap();
+        for (text, from, to) in [
+            ("yesterday", "2026-12-22", "2026-12-23"),
+            ("today", "2026-12-23", "2026-12-24"),
+            ("2026-12-01", "2026-12-01", "2026-12-02"),
+            ("October", "2026-10-01", "2026-11-01"),
+            ("last week", "2026-12-14", "2026-12-21"),
+            ("2025", "2025-01-01", "2026-01-01"),
+        ] {
+            let span = Span::named_at(text, now).unwrap_or_else(|| panic!("{text}"));
+            let day = |at: DateTime<Local>| at.format("%Y-%m-%d").to_string();
+            assert_eq!(
+                (day(span.from).as_str(), day(span.to).as_str()),
+                (from, to),
+                "{text}"
+            );
+        }
+        assert_eq!(Span::named_at("the boat", now), None);
     }
 
     fn days(text: &str) -> Option<(String, String)> {

@@ -1,11 +1,10 @@
 //! Sticks and drives, taken out safely: "eject the usb".
 
-use crate::t;
-use std::path::PathBuf;
-
 use super::engine::Assistant;
 use super::reply::Reply;
 use crate::core::exec::plan::quote;
+use crate::t;
+use std::path::PathBuf;
 
 /// The name of the drive, or nothing when only "the stick" was said.
 pub(super) fn understand(text: &str) -> Option<String> {
@@ -64,7 +63,10 @@ impl Assistant {
                 let name = name(one);
                 let done =
                     self.run_quietly(&format!("gio mount -e {}", quote(&one.to_string_lossy())));
-                match done.success() {
+                // Some drives complain about something after it, and what
+                // counts is whether it is still there.
+                let is_out = || !(self.parts.drives)().contains(one);
+                match done.success() || is_out() {
                     true => Reply::say(t!("sticks.you_can_take_out_now", name = name)),
                     false => Reply::sorry(t!("sticks.is_still_in_use_close_what", name = name))
                         .details(done.stderr),

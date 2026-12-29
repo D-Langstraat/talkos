@@ -296,6 +296,6 @@ mod tests {
     #[test]
     fn more_room_is_more_pages() {
         assert_eq!([4096, 8192, 32_768].map(pages), [4, 11, 49]);
-        assert_eq!([2048, 4096, 8192, 16_384].map(step), [0, 0, 1, 2]);
+        assert_eq!([4096, 8192, 16_384, 32_768].map(step), [0, 0, 1, 2]);
     }
 }

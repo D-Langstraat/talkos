@@ -5,19 +5,17 @@
 //! same rules, except that nobody is there to say yes: what needs a yes isn't
 //! done, and the user is told so.
 
-use crate::core::lang;
-use crate::t;
-
-use chrono::{DateTime, Datelike, Days, Duration, Local, NaiveTime, TimeZone, Timelike, Weekday};
-use serde::{Deserialize, Serialize};
-
 use super::at_sign_in;
 use super::engine::{Assistant, Pending, Session};
 use super::private_chat::Later;
 use super::reply::Reply;
 use super::said_at;
 use crate::core::exec::plan::quote;
+use crate::core::lang;
 use crate::core::todos::{Back, Kind, Run, State, Todo};
+use crate::t;
+use chrono::{DateTime, Datelike, Days, Duration, Local, NaiveTime, TimeZone, Timelike, Weekday};
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -460,7 +458,22 @@ pub fn understand(text: &str) -> Option<Draft> {
             }
             ("in", count, unit) if minutes(count, unit).is_some() => {
                 draft.after = minutes(count, unit);
-                3
+                // "In an hour and 45", "in 1 hour and 45 minutes"
+                let and = usize::from(word(3) == "and");
+                let more = word(3 + and)
+                    .parse::<i64>()
+                    .ok()
+                    .filter(|n| (1..60).contains(n));
+                let named =
+                    usize::from(["minutes", "minute", "min", "mins"].contains(&word(4 + and)));
+                let of_an_hour = unit.starts_with('h') && (and == 1 || named == 1);
+                match (draft.after, more) {
+                    (Some(after), Some(more)) if of_an_hour => {
+                        draft.after = Some(after + more);
+                        4 + and + named
+                    }
+                    _ => 3,
+                }
             }
             ("in", "half", "an") if word(3) == "hour" => {
                 draft.after = Some(30);
@@ -684,43 +697,6 @@ fn a_date(words: &[String]) -> Option<(u64, usize)> {
     })
 }
 
-/// Whether an order names a time to do it at, or how often. "At seven" does,
-/// "in the morning paper" doesn't.
-pub(super) fn names_a_time(text: &str) -> bool {
-    let low = with_digits(text).to_lowercase();
-    let words: Vec<&str> = low
-        .split_whitespace()
-        .map(|w| w.trim_matches(|c: char| ",.!?\"".contains(c)))
-        .collect();
-    let at = |i: usize| words.get(i).copied().unwrap_or_default();
-    (0..words.len()).any(|i| match at(i) {
-        "at" => time_of_day(at(i + 1), at(i + 2))
-            .is_some_and(|(_, sure, _)| sure || at(i + 1).contains(':') || i + 2 >= words.len()),
-        "every" | "each" => {
-            weekday(at(i + 1)).is_some()
-                || [
-                    "day", "weekday", "morning", "evening", "night", "hour", "week", "month",
-                ]
-                .contains(&at(i + 1))
-                || minutes(at(i + 1), at(i + 2)).is_some()
-        }
-        "daily" | "weekly" | "hourly" | "weekdays" => true,
-        _ => false,
-    })
-}
-
-/// Whether an order was made of something that is for later, and the time it is
-/// for got lost or cut on the way. "Open firefox tomorrow at 8" is no "open
-/// firefox at 8", and least of all "open firefox".
-pub(super) fn loses_the_time(text: &str, request: &str) -> bool {
-    let time = |draft: Draft| Draft {
-        request: String::new(),
-        remind: false,
-        ..draft
-    };
-    understand(text).is_some_and(|theirs| understand(request).map(time) != Some(time(theirs)))
-}
-
 fn is_order(request: &str) -> bool {
     if super::engine::is_known_exactly(request) {
         return true;
@@ -805,28 +781,7 @@ fn weekday(word: &str) -> Option<Weekday> {
     full.contains(&word).then(|| word.parse().ok())?
 }
 
-impl super::engine::Assistant {
-    /// Something to do at a time, that no rule read whole. It isn't done now,
-    /// and nobody says that it's set.
-    pub(super) fn for_a_time_i_didnt_get(&mut self, text: &str) -> Option<super::reply::Reply> {
-        use super::engine::{asks_how, is_writing, might_be_an_order, talks_or_asks};
-        let order = might_be_an_order(text) || is_order(text);
-        // To stop something needs no time.
-        let first = text.split_whitespace().next().unwrap_or_default();
-        let ends = [
-            "stop", "cancel", "remove", "delete", "forget", "skip", "don't",
-        ];
-        let ends = ends.contains(&first.to_lowercase().replace('\u{2019}', "'").as_str());
-        let asks = asks_how(text) || text.trim_end().ends_with('?');
-        let other = ends || is_writing(text) || asks;
-        if !order || other || talks_or_asks(text) || !names_a_time(text) {
-            return None;
-        }
-        Some(super::reply::Reply::ask_back(t!(
-            "schedule.didnt_get_it_all"
-        )))
-    }
-}
+impl super::engine::Assistant {}
 
 impl Draft {
     /// The time again, in words this file can read.
@@ -1646,25 +1601,6 @@ mod tests {
     /// Noon on a Wednesday.
     fn now() -> DateTime<Local> {
         at("2026-12-23 12:00")
-    }
-
-    /// How made-up people type a time, written before anything read it. Says
-    /// how many are right, and which aren't isn't looked at.
-    #[test]
-    fn an_order_for_later_keeps_its_time() {
-        for request in ["open the mail", "open the mail at 7", "remind me at 7"] {
-            assert!(loses_the_time("open the mail tomorrow at 7 am", request));
-        }
-        for (text, request) in [
-            (
-                "open the mail tomorrow at 7 am",
-                "open mail tomorrow at 7 am",
-            ),
-            ("open the mail", "open the mail"),
-            ("make it louder at once", "volume up"),
-        ] {
-            assert!(!loses_the_time(text, request), "{text}");
-        }
     }
 
     /// A day of the year works like "tomorrow", and nobody guesses the time.

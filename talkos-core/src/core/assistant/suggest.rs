@@ -5,11 +5,6 @@
 //! own onto it. Now and then it's something from the rest of the world, said
 //! to be that, and only when the model names the same maker for it each time.
 
-use std::path::PathBuf;
-
-use rand::seq::SliceRandom;
-use serde_json::json;
-
 use super::again::CHATTER;
 use super::brain::{json_in, Carries, Question, Task};
 use super::engine::{Assistant, OnProgress, Pending, Session};
@@ -18,6 +13,9 @@ use super::reply::{Progress, Reply};
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::files::media::{plain, Item, Kind};
 use crate::t;
+use rand::seq::SliceRandom;
+use serde_json::json;
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Wish {
@@ -54,6 +52,9 @@ pub(super) struct Suggested {
     items: Vec<PathBuf>,
     outside: Vec<String>,
 }
+
+/// What stands on the button for it.
+const ANOTHER: &str = "another one";
 
 /// So many names fit in front of a small model.
 const LIST: usize = 60;
@@ -188,100 +189,6 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
 /// A wish to hear or see something, without saying which.
 pub(super) fn any_of(text: &str) -> Option<Any> {
     shortly(text).or_else(|| politely(text))
-}
-
-/// "Could you kindly choose an entertaining song and play it for me?": what
-/// stands between "a" and the song says what it should be like, and besides
-/// the wish to have it played there is nothing else in it.
-/// Something to play is wanted, in words no rule accounts for to the last one:
-/// what to ask back about. "Give me a flick", "hit a tune", "I hope you can
-/// select a soft song and present it to my ears".
-pub(super) fn roughly(text: &str) -> Option<&'static str> {
-    let low = text.to_lowercase().replace('\u{2019}', "'");
-    let words: Vec<&str> = low
-        .split(|c: char| !(c.is_alphanumeric() || c == '\''))
-        .filter(|w| !w.is_empty() && !CHATTER.contains(w))
-        .collect();
-    const WANTS: &[&str] = &[
-        "play", "playing", "start", "starting", "watch", "watching", "hear", "listen", "pick",
-        "choose", "select", "begin", "give", "throw", "put", "hit", "need", "want", "find", "spin",
-        "blast", "fancy", "dive", "feel", "mood",
-    ];
-    // These want something else done with one, or tell about one.
-    const ELSE: &[&str] = &[
-        "how",
-        "why",
-        "who",
-        "when",
-        "where",
-        "what",
-        "which",
-        "did",
-        "was",
-        "were",
-        "don't",
-        "not",
-        "never",
-        "stop",
-        "write",
-        "record",
-        "edit",
-        "convert",
-        "delete",
-        "remove",
-        "trash",
-        "download",
-        "rename",
-        "move",
-        "copy",
-        "send",
-        "burn",
-        "buy",
-        "about",
-        "called",
-        "named",
-        "list",
-        "folder",
-        "file",
-        "files",
-        "remind",
-        "yesterday",
-        "wrote",
-        "name",
-        "words",
-        "lyrics",
-    ];
-    let noun = words.iter().position(|w| {
-        matches!(
-            *w,
-            "song"
-                | "tune"
-                | "track"
-                | "movie"
-                | "film"
-                | "flick"
-                | "episode"
-                | "video"
-                | "clip"
-                | "show"
-        )
-    })?;
-    let near = &words[noun.saturating_sub(3)..noun];
-    let open = near
-        .iter()
-        .rposition(|w| ["a", "an", "any", "some", "random"].contains(w))?;
-    let plain = near[open + 1..]
-        .iter()
-        .all(|w| !["the", "is", "of", "and", "to", "in"].contains(w));
-    let wants = words.iter().any(|w| WANTS.contains(w));
-    if !plain || !wants || words.len() > 30 || words.iter().any(|w| ELSE.contains(w)) {
-        return None;
-    }
-    Some(match words[noun] {
-        "song" | "tune" | "track" => "play a random song",
-        "episode" => "play a random episode",
-        _ => "play a random movie",
-    })
 }
 
 fn politely(text: &str) -> Option<Any> {
@@ -530,59 +437,7 @@ fn shortly(text: &str) -> Option<Any> {
     Some(any)
 }
 
-/// "Another one", right after a suggestion.
-fn wants_another(text: &str) -> bool {
-    let low = text.to_lowercase();
-    let words: Vec<&str> = low
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty() && !CHATTER.contains(w))
-        .collect();
-    let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
-    words.len() <= 7
-        && has(&["another", "other", "else", "different", "next"])
-        && words.iter().all(|w| {
-            [
-                "another",
-                "other",
-                "else",
-                "different",
-                "next",
-                "one",
-                "the",
-                "a",
-                "something",
-                "play",
-                "random",
-                "song",
-                "movie",
-                "film",
-                "show",
-                "give",
-                "me",
-                "suggest",
-                "recommend",
-                "try",
-                "not",
-                "that",
-                "what",
-                "any",
-                "ones",
-            ]
-            .contains(w)
-        })
-}
-
 impl Assistant {
-    pub(super) fn another_suggestion(&self, text: &str) -> Option<Wish> {
-        let (wish, at) = self.suggested.last.as_ref()?;
-        (self.asked_so_far - at <= 1 && wants_another(text)).then(|| wish.clone())
-    }
-
-    pub(super) fn another_of_any(&self, text: &str) -> Option<Any> {
-        let (any, at) = self.suggested.any.as_ref()?;
-        (self.asked_so_far - at <= 1 && wants_another(text)).then(|| any.clone())
-    }
-
     /// Plays from what is there. Nothing when there is nothing of the kind, or
     /// when something is really called what they said.
     pub(super) fn play_any(
@@ -664,6 +519,12 @@ impl Assistant {
         Some(self.start_playing(session, there, &Play::default()))
     }
 
+    /// The button under a suggestion. The next one is for the same wish.
+    pub(super) fn another_suggestion(&self, text: &str) -> Option<Wish> {
+        let (wish, _) = self.suggested.last.as_ref()?;
+        (text == ANOTHER).then(|| wish.clone())
+    }
+
     pub(super) fn suggest(
         &mut self,
         session: &mut Session,
@@ -719,7 +580,7 @@ impl Assistant {
             false => format!("play {}", item.path.display()),
         };
         session.pending = Some(Pending::Offered(play));
-        Reply::ask(says, "yes").choice(t!("suggest.another"), "another one")
+        Reply::ask(says, "yes").choice(t!("suggest.another"), ANOTHER)
     }
 
     /// The model picks a number and writes no name.
@@ -787,7 +648,7 @@ impl Assistant {
             let says = t!("suggest.not_on_this_computer", title = title, by = by);
             return Some(
                 Reply::say(says)
-                    .choice(t!("suggest.another"), "another one")
+                    .choice(t!("suggest.another"), ANOTHER)
                     .choice(
                         t!("playing.search_the_web"),
                         format!("search the web for {title} {by}"),
@@ -898,43 +759,5 @@ mod tests {
         ] {
             assert_eq!(open(name), None, "{name}");
         }
-    }
-
-    #[test]
-    fn who_wants_something_to_play_is_heard() {
-        let wish = |kind, like: bool, new| Some((kind, like, new));
-        for (text, wanted) in [
-            (
-                "can you recommend a song to me?",
-                wish(Kind::Audio, false, false),
-            ),
-            ("suggest some music", wish(Kind::Audio, false, false)),
-            ("what should I listen to?", wish(Kind::Audio, false, false)),
-            (
-                "what's a good movie to watch tonight",
-                wish(Kind::Video, false, false),
-            ),
-            ("surprise me with a film", wish(Kind::Video, false, false)),
-            (
-                "recommend something calm to listen to",
-                wish(Kind::Audio, true, false),
-            ),
-            (
-                "suggest a song i don't have",
-                wish(Kind::Audio, false, true),
-            ),
-            ("recommend a restaurant", None),
-            ("what movie is recommended by the critics", None),
-            ("what song is this", None),
-            ("play some music", None),
-            ("show me my music", None),
-            ("why did you recommend that song", None),
-            ("i recommended a song to my sister", None),
-        ] {
-            let got = understand(text).map(|w| (w.kind, !w.like.is_empty(), w.new));
-            assert_eq!(got, wanted, "{text}");
-        }
-        assert!(wants_another("no, the other one") && wants_another("something else"));
-        assert!(!wants_another("open another window"));
     }
 }

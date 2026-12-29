@@ -18,10 +18,9 @@
 //   * Pure, deterministic API surface (no panics)
 // ============================================================================
 
+use crate::core::skills::skill::{SkillBackend, SkillResult};
 use serde_json::{json, Value};
 use uuid::Uuid;
-
-use crate::core::skills::skill::{SkillBackend, SkillResult};
 
 // ----------------------------------------------------------------------------
 // Skill Implementation

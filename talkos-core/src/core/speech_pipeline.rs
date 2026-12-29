@@ -20,15 +20,13 @@
 // interface for starting, stopping, and checking status.
 // ============================================================================
 
+use super::stt::{STTError, STTResult, SpeechToTextBackend};
+use super::voice_input::{AudioFrame, VoiceInputBackend, VoiceInputError};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
-
 use std::time::SystemTime;
-
-use super::stt::{STTError, STTResult, SpeechToTextBackend};
-use super::voice_input::{AudioFrame, VoiceInputBackend, VoiceInputError};
 
 // ----------------------------------------------------------------------------
 // SpeechPipelineError

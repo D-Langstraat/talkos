@@ -4,9 +4,6 @@
 //! What may go is only what Ubuntu itself lists as no longer needed. Settings
 //! and files of people stay, and so does the running kernel.
 
-use crate::t;
-use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
-
 use super::chats;
 use super::engine::{mid_sentence, Assistant, OnProgress, Session};
 use super::reply::{Progress, Reply};
@@ -14,6 +11,8 @@ use super::snapshots;
 use super::update_rows::Part;
 use crate::core::exec::plan::{quote, Plan};
 use crate::core::files::find::human_size;
+use crate::t;
+use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Upkeep {

@@ -9,12 +9,9 @@
 //! Only for one command as it was typed. A script runs as it is written:
 //! guessing inside it could hit the wrong files.
 
-use crate::t;
-use std::path::{Path, PathBuf};
-
-use super::diagnose;
 use super::engine::{Assistant, Pending, Session};
 use super::reply::Reply;
+use super::{bash_or_talk, diagnose};
 use crate::core::exec::journal::Record;
 use crate::core::exec::lexer;
 use crate::core::exec::plan::{quote, Plan};
@@ -23,6 +20,8 @@ use crate::core::exec::safety::{self, Risk};
 use crate::core::exec::unwrap::{self, ForShell};
 use crate::core::files::find::{self, Query};
 use crate::core::paths;
+use crate::t;
+use std::path::{Path, PathBuf};
 
 /// More than this is no choice any more.
 const MOST: usize = 5;
@@ -266,6 +265,9 @@ impl Assistant {
         match choice.as_slice() {
             // A slip in the name comes first.
             [] if self.diagnose(record).is_some_and(|d| d.fix.is_some()) => None,
+            [] if self.has_tools() && bash_or_talk::could_be_said(command) => {
+                Some(self.straight_to_the_ai(session, command, &mut |_| {}))
+            }
             [] if here == home => Some(Reply::sorry(t!(
                 "whereabouts.theres_no_here_and_i_didnt",
                 name = name

@@ -1,10 +1,12 @@
 //! What was said, and when, the way it stands beside each message.
 
+use super::engine::{last_lines, SHOWN_LINES};
+use super::reply::{Choice, InSight, Reply};
+use super::with_tools::Used;
+use crate::core::exec::journal::redact;
 use crate::t;
 use chrono::{DateTime, Datelike, Local, TimeZone};
 use serde::{Deserialize, Serialize};
-
-use super::reply::{Choice, InSight, Reply};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Something said, and what came back.
@@ -21,24 +23,89 @@ pub struct Said {
     /// The model in the cloud that answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloud: Option<String>,
+    /// Pictures that they put beside their words.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub brought: Vec<InSight>,
     /// What was shown with it, and what can still be done with that.
     #[serde(default, skip_serializing_if = "Things::is_empty")]
     pub things: Things,
 }
 
-/// Pictures and files in an answer, with the buttons that belong to them and
-/// not to a question. Those stay as long as the chat does.
+/// Everything that was shown with an answer besides its words. It stays as long
+/// as the chat does, so that nothing in it is gone the next time.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Things {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pictures: Vec<InSight>,
+    /// Buttons that belong to a picture or a file, and not to a question.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<Choice>,
+    /// What stood on all the others.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub offered: Vec<String>,
+    /// The one of those that they took.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picked: Option<String>,
+    /// Commands and what they printed, or a preview.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    /// Skills that were used for the answer, and what came out of each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub used: Vec<Used>,
+    /// It was said with the cloud in the talk and holds nothing that has to stay
+    /// here, so after a restart the chat goes on with it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub goes: bool,
+    /// It was behind a button from the start.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub folded: bool,
+}
+
+/// More of an output than this isn't kept with a chat. The end of it is what
+/// mostly matters.
+const KEPT_OF_AN_OUTPUT: usize = 100_000;
+
+/// The beginning and the end of a very long output, without anything secret.
+fn to_keep(output: &str) -> String {
+    let output = redact(output);
+    let letters = output.chars().count();
+    if letters <= KEPT_OF_AN_OUTPUT {
+        return output;
+    }
+    let start: String = output.chars().take(KEPT_OF_AN_OUTPUT / 5).collect();
+    let end: String = output
+        .chars()
+        .skip(letters - KEPT_OF_AN_OUTPUT * 4 / 5)
+        .collect();
+    let gone = letters - KEPT_OF_AN_OUTPUT;
+    [
+        &start,
+        "\n",
+        &t!("said_at.left_out", count = gone),
+        "\n",
+        &end,
+    ]
+    .concat()
 }
 
 impl Things {
     pub fn is_empty(&self) -> bool {
-        self.pictures.is_empty() && self.choices.is_empty()
+        *self == Self::default()
+    }
+
+    /// What is shown of the output, and all of it when that is only the end.
+    pub fn shown(&self) -> (Option<String>, Option<String>) {
+        let Some(all) = &self.output else {
+            return (None, None);
+        };
+        if self.folded {
+            return (None, Some(all.clone()));
+        }
+        let end = last_lines(all, SHOWN_LINES);
+        match all.trim_end().lines().count() > SHOWN_LINES {
+            true => (Some(end), Some(all.clone())),
+            false => (Some(all.clone()), None),
+        }
     }
 
     /// "Open it" and "Save as…" of a file with its whole place in it. "Yes"
@@ -50,13 +117,20 @@ impl Things {
                 .iter()
                 .any(|start| choice.say.strip_prefix(start).is_some_and(a_place))
         };
-        let choices = match reply.asks {
-            true => Vec::new(),
-            false => reply.choices.iter().filter(belongs).cloned().collect(),
+        let (choices, others): (Vec<_>, Vec<_>) = match reply.asks {
+            true => (Vec::new(), reply.choices.iter().collect()),
+            false => reply.choices.iter().partition(belongs),
         };
+        let output = reply.all_details.as_ref().or(reply.details.as_ref());
         Self {
             pictures: reply.pictures.clone(),
-            choices,
+            choices: choices.into_iter().cloned().collect(),
+            offered: others.into_iter().map(|one| one.label.clone()).collect(),
+            picked: None,
+            goes: false,
+            output: output.map(|all| to_keep(all)),
+            used: reply.used.clone(),
+            folded: reply.folded || reply.details.is_none(),
         }
     }
 }

@@ -10,10 +10,9 @@
 //! could be. Where only the words speak for a command, it is talk.
 
 use super::said_at::Said;
+use rusqlite::{Connection, OpenFlags};
 use std::collections::BTreeSet;
 use std::path::Path;
-
-use rusqlite::{Connection, OpenFlags};
 
 use super::understand::{self, BUILT_IN};
 use super::{diagnose, mistyped, slips, typed_in};
@@ -335,6 +334,9 @@ fn one_line(line: &str, words: &Words) -> Line {
     let said: Vec<&str> = line.split_whitespace().collect();
     let first = said.first().copied().unwrap_or_default();
     let known = is_known(first, words) && !first.contains('/');
+    if line == "date" && known {
+        return Line::Bash;
+    }
     if said.len() == 1 && known && !understand::PROGRAMS.contains(&first) {
         return Line::Either;
     }
@@ -587,6 +589,20 @@ pub(super) fn is_one_word(text: &str) -> bool {
     !text.contains(char::is_whitespace) && is_plain_name(text)
 }
 
+/// "split 3" after a sum: a program with an ordinary word for a name, and only
+/// words behind it. When it finds nothing by that name, it was no command.
+pub(super) fn could_be_said(command: &str) -> bool {
+    let mut words = command.split_whitespace();
+    let program = words.next().unwrap_or_default();
+    let plain = |word: &str| {
+        word.chars()
+            .all(|c| c.is_alphanumeric() || "'?!,".contains(c))
+            || word.parse::<f64>().is_ok()
+    };
+    let a_word = slips::any_everyday_word(program) || slips::in_their_language(program);
+    a_word && words.clone().next().is_some() && words.all(plain)
+}
+
 /// Programs with an ordinary word for a name that answer without being given
 /// anything. The others, like `sort` and `cut`, would only wait.
 const ANSWER_ALONE: &[&str] = &[
@@ -600,15 +616,6 @@ pub(super) fn runs_alone(text: &str) -> bool {
     let name = text.trim();
     let word = name.len() > 1 && (slips::any_everyday_word(name) || slips::in_their_language(name));
     diagnose::programs().contains(name) && (ANSWER_ALONE.contains(&name) || !word)
-}
-
-pub(super) fn could_be_had(text: &str) -> bool {
-    let name = text.trim();
-    name.len() > 2
-        && !diagnose::programs().contains(name)
-        && is_to_be_had(name)
-        && !slips::any_everyday_word(name)
-        && !slips::in_their_language(name)
 }
 
 /// The index of all programs that the system can install, which it keeps for

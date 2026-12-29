@@ -23,11 +23,10 @@
 // All skill logic is contained inside SkillBackend implementations.
 // ============================================================================
 
-use std::collections::HashMap;
-use std::sync::Arc;
-
 use super::skill::{SkillBackend, SkillResult};
 use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::Arc;
 
 // ----------------------------------------------------------------------------
 // SkillRegistry

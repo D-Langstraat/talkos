@@ -1,9 +1,8 @@
 //! "Why was my computer so slow this morning?": what kept it busy then, from
 //! the minutes that were written down.
 
-use std::collections::BTreeMap;
-
 use chrono::{DateTime, Days, Local, NaiveTime, TimeDelta, TimeZone};
+use std::collections::BTreeMap;
 
 use super::changed;
 use super::commands;

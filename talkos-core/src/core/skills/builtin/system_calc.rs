@@ -24,10 +24,9 @@
 // inference or external services.
 // ============================================================================
 
+use crate::core::skills::skill::{SkillBackend, SkillResult};
 use meval::eval_str;
 use serde_json::{json, Value};
-
-use crate::core::skills::skill::{SkillBackend, SkillResult};
 
 // ----------------------------------------------------------------------------
 // CalcSkill

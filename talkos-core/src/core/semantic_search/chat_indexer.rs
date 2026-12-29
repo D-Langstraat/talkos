@@ -5,12 +5,11 @@
 //! ("yes, the second one") belongs to the one before it. Summaries are chunks of
 //! their own.
 
-use rusqlite::{params, Connection, OptionalExtension};
-
 use super::vectorizer::{vectorize_text, VECTOR_DIMS, VECTOR_VERSION};
 use super::{database, tokenizer};
 use crate::core::memory::{ConversationMessage, MemoryCache};
 use crate::interprocess_communication::messages::SearchSource;
+use rusqlite::{params, Connection, OptionalExtension};
 
 /// Messages in one chunk, at most.
 const MOST: usize = 8;

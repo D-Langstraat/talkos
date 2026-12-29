@@ -6,12 +6,11 @@
 //! ever chose. A change is for the network that is on right now, it is tried
 //! out before it is called done, and it can be taken back.
 
-use crate::core::exec::situation::Place as Runs;
-use crate::t;
-
 use super::again::CHATTER;
 use super::engine::Assistant;
 use super::reply::Reply;
+use crate::core::exec::situation::Place as Runs;
+use crate::t;
 
 /// On the shelf once it was brought up.
 const BROUGHT_UP: &str = "encrypted dns";

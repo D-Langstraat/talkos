@@ -6,14 +6,13 @@
 //! and compares words instead of names. Only names are read, never what is in
 //! a file, except for the title a song carries when its name has none.
 
+use super::find::NOISE;
+use super::tags;
+use crate::core::text::is_typo_of;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
-
-use super::find::NOISE;
-use super::tags;
-use crate::core::text::is_typo_of;
 
 const AUDIO: &[&str] = &[
     "mp3", "flac", "wav", "ogg", "oga", "m4a", "opus", "aac", "wma", "aif", "aiff", "ape", "wv",

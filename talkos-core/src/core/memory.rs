@@ -38,15 +38,15 @@
 //   layers (like async skills runtimes) can wrap it if needed.
 // -------------------------------------------------------------
 
+use super::chat_name::{self, NamedBy};
+use super::chat_pictures;
+use chrono::Utc;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-
-use super::chat_name::{self, NamedBy};
-use chrono::Utc;
-use rusqlite::{params, Connection, OptionalExtension};
-use serde::{Deserialize, Serialize};
 
 // -------------------------------------------------------------
 // Error Types
@@ -779,6 +779,74 @@ impl MemoryCache {
         Ok(said)
     }
 
+    /// Some messages of a chat, counted from 1, both ends with them.
+    pub fn messages_between(
+        &self,
+        chat: i64,
+        first: usize,
+        last: usize,
+    ) -> Result<Vec<ConversationMessage>, MemoryError> {
+        let conn = self.open_conn()?;
+        let read = || -> rusqlite::Result<Vec<ConversationMessage>> {
+            conn.prepare(
+                "SELECT id, conversation_id, role, message, timestamp, token_count, cloud, things
+                 FROM conversation_messages WHERE conversation_id = ?1
+                 ORDER BY id LIMIT ?2 OFFSET ?3",
+            )?
+            .query_map(
+                params![
+                    chat,
+                    (last + 1).saturating_sub(first) as i64,
+                    first.saturating_sub(1) as i64
+                ],
+                |row| {
+                    Ok(ConversationMessage {
+                        id: row.get(0)?,
+                        conversation_id: row.get(1)?,
+                        role: row.get(2)?,
+                        message: row.get(3)?,
+                        timestamp: row.get(4)?,
+                        token_count: row.get(5)?,
+                        cloud: row.get(6)?,
+                        things: row.get(7)?,
+                    })
+                },
+            )?
+            .collect()
+        };
+        read().map_err(|e| MemoryError::SqlFailed(e.to_string()))
+    }
+
+    /// Everything they said between these times, in milliseconds: the chat, the
+    /// place in it counted from 1, and when.
+    pub fn said_between(&self, from: i64, to: i64) -> Result<Vec<(i64, usize, i64)>, MemoryError> {
+        let conn = self.open_conn()?;
+        let read = || -> rusqlite::Result<Vec<(i64, usize, String)>> {
+            conn.prepare(
+                "SELECT conversation_id, nth, timestamp FROM (
+                     SELECT conversation_id, role, timestamp, ROW_NUMBER()
+                     OVER (PARTITION BY conversation_id ORDER BY id) AS nth
+                     FROM conversation_messages)
+                 WHERE role = 'user'",
+            )?
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get::<_, i64>(1)? as usize, row.get(2)?))
+            })?
+            .collect()
+        };
+        let all = read().map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+        let mut within: Vec<(i64, usize, i64)> = all
+            .into_iter()
+            .filter_map(|(chat, nth, when)| {
+                let at = chrono::DateTime::parse_from_rfc3339(&when).ok()?;
+                Some((chat, nth, at.timestamp_millis()))
+            })
+            .filter(|(_, _, at)| (from..to).contains(at))
+            .collect();
+        within.sort_by_key(|(_, _, at)| *at);
+        Ok(within)
+    }
+
     /// Remove a wording from every stored message and title. The messages stay,
     /// so the rest of each conversation still reads in order.
     pub fn erase_text(&self, text: &str) -> Result<(), MemoryError> {
@@ -797,7 +865,7 @@ impl MemoryCache {
                 "DELETE FROM episodic_memory WHERE instr(lower(text), lower(?1)) > 0",
                 [text],
             )?;
-            Ok(())
+            erase_from_things(&conn, text)
         };
         erase().map_err(|e| MemoryError::SqlFailed(e.to_string()))
     }
@@ -917,6 +985,7 @@ impl MemoryCache {
 
     /// Delete a conversation and all its messages
     pub fn delete_conversation(&self, conversation_id: i64) -> Result<(), MemoryError> {
+        let pictures = self.chat_pictures(Some(&[conversation_id]))?;
         let conn = self.open_conn()?;
 
         // CASCADE delete will handle messages automatically
@@ -925,6 +994,7 @@ impl MemoryCache {
             params![conversation_id],
         )
         .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+        chat_pictures::delete(&pictures);
 
         Ok(())
     }
@@ -932,6 +1002,7 @@ impl MemoryCache {
     /// Delete conversations with all that belongs to them. A copy brought in
     /// from elsewhere can be read again afterwards.
     pub fn delete_conversations(&self, ids: &[i64]) -> Result<(), MemoryError> {
+        let pictures = self.chat_pictures(Some(ids))?;
         let mut conn = self.open_conn()?;
         let mut delete = || -> rusqlite::Result<()> {
             let tx = conn.transaction()?;
@@ -946,7 +1017,32 @@ impl MemoryCache {
             }
             tx.commit()
         };
-        delete().map_err(|e| MemoryError::SqlFailed(e.to_string()))
+        delete().map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+        chat_pictures::delete(&pictures);
+        Ok(())
+    }
+
+    /// The copies of pictures that belong to these chats, or to any.
+    pub fn chat_pictures(&self, of: Option<&[i64]>) -> Result<Vec<PathBuf>, MemoryError> {
+        let conn = self.open_conn()?;
+        let read = || -> rusqlite::Result<Vec<PathBuf>> {
+            let mut ask = conn.prepare(
+                "SELECT conversation_id, things FROM conversation_messages
+                 WHERE role = 'user' AND things IS NOT NULL",
+            )?;
+            let all = ask.query_map([], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })?;
+            let mut pictures = Vec::new();
+            for one in all {
+                let (chat, things) = one?;
+                if of.is_none_or(|ids| ids.contains(&chat)) {
+                    pictures.extend(chat_pictures::named_in(&things));
+                }
+            }
+            Ok(pictures)
+        };
+        read().map_err(|e| MemoryError::SqlFailed(e.to_string()))
     }
 
     /// Add finished chats from somewhere else, with their own dates. Says how
@@ -1608,6 +1704,49 @@ impl MemoryCache {
         }
 
         Ok(())
+    }
+}
+
+/// What stood under an answer said it as well: a list, a file, what a command
+/// printed. Only the pieces with these words in them go, so the rest, like the
+/// pictures of that chat, is still known.
+fn erase_from_things(conn: &Connection, text: &str) -> rusqlite::Result<()> {
+    let mut ask = conn.prepare(
+        "SELECT id, things FROM conversation_messages
+         WHERE instr(lower(things), lower(?1)) > 0",
+    )?;
+    let found = ask.query_map([as_in_json(text)], |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let found: Vec<(i64, String)> = found.collect::<Result<_, _>>()?;
+    for (id, things) in found {
+        let left = serde_json::from_str(&things).ok().map(|mut things| {
+            forget_in(&mut things, &text.to_lowercase());
+            things.to_string()
+        });
+        conn.execute(
+            "UPDATE conversation_messages SET things = ?2 WHERE id = ?1",
+            params![id, left],
+        )?;
+    }
+    Ok(())
+}
+
+/// The way a text stands inside of JSON, without the quotes around it.
+pub fn as_in_json(text: &str) -> String {
+    let quoted = serde_json::Value::from(text).to_string();
+    quoted[1..quoted.len() - 1].to_string()
+}
+
+fn forget_in(value: &mut serde_json::Value, low: &str) {
+    use serde_json::Value;
+    match value {
+        Value::String(text) if text.to_lowercase().contains(low) => {
+            *text = "[forgotten]".to_string()
+        }
+        Value::Array(all) => all.iter_mut().for_each(|one| forget_in(one, low)),
+        Value::Object(all) => all.values_mut().for_each(|one| forget_in(one, low)),
+        _ => {}
     }
 }
 

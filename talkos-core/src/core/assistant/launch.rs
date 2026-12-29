@@ -5,11 +5,6 @@
 //! I wait for the new one and bring it to the front. When none comes, I start
 //! the app's own command, and when that fails too, I say so and why.
 
-use crate::t;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{Duration, Instant};
-
 use super::engine::Assistant;
 use super::everyday;
 use super::reply::{OnScreen, Reply};
@@ -20,7 +15,10 @@ use crate::core::exec::journal::Record;
 use crate::core::exec::plan::quote;
 use crate::core::exec::runner::{self, Outcome};
 use crate::core::exec::whole_screen::in_a_terminal;
-use crate::core::hands_off;
+use crate::t;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 /// How long a window may take. A browser on a cold start needs a while.
 pub(super) const PATIENCE: Duration = Duration::from_secs(20);
@@ -108,10 +106,8 @@ impl Assistant {
     pub(super) fn launch_target(&mut self, name: &str, target: &str) -> Reply {
         if target.starts_with('/') {
             self.at_hand.note(Path::new(target));
-            if !hands_off::are_off() {
-                if let Some(reply) = self.by_what_is_in_it(name, Path::new(target)) {
-                    return reply;
-                }
+            if let Some(reply) = self.by_what_is_in_it(name, Path::new(target)) {
+                return reply;
             }
         }
         self.open_it(name, None, Some(target))
@@ -119,10 +115,6 @@ impl Assistant {
 
     /// Run a command that opens something of its own.
     pub(super) fn launch(&mut self, name: &str, command: &str) -> Reply {
-        if self.speaks_against(name, None) {
-            return Reply::missed("");
-        }
-        hands_off::stay_off();
         let before = self.window_list();
         let started = Instant::now();
         let outcome = self.run_quietly(command);
@@ -137,7 +129,6 @@ impl Assistant {
     /// Open a page of the desktop's settings. Says whether it is to be seen
     /// yet, or what went wrong.
     pub(super) fn bring_up(&mut self, name: &str, command: &str) -> Result<bool, Box<Reply>> {
-        hands_off::stay_off();
         let before = self.window_list();
         let started = Instant::now();
         let outcome = self.run_quietly(command);
@@ -226,9 +217,6 @@ impl Assistant {
     }
 
     fn open_it(&mut self, name: &str, app: Option<&App>, target: Option<&str>) -> Reply {
-        if self.speaks_against(name, target) {
-            return Reply::missed("");
-        }
         let before = self.window_list();
         let started = Instant::now();
         // An app starts with its own command. The other way goes through a
@@ -301,9 +289,6 @@ impl Assistant {
         app: Option<&App>,
         patience: Duration,
     ) -> Seen {
-        if hands_off::stay_off() {
-            return Seen::NoWindow;
-        }
         let notes = Notes::new();
         let scope = self.scope(id);
         let outcome = self.look_up(&noted(&scope, command, &notes.0));

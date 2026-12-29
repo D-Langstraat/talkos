@@ -2,12 +2,11 @@
 //! with. Only looked at when asked: a wrong moment to install one can leave a
 //! computer that doesn't start, so that is never done along with the rest.
 
-use serde_json::Value;
-
 use super::engine::Assistant;
 use super::everyday::together;
 use super::reply::Reply;
 use crate::t;
+use serde_json::Value;
 
 const LOOK: &str = "fwupdmgr get-updates --json --no-unreported-check 2>/dev/null";
 

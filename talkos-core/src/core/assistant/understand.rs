@@ -9,12 +9,11 @@
 //! what was typed. When nothing fits, slips of the finger are repaired
 //! ("shutdwon the computre"), as in `slips.rs`, and it is tried again.
 
+use super::abilities;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
 
-use super::abilities;
-use super::again::CHATTER;
 use super::cloud_voice::{cloud_wish, key_wish, voice_wish};
 use super::diagnose;
 use super::intent::Approval;
@@ -22,6 +21,7 @@ use super::intent::{Fact, FileChange, FileRequest, Intent, What, Zoom};
 use super::learned::Lesson;
 use super::playing;
 use super::recipes::recipe;
+use super::search_key::search_wish;
 use super::slips;
 use super::weather;
 use super::windows::{Move, Order, Which};
@@ -474,6 +474,9 @@ fn about_talkos(said: &Said) -> Option<Intent> {
     let words = said.low.join(" ");
     if let Some(wish) = voice_wish(&words) {
         return Some(Intent::Voice(wish));
+    }
+    if let Some(wish) = search_wish(&words) {
+        return Some(Intent::SearchKey(wish));
     }
     if let Some(wish) = key_wish(&words) {
         return Some(Intent::Key(wish));
@@ -1840,91 +1843,6 @@ fn calculate(said: &Said) -> Option<Intent> {
     arithmetic(&rest.low.join(" ")).map(Intent::Calculate)
 }
 
-/// "Minus 100" right after a sum goes on from what came out. Only when it
-/// begins with what to do and holds nothing else.
-pub(super) fn sum_goes_on(text: &str, last: f64) -> Option<String> {
-    let low = text
-        .trim()
-        .trim_end_matches(['?', '.', '!', '='])
-        .to_lowercase();
-    let mut rest = low.trim();
-    while let Some((first, after)) = rest.split_once(' ') {
-        if !CHATTER.contains(&first.trim_end_matches(',')) {
-            break;
-        }
-        rest = after.trim_start();
-    }
-    const SIGNS: &[&str] = &[
-        "plus ",
-        "minus ",
-        "times ",
-        "multiplied by ",
-        "divided by ",
-        "over ",
-        "x ",
-        "squared",
-        "to the power of ",
-        "+",
-        "-",
-        "*",
-        "/",
-        "×",
-        "÷",
-        "^",
-    ];
-    if SIGNS.iter().any(|sign| rest.starts_with(sign)) {
-        return arithmetic(&format!("({last}) {rest}"));
-    }
-    // "Add 7 to that", "half of it", "20% of that": that is the last one.
-    let rest = ["what is ", "what's ", "take ", "now "]
-        .iter()
-        .fold(rest, |rest, first| rest.strip_prefix(first).unwrap_or(rest));
-    let of_it = |rest: &str| {
-        let end = [" to", " from", " off", " by", " of", ""]
-            .iter()
-            .find_map(|word| {
-                ["that", "it", "this", "the result"]
-                    .iter()
-                    .find_map(|it| rest.strip_suffix(&[word, " ", it].concat()))
-            });
-        end.unwrap_or(rest).trim().to_string()
-    };
-    for (first, sign) in [
-        ("add ", "+"),
-        ("subtract ", "-"),
-        ("away ", "-"),
-        ("multiply ", "*"),
-        ("divide ", "/"),
-        ("split ", "/"),
-    ] {
-        let Some(by) = rest.strip_prefix(first) else {
-            continue;
-        };
-        let by = ["that by ", "it by ", "this by ", "the result by "]
-            .iter()
-            .find_map(|it| by.strip_prefix(it))
-            .map_or_else(|| of_it(by), str::to_string);
-        return arithmetic(&format!("({last}) {sign} {by}"));
-    }
-    if let Some(less) = rest.strip_suffix(" off") {
-        return arithmetic(&format!("({last}) - {less}"));
-    }
-    let share = of_it(rest);
-    if share == rest {
-        return None;
-    }
-    match share.as_str() {
-        "half" | "halve" => arithmetic(&format!("({last}) / 2")),
-        "twice" | "double" => arithmetic(&format!("({last}) * 2")),
-        "a third" => arithmetic(&format!("({last}) / 3")),
-        "a quarter" => arithmetic(&format!("({last}) / 4")),
-        share if share.ends_with(['%']) || share.ends_with(" percent") => {
-            arithmetic(&[share, " of (", &last.to_string(), ")"].concat())
-        }
-        _ => None,
-    }
-}
-
 /// Turn spoken arithmetic into an expression, or `None` if it is anything else.
 /// "The average of 3, 8 and 22", "average, 6,14,90,30", "88 92 and 79 on
 /// average": all of it is figures, and what is wanted of them.
@@ -2487,13 +2405,6 @@ pub(super) const BUILT_IN: &[&str] = &[
     "compgen",
     "fc",
 ];
-
-/// A line of Bash with programs that nobody listed here, like one copied from
-/// a guide. Words alone don't make a command: there has to be an option, a
-/// path or a sign that only Bash uses, and every program has to be there.
-pub(super) fn is_a_line_of_bash(text: &str) -> bool {
-    is_line_of_bash(text, &diagnose::programs())
-}
 
 fn is_line_of_bash(text: &str, here: &BTreeSet<String>) -> bool {
     let line = text.trim();
@@ -3332,32 +3243,6 @@ mod tests {
     }
 
     #[test]
-    fn a_sum_goes_on_from_the_last_one() {
-        for (text, sum) in [
-            ("minus 100", Some("(13000)-100")),
-            ("and then times 3?", Some("(13000)*3")),
-            ("divided by 2 plus 1", Some("(13000)/2+1")),
-            ("squared", Some("(13000)^2")),
-            ("- 5", Some("(13000) - 5")),
-            ("add 7 to that", Some("(13000) + 7")),
-            ("half of it", Some("(13000) / 2")),
-            ("20% of that", Some("20*0.01* (13000)")),
-            ("split that by 4", Some("(13000) / 4")),
-            // Words on their own, or a sum of its own.
-            ("minus sign on a keyboard", None),
-            ("times square", None),
-            ("plus size clothes", None),
-            ("add 7 songs to my list", None),
-            ("half of the pictures", None),
-            ("what is 5 plus 5", None),
-            ("100", None),
-            ("no", None),
-        ] {
-            assert_eq!(sum_goes_on(text, 13000.0).as_deref(), sum, "{text}");
-        }
-    }
-
-    #[test]
     fn never_without_asking_is_no_permission() {
         let read = |text: &str| understand(text);
         for text in [
@@ -4001,10 +3886,7 @@ mod tests {
             Some(Intent::System(SystemAction::Volume(Level::Set(40))))
         );
         assert_eq!(Intent::from_model("power", "explode"), None);
-        assert!(matches!(
-            Intent::from_model("command", "rm -rf /"),
-            Some(Intent::WorkOn(_))
-        ));
+        assert_eq!(Intent::from_model("command", "rm -rf /"), None);
         assert_eq!(Intent::from_model("format_disk", "/dev/sda"), None);
         assert_eq!(Intent::from_model("open", " "), None);
         assert_eq!(Intent::from_model("chat", "hello"), None);

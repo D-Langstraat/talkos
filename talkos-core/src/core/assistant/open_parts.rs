@@ -9,9 +9,6 @@
 //! part that I don't understand never stops the ones I do, and private never
 //! turns into a normal window.
 
-use crate::t;
-use std::path::PathBuf;
-
 use super::browser::{
     self, address, after, is_browser, known_name, search, without_kind, without_politeness,
     BROWSERS, OPENS,
@@ -24,6 +21,8 @@ use crate::core::exec::plan::quote;
 use crate::core::files::find::{self, Query};
 use crate::core::paths;
 use crate::core::text::is_typo_of;
+use crate::t;
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum How {

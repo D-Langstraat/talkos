@@ -6,10 +6,9 @@
 //! the repaired sentence is a request that is known: whoever calls says what
 //! fits. Without that, the words stay as they were typed.
 
+use crate::core::text::{edit_distance, is_jumble_of, is_typo_of};
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
-
-use crate::core::text::{edit_distance, is_jumble_of, is_typo_of};
 
 /// Words worth repairing towards, the likelier ones first.
 const TARGETS: &str = "\
@@ -184,19 +183,6 @@ pub(super) fn in_their_language(word: &str) -> bool {
             let words = String::from_utf8_lossy(&words);
             marked.iter().any(|m| words.contains(m.as_str()))
         })
-    })
-}
-
-/// Whether the list has it as a name, with a capital: "Sam".
-pub(super) fn is_a_name(word: &str) -> bool {
-    let mut letters = word.trim().chars();
-    let Some(first) = letters.next() else {
-        return false;
-    };
-    let name = first.to_uppercase().chain(letters).collect::<String>();
-    std::fs::read("/usr/share/hunspell/en_US.dic").is_ok_and(|words| {
-        let words = String::from_utf8_lossy(&words);
-        words.contains(&format!("\n{name}/")) || words.contains(&format!("\n{name}\n"))
     })
 }
 

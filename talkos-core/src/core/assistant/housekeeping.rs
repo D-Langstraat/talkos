@@ -11,9 +11,8 @@
 //! on, and stop between two packages as soon as someone is back. It never restarts
 //! the computer, and settings files someone changed stay as they are.
 
-use std::time::Duration;
-
 use chrono::{DateTime, Local, TimeDelta};
+use std::time::Duration;
 
 use super::engine::{Assistant, OnProgress, Session};
 use super::everyday::together;

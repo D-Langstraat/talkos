@@ -4,13 +4,12 @@
 //! were just opened, found, made or moved are kept in mind, the newest last,
 //! for as long as TalkOS runs. Nothing of it is written down.
 
-use crate::t;
-use std::path::{Path, PathBuf};
-
 use super::engine::{Assistant, OnProgress, Pending, Session};
 use super::intent::{FileChange, Intent};
 use super::reply::Reply;
 use crate::core::paths;
+use crate::t;
+use std::path::{Path, PathBuf};
 
 const KEPT: usize = 12;
 
@@ -32,12 +31,6 @@ impl AtHand {
         }
         self.new = true;
         self.came_up += 1;
-    }
-
-    /// The name of what came up last.
-    pub(super) fn name(&self) -> Option<String> {
-        let name = self.places.last()?.file_name()?;
-        Some(name.to_string_lossy().into_owned())
     }
 
     /// Whether something came up since this was last asked.

@@ -4,12 +4,11 @@
 //! People say desktop, desk, workspace or screen. With more than one monitor a
 //! screen is a real one, and the extension knows how many there are.
 
-use crate::t;
-
 use super::engine::Assistant;
 use super::reply::Reply;
 use super::windows::{call, Window};
 use crate::core::exec::plan::quote;
+use crate::t;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum To {

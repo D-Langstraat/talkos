@@ -4,11 +4,6 @@
 //! menu and asking are one thing and can't drift apart, and a test says every
 //! one of these sentences and looks whether the menu shows it.
 
-use crate::core::desktop::pieces::{self, Side};
-use crate::core::lang;
-use crate::t;
-use serde::{Deserialize, Serialize};
-
 use super::clock;
 use super::commands::{keep_in_words, See};
 use super::drawn_here;
@@ -17,16 +12,21 @@ use super::folder_levels::said_for;
 use super::frustrated;
 use super::goes_along;
 use super::how_they_talk;
+use super::old_talk;
 use super::permissions;
 use super::reads_at_once;
 use super::reply::Reply;
 use super::update_rows::{Part, There, UPDATES};
 use super::your_boxes::Page;
+use crate::core::desktop::pieces::{self, Side};
 use crate::core::exec::lock;
 use crate::core::exec::runner::Outcome;
+use crate::core::lang;
 use crate::core::settings::{AiMode, BringsUp, Housekeeping, Keep, May, Showing, Typos};
 use crate::core::stores;
 use crate::core::theme::{self, Beside, Clock, Corner, Theme};
+use crate::t;
+use serde::{Deserialize, Serialize};
 
 /// What the menu shows, read at the moment it opens.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -951,7 +951,7 @@ impl Assistant {
     }
 
     /// Formulas in words or in signs, several things as a list or in
-    /// sentences.
+    /// sentences, and whether he sounds like himself.
     fn how_answers_look(&self) -> Vec<Row> {
         let paco = &self.settings.paco;
         let math = pick(
@@ -979,7 +979,16 @@ impl Assistant {
             Some(usize::from(!paco.counts_like_excel)),
         );
         let counts = counts.more(t!("menu_more.statistics"));
-        vec![math.more(t!("menu_more.math")), lists, counts]
+        let character = pick(
+            t!("shape.character"),
+            &[
+                (t!("shape.on"), "turn your character on"),
+                (t!("shape.off"), "turn your character off"),
+            ],
+            Some(usize::from(!paco.character)),
+        );
+        let character = character.more(t!("menu_more.character"));
+        vec![math.more(t!("menu_more.math")), lists, counts, character]
     }
 
     /// Where he thinks and where he speaks are two things that look alike, so
@@ -1017,6 +1026,13 @@ impl Assistant {
                 set.cloud.ask_first,
             )
             .more(t!("menu_more.asks_before_the_cloud")),
+            switch(
+                t!("menu.old_talk_may_go"),
+                old_talk::STAYS,
+                old_talk::MAY_GO,
+                set.cloud.share_personal_context,
+            )
+            .more(t!("menu_more.old_talk_may_go")),
             pick(
                 t!("menu.reads_at_once"),
                 &[
@@ -1610,7 +1626,10 @@ impl Assistant {
             tab(
                 "privacy",
                 t!("menu.privacy"),
-                vec![section("", self.about_privacy())],
+                vec![
+                    section("", self.about_privacy()),
+                    self.section_for_the_web(),
+                ],
             ),
             Tab {
                 leads: Some("open settings".to_string()),

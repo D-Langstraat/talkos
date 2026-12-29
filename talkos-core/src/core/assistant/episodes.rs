@@ -8,10 +8,9 @@
 //! Without the list, a number that someone gives for a title is remembered.
 
 use crate::t;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::time::Duration;
-
-use serde::{Deserialize, Serialize};
 
 use crate::core::files::media::{self, Item, Kind, Wanted};
 

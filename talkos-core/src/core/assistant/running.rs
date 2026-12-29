@@ -3,15 +3,14 @@
 //! One program is many processes, so they are added up. And a computer that
 //! speaks has to know itself: what thinks for Paco is Paco.
 
-use std::collections::HashMap;
-use std::time::Duration;
-
 use super::engine::{Assistant, Session};
 use super::reply::Reply;
 use crate::core::desktop::apps::App;
 use crate::core::exec::plan::quote;
 use crate::core::text::shorten;
 use crate::t;
+use std::collections::HashMap;
+use std::time::Duration;
 
 /// Size, work, the group it belongs to and its name. Then all there is.
 const ALL: &str = "ps -eo rss=,pcpu=,cgroup:300=,comm=; echo ==; grep MemTotal /proc/meminfo";

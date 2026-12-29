@@ -143,7 +143,7 @@ impl Assistant {
     /// Whether it was allowed, asked for by the person themselves, and cuts
     /// nothing off.
     pub(super) fn may_just_go(&self, action: PowerAction) -> bool {
-        let guessed = self.sensing || self.following || self.stood_for.is_some();
+        let guessed = self.stood_for.is_some();
         let allowed = always::going(action);
         !guessed
             && !self.is_private()

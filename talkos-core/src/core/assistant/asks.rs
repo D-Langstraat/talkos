@@ -134,7 +134,7 @@ impl Assistant {
         let mut said: Vec<String> = Vec::new();
         let mut asks = asks.into_iter();
         while let Some(ask) = asks.next() {
-            let reply = self.first_answer(session, &ask, progress);
+            let reply = self.do_the_order(session, &ask, progress);
             said.push(reply.text);
             all.ok = reply.ok;
             all.step_aside |= reply.step_aside;

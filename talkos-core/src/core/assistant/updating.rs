@@ -5,10 +5,9 @@
 //! touches. This only reads along, and only while someone asks or waits. How
 //! long it will still take is written nowhere, so that is never said.
 
+use chrono::NaiveDateTime;
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
-
-use chrono::NaiveDateTime;
 
 use super::chats;
 use super::engine::{Assistant, OnProgress, Pending, Session};

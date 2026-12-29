@@ -3,13 +3,12 @@
 //! the programs inside the hardware. This file knows how people say it, and
 //! what of it is on this computer. When it runs is in `housekeeping`.
 
-use chrono::{Local, NaiveDate, TimeDelta};
-
 use super::engine::Assistant;
 use super::everyday::together;
 use super::housekeeping::{by_itself, Wish};
 use crate::core::settings::Housekeeping;
 use crate::t;
+use chrono::{Local, NaiveDate, TimeDelta};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Part {

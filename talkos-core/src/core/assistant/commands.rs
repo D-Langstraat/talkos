@@ -7,9 +7,8 @@
 //! record of that".
 
 use crate::t;
-use std::path::PathBuf;
-
 use chrono::{Local, NaiveDate, TimeZone};
+use std::path::PathBuf;
 
 use super::engine::{Assistant, Pending, Session};
 use super::reply::Reply;

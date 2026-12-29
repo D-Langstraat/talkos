@@ -3,10 +3,9 @@
 //! The name is matched against the applications installed on this computer.
 //! Nothing the user says is ever run as a command.
 
+use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
-
-use serde_json::{json, Value};
 
 use crate::core::desktop::{self, apps, gnome};
 use crate::core::exec::runner::{BashRunner, Runner};

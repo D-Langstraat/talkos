@@ -6,15 +6,14 @@
 //! can't be seen from the outside, and the answer says so. Nothing changes
 //! without being asked for, and all of it can be taken back.
 
-use std::fs;
-use std::path::{Path, PathBuf};
-
 use super::engine::{Assistant, OnProgress, Session};
 use super::everyday::together;
 use super::reply::Reply;
 use crate::core::exec::plan::{quote, Plan, Undo};
 use crate::core::settings::AiMode;
 use crate::t;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 pub(super) const STOP: &str = "stop everything from sending data about me";
 const REPORTS_THE_PC: &str = ".config/ubuntu-insights";

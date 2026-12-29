@@ -15,10 +15,9 @@
 //   4. L2-normalizes the final vector
 // ============================================================================
 
+use super::tokenizer::tokenize;
 use blake3;
 use std::collections::HashMap;
-
-use super::tokenizer::tokenize;
 
 // ============================================================================
 // Constants

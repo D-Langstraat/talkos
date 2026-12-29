@@ -4,16 +4,15 @@
 //! what a computer collects by itself, and what is in the trash already.
 //! People's own files are never on the list.
 
-use crate::t;
-use std::os::unix::fs::MetadataExt;
-use std::path::Path;
-use std::time::{Duration, SystemTime};
-
 use super::engine::{ask_permission, Assistant, OnProgress, Pending, Session};
 use super::reply::{Progress, Reply};
 use super::upkeep::CLEAN_UP;
 use crate::core::exec::plan::{quote, Plan};
 use crate::core::files::find::human_size;
+use crate::t;
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+use std::time::{Duration, SystemTime};
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// What a program stored and didn't touch for so many days, it can do without.

@@ -4,11 +4,10 @@
 //! list: the user can ask to see it, and `clear` removes it. Nothing else in
 //! TalkOS may build a path in the data folder; a test holds the code to that.
 
-use crate::core::lang;
-use std::path::{Path, PathBuf};
-
 use super::exec::journal::Journal;
 use super::{keep, paths};
+use crate::core::lang;
+use std::path::{Path, PathBuf};
 
 /// What a store is about, for clearing one kind of thing at a time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,7 +18,7 @@ pub enum Part {
     Search,
     /// What happened: commands, errors, what went to the cloud.
     Records,
-    /// The user's key for a service in the cloud.
+    /// The user's keys for services in the cloud.
     Keys,
     /// Changes TalkOS made to itself.
     Changes,
@@ -43,6 +42,10 @@ impl Store {
 pub const STORES: &[Store] = &[
     Store {
         name: "memory.db",
+        part: Part::Chats,
+    },
+    Store {
+        name: "pictures",
         part: Part::Chats,
     },
     Store {
@@ -72,6 +75,10 @@ pub const STORES: &[Store] = &[
     Store {
         name: "self",
         part: Part::Changes,
+    },
+    Store {
+        name: "self_test",
+        part: Part::Records,
     },
     Store {
         name: "setups.json",
@@ -115,6 +122,10 @@ pub const STORES: &[Store] = &[
     },
     Store {
         name: "cloud.key",
+        part: Part::Keys,
+    },
+    Store {
+        name: "search.key",
         part: Part::Keys,
     },
     Store {
@@ -190,6 +201,7 @@ pub fn clear_all() -> Result<(), String> {
         Part::Keys,
         Part::Changes,
     ])?;
+    super::keys::remove_for_searches()?;
     super::keys::remove()
 }
 

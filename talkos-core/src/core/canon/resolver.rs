@@ -87,6 +87,12 @@ impl CanonResolver {
         None
     }
 
+    /// What is known about TalkOS itself, for exactly this question.
+    pub fn resolve_system(&self, question: &str) -> Option<String> {
+        let answer = self.os_canon.resolve(question)?;
+        Some(fill_in(&answer, &Settings::load().unwrap_or_default()))
+    }
+
     /// Resolve a question through the canon hierarchy (legacy method).
     ///
     /// This method is kept for backwards compatibility but resolve_with_source

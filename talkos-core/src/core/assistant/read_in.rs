@@ -8,8 +8,6 @@
 // anything of it is left.
 // ============================================================================
 
-use std::path::{Path, PathBuf};
-
 use super::engine::{Assistant, OnProgress, Pending, Session};
 use super::folder_levels::said_for;
 use super::reply::{Choice, Progress, Reply};
@@ -17,6 +15,7 @@ use super::said_at;
 use crate::core::paths;
 use crate::core::settings::{AiMode, Allowed, May};
 use crate::t;
+use std::path::{Path, PathBuf};
 
 /// Said when someone wants to point at one. The window opens the desktop's own
 /// box for it.

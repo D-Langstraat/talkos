@@ -57,20 +57,6 @@ const FLYING: &[&str] = &[
     "plane mode",
 ];
 
-/// The same, only where the words mean nothing else in here.
-pub(super) fn certain(text: &str) -> Option<String> {
-    let low = format!(" {} ", text.to_lowercase());
-    let foreign = CALLED
-        .iter()
-        .any(|(there, _)| there.contains(' ') && low.contains(&format!(" {there} ")));
-    let asked = low.trim().trim_end_matches(['.', '!', '?']);
-    let whole = ASKED.iter().any(|(there, _)| *there == asked);
-    let flies = FLYING.iter().any(|name| low.contains(name));
-    (foreign || whole || flies)
-        .then(|| in_words_from_here(text))
-        .flatten()
-}
-
 /// The same in the words that hold here, or `None` when nothing was foreign.
 pub(super) fn in_words_from_here(text: &str) -> Option<String> {
     let low = text.trim().trim_end_matches(['.', '!', '?']).to_lowercase();

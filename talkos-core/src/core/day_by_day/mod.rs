@@ -9,9 +9,8 @@
 //! secret isn't in it, and neither is what apps remember by themselves about
 //! the last file or the place of a window.
 
-use std::collections::BTreeMap;
-
 use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::BTreeMap;
 
 use super::system_record::SystemRecord;
 

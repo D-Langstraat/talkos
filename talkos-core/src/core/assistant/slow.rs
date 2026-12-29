@@ -6,8 +6,6 @@
 //! All of it is looked at right then. A cause is only named when it was found
 //! on this computer.
 
-use chrono::{Local, TimeDelta};
-
 use super::brain::Task;
 use super::engine::{Assistant, Session};
 use super::reply::Reply;
@@ -15,6 +13,7 @@ use super::running::{self, size};
 use super::runs_on;
 use crate::core::settings::AiMode;
 use crate::t;
+use chrono::{Local, TimeDelta};
 
 /// More than this many causes at once is a list that nobody reads.
 const MOST: usize = 3;

@@ -11,20 +11,18 @@
 // Nothing gets here without a permit from the gate.
 // ============================================================================
 
+use super::loudness::{Leveler, Volume};
+use super::{TtsBackend, TtsError};
+use crate::core::assistant::gate::{Gate, Permit};
+use base64::Engine;
+use serde_json::{json, Value};
 use std::io::Write;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-
-use base64::Engine;
-use serde_json::{json, Value};
 use tungstenite::client::IntoClientRequest;
 use tungstenite::{Message, WebSocket};
-
-use super::loudness::{Leveler, Volume};
-use super::{TtsBackend, TtsError};
-use crate::core::assistant::gate::{Gate, Permit};
 
 // ----------------------------------------------------------------------------
 // Constants

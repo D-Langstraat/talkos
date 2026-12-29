@@ -18,17 +18,15 @@
 // https://huggingface.co/ggerganov/whisper.cpp
 // ============================================================================
 
+use super::{AudioFrame, STTError, STTResult, SpeechToTextBackend};
 use crate::core::fs::repo_root::repo_root;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
-
 use rubato::{
     Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
 };
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
-
-use super::{AudioFrame, STTError, STTResult, SpeechToTextBackend};
 
 // ----------------------------------------------------------------------------
 // Configuration

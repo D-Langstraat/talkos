@@ -14,13 +14,12 @@
 //   - Deterministic chunk IDs using ST-0201 scheme
 // ============================================================================
 
-use std::fs;
-use std::path::Path;
-
 use crate::core::semantic_search::ast_chunker;
 use crate::core::semantic_search::database;
 use crate::core::semantic_search::indexer::FileToIndex;
 use crate::interprocess_communication::messages::SearchSource;
+use std::fs;
+use std::path::Path;
 
 // ============================================================================
 // Chunking Parameters

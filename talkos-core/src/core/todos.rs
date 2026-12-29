@@ -7,15 +7,13 @@
 //! no permission: when it is time, the request goes through the same door as
 //! something that is typed.
 
-use std::path::{Path, PathBuf};
-
+use crate::core::assistant::schedule::When;
+use crate::core::stores;
 use chrono::{DateTime, Local, TimeZone};
 use rusqlite::types::Type;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
-
-use crate::core::assistant::schedule::When;
-use crate::core::stores;
+use std::path::{Path, PathBuf};
 
 /// What a row is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

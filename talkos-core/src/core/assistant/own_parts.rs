@@ -2,11 +2,10 @@
 //! conversation, and the window as a whole. One list, for everything that can
 //! be asked about them.
 
-use crate::t;
-
 use super::engine::Assistant;
 use super::place::Place;
 use super::reply::Reply;
+use crate::t;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Part {

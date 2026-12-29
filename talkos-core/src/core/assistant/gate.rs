@@ -1,10 +1,12 @@
 //! The one door out of this computer.
 //!
 //! A cloud model can only be reached with a [`Permit`], and only this file can
-//! make one. Each request is checked, stripped of secrets and written to a
-//! local ledger before it leaves, so "what did you send?" always has a complete
-//! answer. A request that cannot be recorded is not sent.
+//! make one. Each request is checked, stripped of secrets, also of the ones
+//! that [`stays_here`] knows from this computer, and written to a local ledger
+//! before it leaves, so "what did you send?" always has a complete answer.
+//! A request that cannot be recorded is not sent.
 
+use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::os::fd::AsRawFd;
@@ -13,9 +15,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
-
-use crate::core::ai_router::{LlmError, LlmRequest, LlmResponse};
+use super::stays_here::{self, in_words};
+use crate::core::ai_router::{LlmChatMessage, LlmError, LlmRequest, LlmResponse};
 use crate::core::exec::journal::redact;
 use crate::core::paths;
 
@@ -63,26 +64,45 @@ pub enum Refused {
     Failed(LlmError),
 }
 
-/// Words that say who and where the user is, and what stands in for them.
-struct Names(Vec<(String, &'static str)>);
+/// Words that say who and where the user is, and what stands in for them. A
+/// stand-in is no word that anybody writes, so it can be turned back: a file
+/// with the name in it is still found by what the answer calls it.
+pub(super) struct Names(Vec<(String, &'static str)>);
+
+const THE_USER: &str = "my-login";
+const THIS_COMPUTER: &str = "my-computer";
 
 impl Names {
-    fn of_this_computer() -> Self {
+    pub(super) fn of_this_computer() -> Self {
         let mut names = Vec::new();
         let home = paths::home_dir();
         if let Some(user) = home.file_name().map(|n| n.to_string_lossy().into_owned()) {
             names.push((home.display().to_string(), "~"));
-            names.push((user, "user"));
+            // Somebody called "rose" writes about roses too.
+            if !super::slips::in_their_language(&user) {
+                names.push((user, THE_USER));
+            }
         }
         let host = std::fs::read_to_string("/etc/hostname").unwrap_or_default();
-        names.push((host.trim().to_string(), "computer"));
+        names.push((host.trim().to_string(), THIS_COMPUTER));
         // Longest first, so a name inside another doesn't spoil it.
         names.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
         Self(names)
     }
 
+    /// The names again, in what came back.
+    fn back(&self, text: &str) -> String {
+        let mut text = text.to_string();
+        for (name, stand_in) in &self.0 {
+            if *stand_in != "~" {
+                text = text.replace(stand_in, name);
+            }
+        }
+        text
+    }
+
     /// Replace the names wherever they stand as whole words.
-    fn hide(&self, text: &str) -> String {
+    pub(super) fn hide(&self, text: &str) -> String {
         const COMMON: [&str; 7] = [
             "root",
             "user",
@@ -115,6 +135,18 @@ impl Names {
             text = hidden;
         }
         text
+    }
+}
+
+/// Change every piece of text in what a tool was called with.
+pub(super) fn in_every_text(value: &mut serde_json::Value, change: &mut dyn FnMut(&str) -> String) {
+    match value {
+        serde_json::Value::String(text) => *text = change(text),
+        serde_json::Value::Array(all) => all.iter_mut().for_each(|one| in_every_text(one, change)),
+        serde_json::Value::Object(all) => {
+            all.values_mut().for_each(|one| in_every_text(one, change));
+        }
+        _ => {}
     }
 }
 
@@ -162,15 +194,25 @@ impl Gate {
         if !personal.is_empty() && !agreed {
             return Err(Refused::NeedsConsent(personal.to_vec()));
         }
+        stays_here::keep(&mut request);
         let names = Names::of_this_computer();
-        request.prompt = names.hide(&redact(&request.prompt));
+        let clean = |text: &str| in_words(&names.hide(&redact(text)));
+        request.prompt = clean(&request.prompt);
         for message in request.messages.iter_mut().flatten() {
-            message.content = names.hide(&redact(&message.content));
+            message.content = clean(&message.content);
+            for call in &mut message.calls {
+                in_every_text(&mut call.input, &mut |text| clean(text));
+            }
         }
+        let called = |m: &LlmChatMessage| -> String {
+            let each = m.calls.iter();
+            each.map(|call| format!("\n[calls {}] {}", call.name, call.input))
+                .collect()
+        };
         let text = match &request.messages {
             Some(messages) => messages
                 .iter()
-                .map(|m| format!("[{}]\n{}", m.role, m.content))
+                .map(|m| format!("[{}]\n{}{}", m.role, m.content, called(m)))
                 .collect::<Vec<_>>()
                 .join("\n\n"),
             None => request.prompt.clone(),
@@ -187,16 +229,22 @@ impl Gate {
                 "not sent, because it could not be recorded: {e}"
             )))
         })?;
-        cloud
-            .ask(&Permit(()), request, on_text)
-            .map_err(Refused::Failed)
+        let answer = cloud.ask(&Permit(()), request, &mut |piece| {
+            on_text(&names.back(piece))
+        });
+        let mut answer = answer.map_err(Refused::Failed)?;
+        answer.text = names.back(&answer.text);
+        for call in &mut answer.calls {
+            in_every_text(&mut call.input, &mut |text| names.back(text));
+        }
+        Ok(answer)
     }
 
     /// Let a voice on another computer say this. The user agreed to that by
     /// turning the cloud voice on, so there is no question here, but every
     /// word is written down like a question is, and secrets stay out.
     pub fn aloud(&self, host: &str, model: &str, text: &str) -> Result<(String, Permit), String> {
-        let text = redact(text);
+        let text = in_words(&redact(&stays_here::keep_in(text)));
         let entry = Sent {
             time_utc_ms: chrono::Utc::now().timestamp_millis(),
             host: host.to_string(),
@@ -207,6 +255,19 @@ impl Gate {
         self.record(&entry)
             .map_err(|e| format!("not sent, because it could not be recorded: {e}"))?;
         Ok((text, Permit(())))
+    }
+
+    /// Something of ours goes there from another program, with a list of its
+    /// own. One line here, so that this list never leaves anything out.
+    pub(super) fn note(&self, host: &str, model: &str, what: &str) -> Result<(), String> {
+        let entry = Sent {
+            time_utc_ms: chrono::Utc::now().timestamp_millis(),
+            host: host.to_string(),
+            model: model.to_string(),
+            included: Vec::new(),
+            text: what.to_string(),
+        };
+        self.record(&entry).map_err(|e| e.to_string())
     }
 
     fn record(&self, entry: &Sent) -> std::io::Result<()> {
@@ -289,17 +350,20 @@ pub(crate) mod tests {
     #[test]
     fn names_of_the_user_and_computer_stay_home() {
         let names = Names(vec![
-            ("robins-laptop".into(), "computer"),
+            ("robins-laptop".into(), THIS_COMPUTER),
             ("/home/robin".into(), "~"),
-            ("robin".into(), "user"),
+            ("robin".into(), THE_USER),
         ]);
         let text = "robin@robins-laptop:/home/robin/plan.txt is owned by robin, not robinson";
         assert_eq!(
             names.hide(text),
-            "user@computer:~/plan.txt is owned by user, not robinson"
+            "my-login@my-computer:~/plan.txt is owned by my-login, not robinson"
+        );
+        assert_eq!(
+            names.back("mv 'my-login list.txt' ~/old"),
+            "mv 'robin list.txt' ~/old"
         );
     }
-    use crate::core::ai_router::LlmChatMessage;
     use std::sync::Mutex;
 
     /// Keeps what it was sent and answers with a fixed line.
@@ -324,6 +388,8 @@ pub(crate) mod tests {
             self.got.lock().unwrap().push(request.clone());
             on_text("from the cloud");
             Ok(LlmResponse {
+                calls: Vec::new(),
+                as_it_came: Vec::new(),
                 request_id: request.request_id,
                 conversation_id: request.conversation_id,
                 model_used: "big-model".into(),

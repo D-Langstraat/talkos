@@ -5,10 +5,6 @@
 //! it from every place it has reached, and nothing here only looks like it
 //! does: putting a chat away says that it is still there.
 
-use crate::t;
-use chrono::{Local, NaiveDate, TimeZone};
-use serde::{Deserialize, Serialize};
-
 use super::conversation::seconds;
 use super::engine::{last_lines, Assistant, Pending, Session};
 use super::everyday::day_before;
@@ -19,6 +15,9 @@ use crate::core::chat_name::{self, NamedBy};
 use crate::core::memory::{Conversation, ConversationMessage};
 use crate::core::semantic_search::chat_indexer;
 use crate::core::stores::{self, Went};
+use crate::t;
+use chrono::{Local, NaiveDate, TimeZone};
+use serde::{Deserialize, Serialize};
 
 /// More than this many are in the list only as a number.
 const LISTED: usize = 40;
@@ -540,7 +539,7 @@ impl Assistant {
     /// All of the chat that is going on.
     pub(super) fn this_chat(&self) -> Vec<Said> {
         if self.is_private() {
-            return self.so_far(usize::MAX);
+            return self.in_mind();
         }
         let mut messages = self
             .conversation
@@ -756,6 +755,7 @@ impl Assistant {
         }
         self.parts.looked_up.forget(&went)?;
         self.brain.forget_answers();
+        self.let_go_of_chats(&doomed.ids);
         if let Some(before) = &mut self.private {
             before.forget(&doomed.ids);
         } else if self.conversation.is_none_or(|id| doomed.ids.contains(&id)) {
@@ -791,6 +791,7 @@ fn in_pairs(messages: &[ConversationMessage]) -> Vec<Said> {
         match message.role.as_str() {
             "user" => all.push(Said {
                 asked: message.message.clone(),
+                brought: things_in(message).pictures,
                 at,
                 ..Said::default()
             }),
@@ -798,10 +799,12 @@ fn in_pairs(messages: &[ConversationMessage]) -> Vec<Said> {
                 Some(said) if said.answer.is_empty() => {
                     said.answer = message.message.clone();
                     said.things = things_in(message);
+                    said.cloud.clone_from(&message.cloud);
                 }
                 _ => all.push(Said {
                     answer: message.message.clone(),
                     things: things_in(message),
+                    cloud: message.cloud.clone(),
                     at,
                     ..Said::default()
                 }),

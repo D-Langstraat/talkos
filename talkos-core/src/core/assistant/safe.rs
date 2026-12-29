@@ -4,18 +4,17 @@
 //! (see `exec::copies`). Afterwards, what really happened is written down as
 //! one change, so "undo that" takes the whole job back.
 
-use crate::t;
-use std::path::Path;
-
-use super::engine::{Assistant, Session};
+use super::engine::{out_of_the_trash, Assistant, Session};
 use crate::core::exec::copies::{self, Targets, Without};
 use crate::core::exec::floor::Reach;
-use crate::core::exec::plan::Plan;
+use crate::core::exec::plan::{quote, Plan};
 use crate::core::exec::safety::{Assessment, Risk};
 use crate::core::exec::unwrap;
 use crate::core::exec::witness::{Traces, Witness};
 use crate::core::paths;
 use crate::core::undo::COPY;
+use crate::t;
+use std::path::{Path, PathBuf};
 
 /// How well a command is covered.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,9 +52,12 @@ impl Cover {
 }
 
 /// What was seen before a command ran.
+#[derive(Default)]
 pub(super) struct Before {
     witness: Option<Witness>,
     copy: Option<String>,
+    /// What goes to the trash, where it can be fetched from again.
+    trashed: Vec<PathBuf>,
 }
 
 impl Before {
@@ -144,43 +146,118 @@ impl Assistant {
         rating: &Assessment,
     ) -> Result<Before, Box<(Without, Before)>> {
         if rating.risk <= Risk::Build || rating.sudo {
-            return Ok(Before {
-                witness: None,
-                copy: None,
-            });
+            return Ok(Before::default());
         }
         let targets = self.targets(commands, cwd);
         let files = targets.all();
         let witness = Witness::of(&commands.join(" && "), cwd, &self.parts.home, &files);
+        // The witness knows them by their real place.
+        let in_place = |path: &PathBuf| {
+            let folder = path.parent()?.canonicalize().ok()?;
+            Some(folder.join(path.file_name()?))
+        };
+        let trashed: Vec<PathBuf> = match commands.iter().any(|one| one.contains("--empty")) {
+            true => Vec::new(),
+            false => targets.trashed.iter().filter_map(in_place).collect(),
+        };
+        let before = |copy| Before {
+            witness,
+            copy,
+            trashed,
+        };
         match self.parts.copies.keep(&targets, self.is_private()) {
-            Ok(copy) => Ok(Before { witness, copy }),
+            Ok(copy) => Ok(before(copy)),
             // Whoever relied on it has to hear about that before it runs.
             Err(why) => {
                 self.log("INFO", &format!("no copy first: {why:?}"));
-                let copy = None;
-                Err(Box::new((why, Before { witness, copy })))
+                Err(Box::new((why, before(None))))
             }
         }
     }
 
     pub(super) fn look_after(&self, before: Before) -> After {
-        let traces = before.witness.and_then(|w| w.after());
+        let mut traces = before.witness.and_then(|w| w.after());
+        if let Some(traces) = &mut traces {
+            seen_in_the_trash(traces, &before.trashed);
+        }
         let mut back = traces.as_ref().map_or_else(Vec::new, Traces::moves_back);
         let moved = traces.as_ref().map_or(&[][..], |t| t.moved.as_slice());
+        // A folder that was emptied and taken away is there again before
+        // something goes back into it.
+        let mut gone: Vec<&Path> = moved.iter().filter_map(|(old, _)| old.parent()).collect();
+        gone.retain(|folder| !folder.exists());
+        gone.sort_unstable();
+        gone.dedup();
+        for folder in gone {
+            back.insert(
+                0,
+                ["mkdir -p -- ", &quote(&folder.to_string_lossy())].concat(),
+            );
+        }
         let copied = before
             .copy
             .filter(|name| self.parts.copies.settle(name, moved));
-        // Each one that is gone or changed has to be in the copy.
-        let lost = traces.as_ref().is_some_and(|t| {
-            let files: Vec<_> = t.lost.clone();
-            !files.is_empty()
-                && !copied
-                    .as_ref()
-                    .is_some_and(|name| self.parts.copies.hold(name, &files))
-        });
+        let lost = traces.as_ref().map_or(&[][..], |t| t.lost.as_slice());
+        let in_the_trash = |file: &PathBuf| {
+            let whole = before.trashed.iter().find(|one| file.starts_with(one));
+            whole.is_some_and(|one| one.symlink_metadata().is_err())
+        };
+        let went = before.trashed.iter().filter(|one| lost.contains(one));
+        let went = went.filter(|one| in_the_trash(one));
+        back.extend(went.map(|one| out_of_the_trash(one)));
+        // Each other one that is gone or changed has to be in the copy.
+        let files: Vec<PathBuf> = lost.iter().filter(|f| !in_the_trash(f)).cloned().collect();
+        let lost = !files.is_empty()
+            && !copied
+                .as_ref()
+                .is_some_and(|name| self.parts.copies.hold(name, &files));
         if let Some(name) = copied {
             back.push(format!("{COPY}{name}"));
         }
         After { traces, back, lost }
+    }
+}
+
+/// Where the command names the trash, a file is seen to arrive there. It comes
+/// out of it the way anything does, and the notes beside it are nobody's files.
+fn seen_in_the_trash(traces: &mut Traces, trashed: &[PathBuf]) {
+    let is_there = |path: &Path| path.to_string_lossy().contains("/share/Trash/");
+    traces.made.retain(|path| !is_there(path));
+    let lost = &mut traces.lost;
+    traces.moved.retain(|(old, new)| {
+        let went = is_there(new) && trashed.contains(old);
+        if went {
+            lost.push(old.clone());
+        }
+        !went
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_went_to_the_trash_isnt_lost() {
+        let path = |text: &str| PathBuf::from(text);
+        let trash = "/home/ana/.local/share/Trash";
+        let mut traces = Traces {
+            moved: vec![
+                (
+                    path("/home/ana/a.txt"),
+                    path(&[trash, "/files/a.txt"].concat()),
+                ),
+                (path("/home/ana/b.txt"), path("/home/ana/c/b.txt")),
+            ],
+            made: vec![
+                path(&[trash, "/info/a.txt.trashinfo"].concat()),
+                path("/home/ana/new"),
+            ],
+            lost: Vec::new(),
+        };
+        seen_in_the_trash(&mut traces, &[path("/home/ana/a.txt")]);
+        assert_eq!(traces.moved.len(), 1);
+        assert_eq!(traces.made, [path("/home/ana/new")]);
+        assert_eq!(traces.lost, [path("/home/ana/a.txt")]);
     }
 }

@@ -4,11 +4,10 @@
 //! "the folder" or "the one in Documents". What tells the files apart is what
 //! sort of thing each one is, its name and the folder it is in.
 
-use std::path::{Path, PathBuf};
-
 use super::reply::Choice;
 use super::understand::kind_of;
 use crate::core::paths;
+use std::path::{Path, PathBuf};
 
 /// The file or folder that a choice is about.
 fn place(choice: &Choice) -> Option<PathBuf> {

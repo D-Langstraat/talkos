@@ -4,14 +4,12 @@
 //! TalkOS starts again, and it is right after the computer slept. What was
 //! started in a private chat stays in the memory of the program.
 
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-
+use crate::core::stores;
 use chrono::{DateTime, Duration, Local, TimeZone};
 use rusqlite::{params, Connection, Row};
 use serde::{Deserialize, Serialize};
-
-use crate::core::stores;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

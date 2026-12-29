@@ -500,6 +500,21 @@ impl Client {
         self.wait_for_answer(ToService::Here(files), on_progress)
     }
 
+    /// Something said with pictures beside it.
+    pub fn say_with(
+        &mut self,
+        pictures: Vec<String>,
+        text: &str,
+        on_progress: &mut dyn FnMut(Progress),
+    ) -> std::io::Result<(Reply, Status)> {
+        if let Client::Own(own) = self {
+            let (assistant, session) = own.as_mut();
+            let reply = assistant.handle_with(session, &pictures, text, on_progress);
+            return Ok((reply, assistant.status()));
+        }
+        self.wait_for_answer(ToService::With(pictures, text.to_string()), on_progress)
+    }
+
     /// What can be set, and how it is now.
     pub fn menu(&mut self) -> std::io::Result<Menu> {
         if let Client::Own(own) = self {

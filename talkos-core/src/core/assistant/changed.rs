@@ -6,11 +6,10 @@
 //! fits nothing comes first and is called that: nobody has to find it in a
 //! long list, and nothing gets a cause that is only a guess.
 
+use chrono::{DateTime, Datelike, Days, Local, NaiveDate, NaiveTime, TimeDelta, TimeZone};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-
-use chrono::{DateTime, Datelike, Days, Local, NaiveDate, NaiveTime, TimeDelta, TimeZone};
 
 use super::engine::{Assistant, OnProgress};
 use super::everyday::day_before;

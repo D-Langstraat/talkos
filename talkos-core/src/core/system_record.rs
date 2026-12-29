@@ -6,19 +6,17 @@
 //! it anyway and nothing in it looks like a secret. Of every other file it
 //! keeps when it changed and how big it was, and nothing of what it says.
 
+use super::busy::{self, Look, Minute};
+use super::exec::journal::redact;
+use super::{day_by_day, paths, stores};
+use chrono::{DateTime, Local, TimeZone};
+use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
 use std::fs::{self, Metadata};
 use std::hash::{Hash, Hasher};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-
-use chrono::{DateTime, Local, TimeZone};
-use rusqlite::{params, Connection, OptionalExtension};
-
-use super::busy::{self, Look, Minute};
-use super::exec::journal::redact;
-use super::{day_by_day, paths, stores};
 
 /// Bigger files are lists that programs make, and nobody reads them.
 const MOST_TEXT: u64 = 64 * 1024;

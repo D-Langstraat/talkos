@@ -5,13 +5,12 @@
 //! from the evidence, and say so when something is missing. Every explanation
 //! names where its evidence came from.
 
+use super::brain::{Carries, Question, Task};
+use super::gate::Personal;
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::exec::journal::{redact, Record};
 use crate::core::text::shorten;
 use crate::t;
-
-use super::brain::{Carries, Question, Task};
-use super::gate::Personal;
 
 /// Most of one piece of evidence that is shown to a model. Small models get
 /// slower and worse with every line that does not matter.

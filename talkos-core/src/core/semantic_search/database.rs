@@ -13,14 +13,12 @@
 //   - Migration support for future schema changes
 // ============================================================================
 
-use std::fs;
-use std::path::PathBuf;
-
-use blake3;
-use rusqlite::{params, Connection, OptionalExtension, Result as SqlResult};
-
 use super::packed::{self, Packed};
 use crate::interprocess_communication::messages::SearchSource;
+use blake3;
+use rusqlite::{params, Connection, OptionalExtension, Result as SqlResult};
+use std::fs;
+use std::path::PathBuf;
 
 // ============================================================================
 // Constants

@@ -4,10 +4,9 @@
 //! and kept as what it is: an installed app, a file, a folder or a web
 //! address, never as a command. Opening a setup needs no model.
 
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-
-use serde::{Deserialize, Serialize};
 
 use crate::core::keep;
 

@@ -8,12 +8,11 @@
 //! tool that repairs the last command; the kinds of mistakes here follow what
 //! its users met.
 
-use std::collections::BTreeSet;
-use std::path::Path;
-
 use super::slips;
 use crate::core::exec::lexer;
 use crate::core::text::{edit_distance, is_typo_of};
+use std::collections::BTreeSet;
+use std::path::Path;
 
 /// What many programs take as their first word.
 const ASKED_OF_MANY: &[&str] = &[

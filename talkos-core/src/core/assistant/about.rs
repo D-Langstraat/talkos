@@ -13,8 +13,6 @@ use crate::core::canon::live::fill_in;
 use crate::core::canon::resolver::{CanonResolver, Related};
 use crate::core::settings::Settings;
 
-use super::claims;
-
 /// Facts a model gets to see. More only slows it down.
 pub(super) const FACTS: usize = 6;
 
@@ -195,45 +193,6 @@ pub fn asks_which_version(text: &str) -> bool {
     )
 }
 
-/// "Who is the inventor of talk os?" in whatever words.
-pub fn asks_who_made_it(text: &str) -> bool {
-    let low = text.to_lowercase().replace("talk os", "talkos");
-    let words: Vec<&str> = low
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .collect();
-    let has = |all: &[&str]| words.iter().any(|w| all.contains(w));
-    words.len() <= 9
-        && has(&["who", "whos", "whose"])
-        && has(&["talkos", "you", "paco"])
-        && has(&[
-            "inventor",
-            "invented",
-            "creator",
-            "created",
-            "maker",
-            "made",
-            "makes",
-            "built",
-            "builds",
-            "builder",
-            "developer",
-            "developed",
-            "develops",
-            "designed",
-            "designer",
-            "founder",
-            "founded",
-            "author",
-            "wrote",
-            "programmed",
-            "coded",
-            "behind",
-            "idea",
-        ])
-        && !has(&["for", "me", "my", "with", "file", "folder"])
-}
-
 /// What a question about TalkOS gets.
 #[derive(Debug, Clone, PartialEq)]
 pub enum About {
@@ -376,82 +335,6 @@ pub fn read(
 fn in_a_line(system: bool, question: &str, answer: &str, settings: &Settings) -> String {
     let whose = if system { "system" } else { "you" };
     format!("[{whose}] {question}? {}", fill_in(answer, settings))
-}
-
-/// Something that lies near what is asked about a fact.
-pub(super) struct Way {
-    pub text: String,
-    pub fact: String,
-    /// A way to ask it, not a part of the answer.
-    pub asks: bool,
-    /// It says how TalkOS works, and follows the code.
-    pub how: bool,
-}
-
-/// Every question that the canons answer. How TalkOS works is asked about
-/// most, so those come in all their ways, with what the answers say.
-pub(super) fn ways(canon: &CanonResolver, character: &CharacterCanon) -> Vec<Way> {
-    let way = |text: &str, fact: &str, asks: bool, how: bool| Way {
-        text: text.to_string(),
-        fact: fact.to_string(),
-        asks,
-        how,
-    };
-    let mut all: Vec<Way> = Vec::new();
-    for (fact, answer, others, how) in canon.os_canon().entries() {
-        all.push(way(fact, fact, true, how.is_some()));
-        if how.is_some() {
-            all.extend(others.into_iter().map(|ask| way(ask, fact, true, true)));
-            all.extend(
-                claims::sentences(&without_names(answer))
-                    .into_iter()
-                    .filter(|said| said.split_whitespace().count() >= 4)
-                    .map(|said| way(said.trim(), fact, false, true)),
-            );
-        }
-    }
-    let his = character.entries();
-    all.extend(his.map(|(fact, _, _)| way(fact, fact, true, false)));
-    // A map has no order of its own.
-    all.sort_by(|a, b| a.text.cmp(&b.text).then(a.fact.cmp(&b.fact)));
-    all.dedup_by(|a, b| a.text == b.text);
-    all
-}
-
-/// An answer without the {names} that stand for how things are now.
-fn without_names(answer: &str) -> String {
-    let mut said = String::new();
-    let mut inside = false;
-    for c in answer.chars() {
-        match c {
-            '{' => inside = true,
-            '}' => inside = false,
-            c if !inside => said.push(c),
-            _ => {}
-        }
-    }
-    said
-}
-
-/// These facts, the way a model gets to see them.
-pub(super) fn shown(
-    facts: &[String],
-    canon: &CanonResolver,
-    character: &CharacterCanon,
-    settings: &Settings,
-) -> Vec<String> {
-    let system = |fact: &String| {
-        let answer = canon.os_canon().resolve(fact)?;
-        Some(in_a_line(true, fact, &answer, settings))
-    };
-    let his = |fact: &String| {
-        let answer = character.resolve(fact)?;
-        Some(in_a_line(false, fact, &answer, settings))
-    };
-    facts
-        .iter()
-        .filter_map(|fact| system(fact).or_else(|| his(fact)))
-        .collect()
 }
 
 #[cfg(test)]

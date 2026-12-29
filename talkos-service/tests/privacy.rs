@@ -33,6 +33,10 @@ const MAY_CONNECT: &[(&str, &str)] = &[
          or a page whose address someone gave",
     ),
     (
+        "talkos-core/src/core/web_search.rs",
+        "a search of the web with a key of the person's own, after a yes or a standing one",
+    ),
+    (
         "talkos-core/src/core/skills/builtin/system_weather.rs",
         "the weather, when asked for it",
     ),
@@ -41,6 +45,10 @@ const MAY_CONNECT: &[(&str, &str)] = &[
         "the cloud voice, when switched on",
     ),
     ("talkos-core/src/testing.rs", "a fake server for tests"),
+    (
+        "talkos-core/src/core/exec/only_looking/mod.rs",
+        "its tests, which listen on this computer to see that nobody who only looks gets through",
+    ),
     (
         "talkos-service/tests/service.rs",
         "a test with a fake model on this computer",

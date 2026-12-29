@@ -213,12 +213,6 @@ impl Assistant {
         })
     }
 
-    pub(super) fn is_about_desktops(&self, text: &str) -> bool {
-        let names = self.desktop_names.as_deref().unwrap_or_default();
-        desktop_words::understand(text, names)
-            .is_some_and(|deed| !desktop_words::leans_on_the_last(&deed))
-    }
-
     /// Fresh from the desktop, and what they are called for the next sentence.
     fn desktops_now(&mut self) -> Option<Desktop> {
         let now = self.desktop_now()?;
@@ -732,7 +726,6 @@ impl Assistant {
         };
         let follows = go.unwrap_or(!self.settings.window.stays_when_opening);
         // They said what they want in full, and this is the way to it.
-        self.whole = None;
         if follows && number != now.here {
             self.go_to_desktop(number);
         }
@@ -766,7 +759,7 @@ impl Assistant {
                     self.run_quietly(&call("Send", &format!(" 0 {wish}")));
                     self.on_its_way = false;
                     self.opens_elsewhere = !follows && number != now.here;
-                    let reply = self.first_answer(session, &format!("open {name}"), progress);
+                    let reply = self.do_the_order(session, &format!("open {name}"), progress);
                     self.opens_elsewhere = false;
                     let on_its_way = std::mem::take(&mut self.on_its_way);
                     late |= on_its_way;

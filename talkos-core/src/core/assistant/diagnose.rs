@@ -5,24 +5,22 @@
 //! up, so it comes before any model. Where the remedy is clear, the diagnosis
 //! carries a plan the user can approve on the spot.
 
-use crate::t;
-use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-
 use super::bash_or_talk;
 use super::mistyped;
 use crate::core::exec::journal::{Record, NO_PASSWORD};
 use crate::core::exec::mistakes::known_mistake;
 use crate::core::exec::packages::without_noise;
-
 use crate::core::exec::plan::{quote, Plan};
 use crate::core::exec::runner::Runner;
 use crate::core::exec::situation::{Admin, Place, Situation};
 use crate::core::exec::their_shell::{self, Theirs};
 use crate::core::paths;
 use crate::core::text::{edit_distance, is_typo_of, shorten};
+use crate::t;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Diagnosis {

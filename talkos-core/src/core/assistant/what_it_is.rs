@@ -5,14 +5,13 @@
 //! install. And a program that is called "photo.jpg" is no photo: that one is
 //! told and not opened.
 
-use std::io::Read;
-use std::path::Path;
-
 use super::engine::Assistant;
 use super::reply::Reply;
 use crate::core::exec::plan::quote;
 use crate::core::exec::right_name;
 use crate::t;
+use std::io::Read;
+use std::path::Path;
 
 /// Endings that a download has when nobody knows better.
 const SAYS_NOTHING: &[&str] = &["bin", "download", "dat", "tmp", "file", "unknown", "obj"];

@@ -10,14 +10,12 @@
 //! No model gets near them. A command that it came up with and that names
 //! them is refused, whatever else it does.
 
-use std::path::Path;
-
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
+use std::path::Path;
 
 use super::changed::{some_of, times_in, From};
 use super::chats::on_day_and_time;
 use super::engine::{Assistant, OnProgress, Pending, Session};
-use super::kept::Kept;
 use super::reply::{Progress, Reply};
 use super::upkeep::{self, Act};
 use crate::core::desktop::PowerAction;
@@ -340,6 +338,14 @@ if ls -d $t/*/ >/dev/null 2>&1; then for i in $t/*/info.json; do [ -s "$i" ] && 
 else sed 's/^\([^ ]*\) /one=\1 TalkOS: /' $s/list 2>/dev/null; fi
 df -Pk / | awk 'NR == 2 { print "free=" $4 }'"#;
 
+/// Which disk they are on, and what they take there. Only the part that runs
+/// as administrator can count all of it, so it writes that down.
+const WHERE: &str = r#"s=/var/lib/talkos/snapshots; t=/timeshift # where the snapshots are
+u=$(sed -nE 's/.*"backup_device_uuid" *: *"([^"]+)".*/\1/p' /etc/timeshift/timeshift.json 2>/dev/null)
+[ -n "$u" ] && [ "$u" != "$(findmnt -nro UUID /)" ] && echo "other=$(lsblk -nro LABEL,SIZE "/dev/disk/by-uuid/$u" 2>/dev/null | head -n 1)"
+k=$(cat $s/size 2>/dev/null); [ -n "$k" ] || k=$(timeout 8 du -skx $t 2>/dev/null | cut -f1)
+[ -n "$k" ] && echo "size=$k""#;
+
 #[derive(Debug, Default)]
 pub(super) struct State {
     tool: bool,
@@ -380,22 +386,6 @@ impl State {
         state
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.all.is_empty()
-    }
-
-    pub fn how_many(&self) -> usize {
-        self.all.len()
-    }
-
-    pub fn free(&self) -> u64 {
-        self.free
-    }
-
-    pub fn newest(&self) -> Option<String> {
-        self.all.last().map(Snapshot::in_words)
-    }
-
     /// The program that makes them is here.
     pub fn can(&self) -> bool {
         self.tool
@@ -419,21 +409,6 @@ impl State {
             Which::BeforeGoingBack => made("before going back"),
         }
     }
-}
-
-/// Which disk they are on, and what they take there. Only the part that runs
-/// as administrator can count all of it, so it writes that down.
-const WHERE: &str = r#"s=/var/lib/talkos/snapshots; t=/timeshift # where the snapshots are
-u=$(sed -nE 's/.*"backup_device_uuid" *: *"([^"]+)".*/\1/p' /etc/timeshift/timeshift.json 2>/dev/null)
-[ -n "$u" ] && [ "$u" != "$(findmnt -nro UUID /)" ] && echo "other=$(lsblk -nro LABEL,SIZE "/dev/disk/by-uuid/$u" 2>/dev/null | head -n 1)"
-k=$(cat $s/size 2>/dev/null); [ -n "$k" ] || k=$(timeout 8 du -skx $t 2>/dev/null | cut -f1)
-[ -n "$k" ] && echo "size=$k""#;
-
-#[derive(Debug, Default)]
-pub(super) struct Place {
-    /// The name of the disk, when it isn't the one the system is on.
-    pub other: Option<String>,
-    pub size: Option<u64>,
 }
 
 /// Whether a command would do something to the snapshots, or get ready to go
@@ -532,19 +507,21 @@ impl Assistant {
         State::read(&self.look_up(LOOK).stdout)
     }
 
-    pub(super) fn where_the_system_goes(&self) -> Place {
+    /// Where they are, what they take there, and what isn't in them.
+    fn where_the_system_goes(&self) -> String {
         let said = self.look_up(WHERE).stdout;
         let of = |name: &str| said.lines().find_map(|line| line.strip_prefix(name));
-        let other = of("other=").map(|disk| match disk.trim() {
-            "" => t!("kept.another_disk").to_string(),
-            disk => disk.replace("\\x20", " "),
-        });
+        let mut text = match of("other=").map(str::trim) {
+            None => t!("snapshots.they_are_here").to_string(),
+            Some("") => t!("snapshots.they_are_on", disk = t!("snapshots.another_disk")),
+            Some(disk) => t!("snapshots.they_are_on", disk = disk.replace("\\x20", " ")),
+        };
         // Less than that is a folder with nothing in it yet.
-        let size = of("size=").and_then(|kib| kib.trim().parse::<u64>().ok());
-        Place {
-            other,
-            size: size.filter(|kib| *kib > 1024).map(|kib| kib * 1024),
+        let kib = of("size=").and_then(|kib| kib.trim().parse::<u64>().ok());
+        if let Some(kib) = kib.filter(|kib| *kib > 1024) {
+            text.push_str(&t!("snapshots.they_take", size = human_size(kib * 1024)));
         }
+        text
     }
 
     /// Switched on, a plan of Paco's that changes the system starts with one.
@@ -584,7 +561,6 @@ impl Assistant {
         progress: OnProgress,
     ) -> Reply {
         progress(Progress::Doing(t!("snapshots.looking").into()));
-        self.is_about_kept(Kept::System);
         let state = self.snapshot_state();
         if !state.helper && wish != Wish::What {
             return Reply::sorry(t!("snapshots.not_here"));
@@ -774,6 +750,8 @@ impl Assistant {
         let mut text = t!("snapshots.there_are", count = lines.len());
         text.push('\n');
         text.push_str(&lines.join("\n"));
+        text.push_str("\n\n");
+        text.push_str(&self.where_the_system_goes());
         if let Some(problem) = &state.problem {
             text.push_str("\n\n");
             text.push_str(&t!("snapshots.the_last_try", problem = problem));
@@ -937,7 +915,6 @@ impl Assistant {
         if !made {
             return None;
         }
-        self.is_about_kept(Kept::System);
         if let Some((command, why)) = failed {
             if !command.contains(TOOL) {
                 return None;
