@@ -63,6 +63,16 @@ function ageOf(pid) {
     }
 }
 
+// What a program was started with.
+function saidTo(pid) {
+    try {
+        const all = GLib.file_get_contents(`/proc/${pid}/cmdline`)[1];
+        return new TextDecoder().decode(all).split('\0');
+    } catch {
+        return [];
+    }
+}
+
 function isBrowser(app) {
     const info = app?.get_app_info?.();
     const kinds = info?.get_categories?.() ?? '';
@@ -312,8 +322,11 @@ export class OwnDesktop {
 
     _came(window) {
         // The settings open where someone is, and he stays where he is.
-        if (this.on && window && window === this._ours())
+        if (this.on && window && window === this._ours()) {
             this.home(window);
+            if (this._wasOpened(window))
+                this.comes();
+        }
         if (!this.on || !window || window.get_window_type() !== Meta.WindowType.NORMAL ||
             window.get_transient_for() || window.is_skip_taskbar() ||
             window.is_on_all_workspaces() || this._isOurs(window) ||
@@ -348,6 +361,15 @@ export class OwnDesktop {
         if (since > AT_LAST || window.get_startup_id?.())
             return false;
         return since < SETTLES || since - ageOf(window.get_pid()) < SETTLES;
+    }
+
+    // The taco was pressed while he wasn't running. One that begins again after
+    // an update stays where he is, and so do they.
+    _wasOpened(window) {
+        const pid = window.get_pid();
+        const idle = global.backend.get_core_idle_monitor().get_idletime() / 1000;
+        return ageOf(pid) < 60 && idle < 60 && !this._cameByItself(window) &&
+            !saidTo(pid).includes('--restart');
     }
 
     // To him from anywhere. False when there is no window, or it has the keys.
