@@ -33,7 +33,7 @@ use iced::keyboard::{self, key};
 use iced::widget::button::{self};
 use iced::widget::{
     column, container, hover, mouse_area, operation, pin, row, scrollable, space, stack,
-    text_editor, text_input, Column,
+    text_editor, text_input, tooltip, Column,
 };
 use iced::{
     border, clipboard, event, mouse, window, Background, Color, Element, Event, Fill, Length,
@@ -44,6 +44,7 @@ use aloud::button;
 use look::text;
 use talkos_core::core::assistant::bash_or_talk;
 use talkos_core::core::assistant::brain::Source;
+use talkos_core::core::assistant::brought::AT_MOST;
 use talkos_core::core::assistant::chats::ChatLine;
 use talkos_core::core::assistant::dropped;
 use talkos_core::core::assistant::help_menu::{ABOUT, HELP};
@@ -108,6 +109,10 @@ static DRAWN: AtomicBool = AtomicBool::new(false);
 const SIZE_SHOWN: Duration = Duration::from_millis(1300);
 /// Older exchanges than this many stay in the chat, not in the window.
 const SHOWN: usize = 60;
+/// Something pasted with up to so many lines is shown open at once.
+const OPEN_LINES: usize = 20;
+/// And so many of a longer one, in the chat.
+const FOLDED_LINES: usize = 8;
 
 fn main() -> iced::Result {
     let press = match std::env::args().nth(1).as_deref() {
@@ -212,7 +217,7 @@ enum Message {
     ByTheWay(String, Vec<String>),
     Progress(Progress),
     /// A picture for an answer, small, or none when it can't be read.
-    Picture(String, Option<iced::widget::image::Handle>),
+    Picture(String, Option<in_sight::Small>),
     Answered(Result<(Box<Reply>, Status), String>),
     /// The service is a newer version than this window. With what was said, if
     /// that may be handed on.
@@ -298,6 +303,8 @@ enum Message {
     /// Whether a copied picture is on its way.
     PictureComes(bool),
     DropBlock,
+    /// The x on a picture above the typing line.
+    TakeOff(String),
     /// "Copied" has been there long enough.
     CopiedIsOld,
     Scrolled(scrollable::Viewport),
@@ -376,6 +383,10 @@ enum Message {
     SlideDone,
     /// From someone who hears the window.
     Heard(aloud::Wants),
+    /// More of what was said before.
+    Earlier,
+    /// All of something long that they wrote, or only its beginning again.
+    AllAsked(i64),
     /// Everything that is in the window now, to be told to them.
     Seen(Vec<aloud::Piece>),
     /// The next minute began.
@@ -411,6 +422,8 @@ struct App {
     in_bash: bool,
     lines: usize,
     unfolded: bool,
+    /// What was pasted is a command, and no text.
+    block_runs: bool,
     /// Where the text goes while it is typed, to be matched.
     typing: Option<std::sync::mpsc::Sender<Typed>>,
     /// Ctrl+R: the line looks for a command that ran before.
@@ -429,6 +442,10 @@ struct App {
     copied: Option<Piece>,
     /// Whose long output is open.
     all_shown: Option<i64>,
+    /// How many of the exchanges before are drawn.
+    shown: usize,
+    /// Something long that they wrote, shown to its end.
+    all_asked: Option<i64>,
     /// Ctrl is held, so the wheel is for the size.
     ctrl: bool,
     notches: Notches,
@@ -522,6 +539,10 @@ struct App {
     finding: bool,
     /// Let go over TalkOS before it could take it.
     landed: Option<Vec<String>>,
+    /// Pictures above the typing line, which go along with the next words.
+    with_it: Vec<InSight>,
+    /// Those that went along with what was asked last.
+    brought: Vec<InSight>,
     /// Held over the window right now.
     over: Option<Vec<String>>,
     asked_is_a_file: bool,
@@ -530,7 +551,7 @@ struct App {
     /// Changes when a lot of what is seen changes, so all of it is drawn.
     turned: bool,
     /// Asked about what runs, while it runs, and the answer.
-    aside: Option<(String, Reply)>,
+    asides: Vec<(String, Reply)>,
     /// Said while something else ran. It goes out when that is over.
     then: Option<String>,
     /// The time was pressed, and the menu is on its way.
@@ -735,6 +756,8 @@ struct Exchange {
     bash: bool,
     /// Files that were dropped.
     file: bool,
+    /// Pictures that they put beside it.
+    brought: Vec<InSight>,
     /// The model in the cloud that answered. This stays in sight.
     cloud: Option<String>,
     pictures: Vec<InSight>,
@@ -742,6 +765,9 @@ struct Exchange {
     credit: Option<String>,
     /// What can still be done with the thing it showed.
     choices: Vec<Choice>,
+    /// What stood on the other buttons, and which of them was taken.
+    offered: Vec<String>,
+    picked: Option<String>,
 }
 
 /// A line of his that nobody answered, and that the hello on top says too.
@@ -924,6 +950,8 @@ impl App {
             asked_there: false,
             settings_first: *press == Press::Settings,
             picked_next: None,
+            with_it: Vec::new(),
+            brought: Vec::new(),
             landed: match press {
                 Press::Here(files) => Some(files.clone()),
                 _ => None,
@@ -937,6 +965,7 @@ impl App {
                 counts_to_24: clock_file().exists(),
                 ..Status::as_set(&Settings::load().unwrap_or_default())
             },
+            shown: SHOWN,
             ..Self::default()
         };
         (
@@ -1103,6 +1132,7 @@ impl App {
                     std::thread::sleep(MENU_AHEAD);
                     send(Message::LookAgain);
                 });
+                let reads = Task::batch([reads, self.look_at_the_past()]);
                 if self.landed.is_some() {
                     return Task::batch([self.show_newest(), self.take_what_landed(), reads]);
                 }
@@ -1134,7 +1164,7 @@ impl App {
                     // line, and Enter is theirs.
                     self.back_in_the_line();
                     self.said.clear();
-                    self.reply = Some(Reply::sorry(format!("{PrivateOver}.")));
+                    self.say_apart(Reply::sorry(format!("{PrivateOver}.")));
                     return self.show_newest();
                 }
                 match self.early.take() {
@@ -1150,7 +1180,7 @@ impl App {
             Message::FoundAgain(Err(Gone::Lost)) => {
                 self.finding = false;
                 self.back_in_the_line();
-                self.reply = Some(Reply::sorry(t!("window.i_cant_find_the_rest")));
+                self.say_apart(Reply::sorry(t!("window.i_cant_find_the_rest")));
                 self.show_newest()
             }
             Message::Opened => Task::none(),
@@ -1221,11 +1251,18 @@ impl App {
                 // Nobody says so when Ctrl goes up over another window.
                 self.ctrl &= is;
                 CTRL.fetch_and(is, Ordering::Relaxed);
+                // However they got here, the cursor waits in the line.
+                let to_the_line = match !self.focused && self.settings.is_none() {
+                    true => operation::focus(INPUT),
+                    false => Task::none(),
+                };
                 self.focused = is;
                 self.voice.has_the_keys(is);
                 match is {
                     // The desktops may have moved, or have other names now.
-                    true => Task::batch([ask_for_the_side(), self.ask_whether_it_fills()]),
+                    true => {
+                        Task::batch([to_the_line, ask_for_the_side(), self.ask_whether_it_fills()])
+                    }
                     // The menu took the keys, and gives them back.
                     false if self.menu_window.is_some() => Task::none(),
                     false => self.slim_again(),
@@ -1476,7 +1513,14 @@ impl App {
                     Some(block) => format!("{words}\n{block}"),
                     None => words,
                 };
-                self.say(words)
+                match self.with_it.is_empty() {
+                    true => self.say(words),
+                    false => self.say_with_pictures(words),
+                }
+            }
+            Message::TakeOff(path) => {
+                self.with_it.retain(|one| one.path != path);
+                operation::focus(INPUT)
             }
             Message::Say(words) => self.say(words),
             Message::RunAgain(words) => self.say_or_run(words, true),
@@ -1510,6 +1554,10 @@ impl App {
                         self.status = status;
                         keep_clock(self.status.counts_to_24);
                         let mut reply = *reply;
+                        if let (Some(took), Some(last)) = (reply.took.take(), self.past.last_mut())
+                        {
+                            last.picked = last.offered.contains(&took).then_some(took);
+                        }
                         if let Some(talk) = reply.talk.take() {
                             self.show_talk(&talk);
                         }
@@ -1546,7 +1594,7 @@ impl App {
                 };
                 let copy = reply.copy.take().map_or_else(Task::none, to_the_clipboard);
                 let menu = reply.menu.take();
-                self.aside = None;
+                self.keep_the_asides();
                 // A question is for them to answer first, and what waited goes
                 // back into the line.
                 let then = self.then.take();
@@ -1559,7 +1607,10 @@ impl App {
                     }
                     None => Task::none(),
                 };
-                let look = self.look_at_pictures(&reply.pictures);
+                let look = Task::batch([
+                    self.look_at_pictures(&reply.pictures),
+                    self.look_at_the_past(),
+                ]);
                 self.reply = Some(put_behind(reply));
                 self.news = self.away > NEAR;
                 let landed = self.take_what_landed();
@@ -1598,7 +1649,7 @@ impl App {
                 self.show_the_news()
             }
             Message::Aside(words, Some(reply)) => {
-                self.aside = Some((words, *reply));
+                self.asides.push((words, *reply));
                 Task::none()
             }
             // It was over in the meantime.
@@ -1616,7 +1667,7 @@ impl App {
                 let said = words.is_some();
                 // Comes back only when that didn't work.
                 open_again(words);
-                self.reply = Some(Reply::sorry(match said {
+                self.say_apart(Reply::sorry(match said {
                     true => t!("window.i_was_just_updated_close_me"),
                     false => {
                         t!("window.i_was_just_updated_close_me_2")
@@ -1751,8 +1802,9 @@ impl App {
                 let talk = self.hidden().is_none() && !keys::is_a_key(&clip) && !self.is_secure();
                 let long = clip.lines().count() > MANY_LINES || clip.len() > MANY_LETTERS;
                 if talk && long {
+                    self.unfolded = clip.lines().count() <= OPEN_LINES;
+                    self.block_runs = bash_or_talk::is_bash(&clip);
                     self.block = Some(clip);
-                    self.unfolded = false;
                     let open = self.open_for_an_answer();
                     return Task::batch([open, operation::focus(INPUT)]);
                 }
@@ -1815,6 +1867,14 @@ impl App {
                 Task::none()
             }
             Message::Older => Task::none(),
+            Message::Earlier => {
+                self.shown += SHOWN;
+                self.look_at_the_past()
+            }
+            Message::AllAsked(place) => {
+                self.all_asked = (self.all_asked != Some(place)).then_some(place);
+                Task::none()
+            }
             Message::NoMenu => {
                 self.menu = None;
                 Task::none()
@@ -1873,7 +1933,7 @@ impl App {
             }
             Message::SettingsAre(Err(e)) => {
                 self.menu_comes = false;
-                self.reply = Some(Reply::sorry(e));
+                self.say_apart(Reply::sorry(e));
                 Task::none()
             }
             Message::LookAgain => {
@@ -1995,7 +2055,7 @@ impl App {
                 self.picked_next = None;
                 self.shows = false;
                 self.no_more_questions();
-                self.reply = Some(Reply::sorry(e));
+                self.say_apart(Reply::sorry(e));
                 Task::batch([self.hide_the_menu(), find])
             }
             Message::TypedThere(text) => {
@@ -2208,10 +2268,10 @@ impl App {
             }
             // The nearest thing goes first.
             Message::Key(keyboard::Key::Named(key::Named::Escape))
-                if self.menu.is_some() || self.block.is_some() =>
+                if self.menu.is_some() || self.block.is_some() || !self.with_it.is_empty() =>
             {
-                if self.menu.take().is_none() {
-                    self.block = None;
+                if self.menu.take().is_none() && self.block.take().is_none() {
+                    self.with_it.clear();
                 }
                 Task::none()
             }
@@ -2975,7 +3035,7 @@ impl App {
     /// Everything that can be selected, in the order it is read.
     fn pieces(&self) -> Vec<(Piece, &str)> {
         let mut all: Vec<(Piece, &str)> = Vec::new();
-        for exchange in &self.past {
+        for exchange in self.in_the_window() {
             let place = self.place(exchange.number);
             all.push(((place, ASKED), &exchange.asked));
             all.extend(in_parts(place, &exchange.answer));
@@ -3072,23 +3132,28 @@ impl App {
             self.said.clear();
         }
         self.selection.borrow_mut().clear();
+        self.shown = SHOWN;
         self.past = talk
             .iter()
             .map(|said| {
                 self.number += 1;
+                let (details, all_details) = said.things.shown();
                 Exchange {
                     number: self.number,
                     at: said.at,
                     asked: said.asked.clone(),
                     answer: said.answer.clone(),
-                    details: None,
-                    all_details: None,
+                    details,
+                    all_details,
                     bash: said.bash,
                     file: false,
+                    brought: said.brought.clone(),
                     cloud: said.cloud.clone(),
                     pictures: said.things.pictures.clone(),
                     credit: None,
                     choices: said.things.choices.clone(),
+                    offered: said.things.offered.clone(),
+                    picked: said.things.picked.clone(),
                 }
             })
             .collect();
@@ -3447,6 +3512,36 @@ impl App {
         })
     }
 
+    /// What is typed goes along with the pictures above it. They stay there
+    /// until it can go.
+    fn say_with_pictures(&mut self, words: String) -> Task<Message> {
+        if self.busy {
+            self.input = words;
+            self.not_yet = Some(t!("window.pictures_wait"));
+            return Task::none();
+        }
+        if self.client.is_none() {
+            self.input = words;
+            return self.find_him();
+        }
+        if !words.is_empty() {
+            self.said.push(words.clone());
+        }
+        let brought = std::mem::take(&mut self.with_it);
+        let paths = brought.iter().map(|one| one.path.clone()).collect();
+        // They are in sight all the time, on their way into the chat too.
+        let small: Vec<_> = brought
+            .iter()
+            .filter_map(|one| self.pictures.remove_entry(&one.path))
+            .collect();
+        let sent = self.send(words.clone(), None, move |client, progress| {
+            client.say_with(paths, &words, progress)
+        });
+        self.brought = brought;
+        self.pictures.extend(small);
+        sent
+    }
+
     /// Hand over what is in the hidden box. It isn't kept here, not even for
     /// the up arrow, and the chat only shows that there was something.
     fn say_hidden(&mut self) -> Task<Message> {
@@ -3530,6 +3625,12 @@ impl App {
 
     /// What was let go over TalkOS, once nothing else is going on.
     fn take_what_landed(&mut self) -> Task<Message> {
+        let hidden = self.question.is_some() || self.after_a_secret || self.is_secure();
+        let landed = self.landed.as_deref().filter(|_| !hidden);
+        if let Some(pictures) = landed.and_then(dropped::all_pictures) {
+            self.landed = None;
+            return self.put_above_the_line(pictures);
+        }
         if self.landed.is_some() && self.client.is_none() {
             return self.find_him();
         }
@@ -3545,6 +3646,20 @@ impl App {
         });
         self.asked_is_a_file = true;
         sent
+    }
+
+    /// Small ones above the typing line, side by side, the newest last.
+    fn put_above_the_line(&mut self, pictures: Vec<InSight>) -> Task<Message> {
+        for one in pictures {
+            if !self.with_it.iter().any(|there| there.path == one.path) {
+                self.with_it.push(one);
+            }
+        }
+        let more = self.with_it.len() > AT_MOST;
+        self.with_it.truncate(AT_MOST);
+        self.not_yet = more.then_some(t!("window.four_pictures"));
+        let look = self.look_at_pictures(&self.with_it);
+        Task::batch([look, self.open_for_an_answer(), operation::focus(INPUT)])
     }
 
     fn send(
@@ -3590,6 +3705,19 @@ impl App {
         Task::batch([ask, self.show_newest()])
     }
 
+    /// The part of the chat that is drawn. All of it is there, and a button at
+    /// its end brings more.
+    fn in_the_window(&self) -> &[Exchange] {
+        &self.past[self.past.len().saturating_sub(self.shown)..]
+    }
+
+    /// Those of a chat that was opened again.
+    fn look_at_the_past(&self) -> Task<Message> {
+        let all = self.in_the_window().iter();
+        let all = all.flat_map(|one| one.pictures.iter().chain(&one.brought));
+        self.look_at_pictures(&all.cloned().collect::<Vec<_>>())
+    }
+
     fn look_at_pictures(&self, shown: &[InSight]) -> Task<Message> {
         let new = |one: &&InSight| !self.pictures.contains_key(&one.path);
         let paths: Vec<String> = shown
@@ -3608,6 +3736,32 @@ impl App {
         })
     }
 
+    /// What was asked while something ran stays in the chat, right above it.
+    fn keep_the_asides(&mut self) {
+        for (asked, reply) in std::mem::take(&mut self.asides) {
+            self.number += 1;
+            self.past.push(Exchange {
+                number: self.number,
+                at: self.at,
+                asked,
+                answer: reply.text,
+                details: reply.details,
+                all_details: reply.all_details,
+                ..Exchange::default()
+            });
+        }
+        self.number += 1;
+    }
+
+    /// Something of mine to say while an answer stands there: that one joins
+    /// the others, and isn't gone.
+    fn say_apart(&mut self, reply: Reply) {
+        if self.reply.is_some() {
+            self.make_room_for(String::new());
+        }
+        self.reply = Some(reply);
+    }
+
     /// The newest exchange joins the ones before it, and another begins.
     fn make_room_for(&mut self, asked: String) {
         if let Some(reply) = self.reply.take() {
@@ -3621,6 +3775,7 @@ impl App {
                 all_details: reply.all_details,
                 bash: reply.to_bash,
                 file: self.asked_is_a_file,
+                brought: std::mem::take(&mut self.brought),
                 cloud: match reply.source {
                     Source::Cloud(model) => Some(model),
                     _ => None,
@@ -3628,14 +3783,17 @@ impl App {
                 pictures: reply.pictures,
                 credit: reply.credit,
                 choices: things.choices,
+                offered: things.offered,
+                picked: things.picked,
             });
-            let extra = self.past.len().saturating_sub(SHOWN);
-            self.past.drain(..extra);
             // Small as they are, only those in sight are kept.
-            let past = &self.past;
+            let from = self.past.len().saturating_sub(self.shown);
+            let (past, with_it) = (&self.past[from..], &self.with_it);
             self.pictures.retain(|path, _| {
-                let mut shown = past.iter().flat_map(|one| &one.pictures);
-                shown.any(|one| one.path == *path)
+                let shown = past
+                    .iter()
+                    .flat_map(|one| one.pictures.iter().chain(&one.brought));
+                shown.chain(with_it).any(|one| one.path == *path)
             });
         }
         self.number += 1;
@@ -3746,7 +3904,7 @@ impl App {
         // Pasted lines are in the same box, and it grows with them.
         let inside = match slim {
             true => column![top],
-            false => column![self.pasted(), top],
+            false => column![self.above_the_line(), self.pasted(), top],
         };
         let here = self.focused && self.on_a_button.is_none() && self.settings.is_none();
         let edge = if waits { 2.0 + 3.0 * self.swell() } else { 1.0 };
@@ -4028,6 +4186,23 @@ impl App {
         aloud::field(asks.to_string(), typed, (at.line, before), here, field)
     }
 
+    /// Pictures that go along with the next words, each with a way to take it
+    /// off again.
+    fn above_the_line(&self) -> Option<Element<'_, Message>> {
+        if self.with_it.is_empty() {
+            return None;
+        }
+        let each = self
+            .with_it
+            .iter()
+            .map(|one| in_sight::above_the_line(one, &self.pictures));
+        Some(
+            container(row(each).spacing(10))
+                .padding(Padding::ZERO.top(12).bottom(2))
+                .into(),
+        )
+    }
+
     /// Several lines that were pasted, to look over first.
     fn pasted(&self) -> Element<'_, Message> {
         if self.question.is_some() || self.after_a_secret {
@@ -4046,7 +4221,11 @@ impl App {
         };
         // One line of it and how many there are. Pressing it shows them all.
         let first = block.lines().find(|line| !line.trim().is_empty());
-        let first = first.unwrap_or_default().trim_end().to_string();
+        let first = match self.unfolded {
+            // It stands right below, with all the others.
+            true => String::new(),
+            false => first.unwrap_or_default().trim_end().to_string(),
+        };
         let count = t!("window.lines_pasted", count = block.lines().count());
         let head = button(
             row![
@@ -4078,9 +4257,11 @@ impl App {
             container(scrollable(container(all).padding(6).width(Fill)))
                 .max_height((self.height() / 3.0).max(80.0))
         });
-        let says = text(t!("window.nothing_runs_until_enter"))
-            .size(12)
-            .color(look::faint());
+        let says = match self.block_runs {
+            true => t!("window.nothing_runs_until_enter"),
+            false => t!("window.enter_sends_it"),
+        };
+        let says = text(says).size(12).color(look::faint());
         let says = container(says).padding(Padding::from([0, 6]));
         let block = container(column![head].push(all).push(says).spacing(4))
             .padding(8)
@@ -4199,7 +4380,14 @@ impl App {
             Some((last, others)) if !went_on && is_the_hello(last, &self.greeting) => others,
             _ => &self.past[..],
         };
-        for exchange in past {
+        let hidden = past.len().saturating_sub(self.shown);
+        if hidden > 0 {
+            let count = hidden.min(SHOWN);
+            let says = t!("window.show_earlier", count = count);
+            let more = small_button(look::word(&says), Message::Earlier);
+            parts.push(container(more).center_x(Fill).into());
+        }
+        for exchange in &past[hidden..] {
             parts.push(self.earlier(exchange));
         }
         let newest = if went_on {
@@ -4259,6 +4447,7 @@ impl App {
         let place = self.place(self.number);
         let mut body = column![].spacing(12).width(Fill);
         let Some(reply) = self.reply.as_ref().filter(|_| !self.is_working()) else {
+            body = body.push(in_sight::beside_their_words(&self.brought, &self.pictures));
             if !self.asked.is_empty() {
                 body = body.push(self.bubble(&self.asked, place, false, self.asked_is_a_file));
             }
@@ -4293,7 +4482,7 @@ impl App {
             if self.streaming.is_empty() {
                 let share = self.now.job.as_ref().and_then(|job| job.share);
                 body = body.push(bar(share, self.ticks)).push(self.output());
-                if let Some((asked, reply)) = &self.aside {
+                for (asked, reply) in &self.asides {
                     body = body
                         .push(text(asked).size(14).color(look::faint()))
                         .push(text(&reply.text).size(16).color(look::ink()));
@@ -4337,11 +4526,23 @@ impl App {
             .map(|details| self.as_it_is(details, &reply.all_details, (place, DETAILS)))
             .or_else(|| self.put_away(&reply.all_details, (place, DETAILS), folds.is_some()));
         let mut later = None;
-        let alone = self.asked.is_empty();
-        if !alone {
+        let alone = self.asked.is_empty() && self.brought.is_empty();
+        // Beside their words there is only room for the time.
+        let whose_alone = match alone {
+            true => source(reply),
+            false => String::new(),
+        };
+        body = body.push(in_sight::beside_their_words(&self.brought, &self.pictures));
+        if !self.asked.is_empty() {
             body = body.push(self.bubble(&self.asked, place, reply.to_bash, self.asked_is_a_file));
         }
-        body = body.push(self.name(Some(place)));
+        // Under the mouse it says whose answer it was and how long it took.
+        let whose = text(source(reply)).size(12).color(look::faint());
+        let whose = container(whose).align_right(Fill).center_y(Fill);
+        body = body.push(match alone {
+            true => self.name(Some(place)),
+            false => hover(container(self.name(Some(place))).width(Fill), whose),
+        });
         let pictures = in_sight::all(
             &reply.pictures,
             &self.pictures,
@@ -4383,7 +4584,7 @@ impl App {
                 body = body.push(details);
             }
             let all = self.with_chats_and_source(body, reply);
-            return self.with_the_time(all, self.at, alone, source(reply));
+            return self.with_the_time(all, self.at, alone, whose_alone);
         }
         let mut body = if reply.chats.is_empty() {
             body
@@ -4399,7 +4600,7 @@ impl App {
         if let Some(line) = source_line(reply) {
             body = body.push(line);
         }
-        self.with_the_time(body, self.at, alone, source(reply))
+        self.with_the_time(body, self.at, alone, whose_alone)
     }
 
     /// What the running command has printed.
@@ -4534,8 +4735,22 @@ impl App {
             true => look::bubble_ink(),
             false => look::ink(),
         };
+        let count = asked.lines().count();
+        let folds = count > OPEN_LINES;
+        let open = self.all_asked == Some(place);
+        let shown = match folds && !open {
+            true => first_lines(asked, FOLDED_LINES),
+            false => asked,
+        };
+        let more = folds.then(|| {
+            let says = match open {
+                true => t!("window.fold").to_string(),
+                false => t!("window.show_all_lines", count = count),
+            };
+            small_button(look::word(&says), Message::AllAsked(place))
+        });
         let words = self
-            .piece(asked, (place, ASKED))
+            .piece(shown, (place, ASKED))
             .size(16.0)
             .color(ink)
             .shrunk();
@@ -4545,6 +4760,7 @@ impl App {
             .push(words)
             .spacing(8)
             .align_y(iced::Center);
+        let words = column![words].push(more).spacing(8);
         let bubble = container(words)
             .padding(Padding::from([8, 14]))
             .style(move |_| container::Style {
@@ -4699,9 +4915,13 @@ impl App {
     fn earlier<'a>(&'a self, exchange: &'a Exchange) -> Element<'a, Message> {
         let place = self.place(exchange.number);
         // Something he said by himself has no question above it.
-        let alone = exchange.asked.is_empty();
+        let alone = exchange.asked.is_empty() && exchange.brought.is_empty();
         let mut body = column![].spacing(6).width(Fill);
-        if !alone {
+        body = body.push(in_sight::beside_their_words(
+            &exchange.brought,
+            &self.pictures,
+        ));
+        if !exchange.asked.is_empty() {
             body = body.push(self.bubble(&exchange.asked, place, exchange.bash, exchange.file));
         }
         body = body.push(self.name(Some(place))).push(self.answered(
@@ -4732,11 +4952,26 @@ impl App {
             });
             body = body.push(row(each).spacing(8).wrap());
         }
+        body = body.push(self.what_was_offered(exchange));
         let cloud = exchange.cloud.clone().map(|model| {
             let says = Source::Cloud(model).label();
             text(says).size(12).color(look::cloud())
         });
         self.with_the_time(body.push(cloud), exchange.at, alone, String::new())
+    }
+
+    /// The buttons of an answer that is over, as a quiet line: the one that
+    /// was taken, or all of them when it went on with something else.
+    fn what_was_offered<'a>(&self, exchange: &'a Exchange) -> Option<Element<'a, Message>> {
+        let says = match &exchange.picked {
+            Some(picked) => t!("window.picked", label = picked),
+            None if exchange.offered.is_empty() => return None,
+            None => {
+                let all = exchange.offered.join(" · ");
+                t!("window.offered", all = all)
+            }
+        };
+        Some(text(says).size(12).color(look::faint()).into())
     }
 
     /// Commands and their output.
@@ -4886,7 +5121,7 @@ fn quiet<'a>(label: &'a str, name: &str, message: Message) -> Element<'a, Messag
 fn behind(open: bool, place: i64) -> Element<'static, Message> {
     let says = match open {
         true => t!("window.fold"),
-        false => t!("window.show_the_commands"),
+        false => t!("window.show_more"),
     };
     small_button(look::word(says).to_string(), Message::ShowAll(place))
 }
@@ -4968,7 +5203,18 @@ fn source(reply: &Reply) -> String {
     let line = format!("{} · {took}", reply.source.label());
     match reply.evidence.is_empty() {
         true => line,
-        false => format!("from {} · {line}", reply.evidence.join(", ")),
+        false => {
+            let from: Vec<&str> = reply.evidence.iter().map(|one| name_of(one)).collect();
+            format!("from {} · {line}", from.join(", "))
+        }
+    }
+}
+
+/// A file by its name. The whole path shows with the mouse on it.
+fn name_of(from: &str) -> &str {
+    match from.starts_with(['/', '~']) {
+        true => from.rsplit('/').next().unwrap_or(from),
+        false => from,
     }
 }
 
@@ -4998,7 +5244,16 @@ fn who_line(reply: &Reply) -> Option<Element<'_, Message>> {
         Source::Cloud(_) => look::cloud(),
         _ => look::faint(),
     };
-    Some(text(always_seen(reply)?).size(12).color(color).into())
+    let line = text(always_seen(reply)?).size(12).color(color);
+    let paths = reply.evidence.iter().filter(|one| name_of(one) != *one);
+    let paths: Vec<&str> = paths.map(String::as_str).collect();
+    if paths.is_empty() {
+        return Some(line.into());
+    }
+    let paths = container(text(paths.join("\n")).size(12))
+        .padding([4, 8])
+        .style(inset);
+    Some(tooltip(line, paths, tooltip::Position::Top).into())
 }
 
 fn inset(_: &Theme) -> container::Style {
@@ -5022,6 +5277,12 @@ fn put_behind(mut reply: Reply) -> Reply {
 /// says whose it is.
 fn folds(pictures: &[InSight], details: &Option<String>, all: &Option<String>) -> bool {
     !pictures.is_empty() && details.is_none() && all.is_some()
+}
+
+/// The first so many lines, as they stand.
+fn first_lines(text: &str, count: usize) -> &str {
+    let end = text.match_indices('\n').nth(count.saturating_sub(1));
+    end.map_or(text, |(at, _)| &text[..at])
 }
 
 /// "[20 lines above]", and what stands below it.

@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use iced::widget::image::Handle;
-use iced::widget::{column, container, image, row, space, text};
-use iced::{border, ContentFit, Element, Length};
+use iced::widget::{column, container, image, row, space, stack, text};
+use iced::{border, ContentFit, Element, Length, Padding};
 use image_files::{DynamicImage, ImageDecoder, ImageReader, Limits};
 use talkos_core::core::assistant::InSight;
 use talkos_core::t;
@@ -21,11 +21,20 @@ const HIGH: f32 = 220.0;
 const DOTS: u32 = 2 * HIGH as u32;
 const MOST_MEMORY: u64 = 400 * 1024 * 1024;
 
+/// One picture, made small.
+#[derive(Debug, Clone)]
+pub struct Small {
+    whole: Handle,
+    /// Its middle, for the small place above the typing line. Cut here,
+    /// because not every way of drawing keeps a picture inside its place.
+    square: Handle,
+}
+
 /// What was read, and `None` for what can't be.
-pub type Pictures = HashMap<String, Option<Handle>>;
+pub type Pictures = HashMap<String, Option<Small>>;
 
 /// Reads it and makes it small. Slow, so never on the window's own thread.
-pub fn small(path: &str) -> Option<Handle> {
+pub fn small(path: &str) -> Option<Small> {
     let mut reader = ImageReader::open(Path::new(path))
         .ok()?
         .with_guessed_format()
@@ -43,12 +52,18 @@ pub fn small(path: &str) -> Option<Handle> {
     if whole.width() > 2 * DOTS || whole.height() > DOTS {
         whole = whole.thumbnail(2 * DOTS, DOTS);
     }
-    let dots = whole.into_rgba8();
-    Some(Handle::from_rgba(
-        dots.width(),
-        dots.height(),
-        dots.into_raw(),
-    ))
+    let side = whole.width().min(whole.height());
+    let (left, top) = ((whole.width() - side) / 2, (whole.height() - side) / 2);
+    let square = whole.crop_imm(left, top, side, side);
+    Some(Small {
+        whole: as_dots(whole),
+        square: as_dots(square),
+    })
+}
+
+fn as_dots(picture: DynamicImage) -> Handle {
+    let dots = picture.into_rgba8();
+    Handle::from_rgba(dots.width(), dots.height(), dots.into_raw())
 }
 
 /// Whose they are, in one line. A press on it shows all there is to know, when
@@ -110,22 +125,89 @@ pub fn all<'a>(
     )
 }
 
-fn of<'a>(one: &'a InSight, read: &'a Pictures) -> Element<'a, Message> {
+/// Above the typing line: small, with a round x on its corner.
+pub fn above_the_line<'a>(one: &'a InSight, read: &'a Pictures) -> Element<'a, Message> {
+    const SIDE: f32 = 84.0;
+    /// How far the x stands out over the corner.
+    const OUT: f32 = 8.0;
     let inside: Element<'a, Message> = match read.get(&one.path) {
-        Some(Some(handle)) => image(handle.clone())
+        Some(Some(small)) => image(small.square.clone())
+            .content_fit(ContentFit::Contain)
+            .width(SIDE)
+            .height(SIDE)
+            .border_radius(12.0)
+            .into(),
+        _ => a_place_for_it(SIDE, SIDE, 12),
+    };
+    let off = button(text("\u{00d7}").size(14).line_height(1.0).center())
+        .named(t!("window_aloud.take_it_off", what = one.what))
+        .padding(0)
+        .width(22)
+        .height(22)
+        .on_press(Message::TakeOff(one.path.clone()))
+        .style(|_, status| Style {
+            background: Some(look::field().into()),
+            text_color: match status {
+                Status::Hovered | Status::Pressed => look::ink(),
+                _ => look::faint(),
+            },
+            border: border::rounded(11).width(1).color(look::faint()),
+            ..Style::default()
+        });
+    let picture = container(inside).padding(Padding::ZERO.top(OUT).right(OUT));
+    let off = container(off).align_right(SIDE + OUT);
+    stack![picture, off].into()
+}
+
+/// In the chat, on their side, above what they said with it.
+pub fn beside_their_words<'a>(
+    brought: &'a [InSight],
+    read: &'a Pictures,
+) -> Option<Element<'a, Message>> {
+    if brought.is_empty() {
+        return None;
+    }
+    let each = brought.iter().map(|one| {
+        let picture = the_picture(one, read);
+        button(picture)
+            .named(t!("window.picture_of", what = one.what))
+            .padding(0)
+            .on_press(Message::Pick(format!("open {}", one.path)))
+            .style(|_, _| Style::default())
+            .into()
+    });
+    let all = row(each).spacing(10).wrap().align_x(iced::Right);
+    Some(container(all).align_right(Length::Fill).into())
+}
+
+/// Its place is kept, so nothing jumps when it comes.
+fn a_place_for_it<'a>(wide: f32, high: f32, round: u32) -> Element<'a, Message> {
+    container(space().width(wide).height(high))
+        .style(move |_| container::Style {
+            background: Some(look::inset().into()),
+            border: border::rounded(round),
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn the_picture<'a>(one: &'a InSight, read: &'a Pictures) -> Element<'a, Message> {
+    match read.get(&one.path) {
+        Some(Some(small)) => image(small.whole.clone())
             .content_fit(ContentFit::Contain)
             .height(Length::Fixed(HIGH))
-            .border_radius(8.0)
+            .border_radius(12.0)
             .into(),
-        // Its place is kept, so nothing jumps when it comes.
-        _ => container(space().width(HIGH * 1.4).height(HIGH))
-            .style(|_| container::Style {
-                background: Some(look::inset().into()),
-                border: border::rounded(8),
-                ..container::Style::default()
-            })
+        Some(None) => text(t!("window.not_kept"))
+            .size(13)
+            .color(look::faint())
             .into(),
-    };
+        None => a_place_for_it(HIGH * 1.4, HIGH, 12),
+    }
+}
+
+fn of<'a>(one: &'a InSight, read: &'a Pictures) -> Element<'a, Message> {
+    let inside = the_picture(one, read);
     button(inside)
         .named(t!("window.picture_of", what = one.what))
         .padding(0)
@@ -144,12 +226,13 @@ mod tests {
         let path = folder.path().join("a.png");
         DynamicImage::new_rgb8(2000, 1000).save(&path).unwrap();
         let path = path.to_string_lossy().into_owned();
-        match small(&path) {
-            Some(Handle::Rgba { width, height, .. }) => {
-                assert_eq!((width, height), (880, 440));
-            }
+        let size = |handle: &Handle| match handle {
+            Handle::Rgba { width, height, .. } => (*width, *height),
             other => panic!("{other:?}"),
-        }
+        };
+        let one = small(&path).unwrap();
+        assert_eq!(size(&one.whole), (880, 440));
+        assert_eq!(size(&one.square), (440, 440));
         let broken = folder.path().join("b.png");
         std::fs::write(&broken, "\u{89}PNG no picture").unwrap();
         assert!(small(&broken.to_string_lossy()).is_none());
