@@ -170,9 +170,54 @@ pub(super) fn figures_side_by_side(input: &Value) -> Value {
         other => other.clone(),
     };
     if let (Some(all), Value::Object(within)) = (all.as_object_mut(), within) {
-        all.extend(within);
+        for (name, value) in within {
+            match value {
+                Value::Object(sample) => {
+                    let is_second = ["2", "two", "second"].iter().any(|two| name.contains(two));
+                    let of = if is_second { "2" } else { "" };
+                    all.extend(sample.into_iter().map(|(n, v)| (n + of, v)));
+                }
+                value => {
+                    all.insert(name, value);
+                }
+            }
+        }
+        by_their_own_names(all);
     }
     all
+}
+
+/// What books and other programs call them, and what they are here.
+const ALSO_CALLED: &[(&str, &[&str])] = &[
+    ("n", &["n1", "size"]),
+    ("mean", &["mean1", "average"]),
+    ("sd", &["s", "sd1", "s1", "std", "stdev", "std_dev"]),
+    ("sd2", &["s2", "std2", "stdev2", "std_dev2"]),
+    ("claimed", &["mu", "mu0", "claimed_mean"]),
+];
+const SIDES: &[(&str, &[&str])] = &[
+    ("more", &["greater", "larger", "above", "right", "upper"]),
+    ("less", &["smaller", "lower", "below", "left"]),
+    ("both", &["two-sided", "two_sided", "either", "two"]),
+];
+
+fn by_their_own_names(all: &mut serde_json::Map<String, Value>) {
+    for (name, others) in ALSO_CALLED {
+        if !all.contains_key(*name) {
+            if let Some(value) = others.iter().find_map(|other| all.remove(*other)) {
+                all.insert((*name).to_string(), value);
+            }
+        }
+    }
+    if let Some(side) = all.get_mut("side") {
+        let said = side.as_str().unwrap_or_default().to_lowercase();
+        let known = SIDES
+            .iter()
+            .find(|(_, words)| words.contains(&said.as_str()));
+        if let Some((name, _)) = known {
+            *side = json!(name);
+        }
+    }
 }
 
 /// `values: [12, 15], confidence: 95`, the way a small model writes it.
@@ -415,6 +460,17 @@ mod tests {
         assert_eq!(flat["of"], json!(5));
         assert_eq!(flat["how"], json!("at_least"));
         assert_eq!(by_name("values = 4, 5, 9\n")["values"], json!([4, 5, 9]));
+        // A sample in a box of its own, and what a book calls its figures.
+        let flat = figures_side_by_side(&json!({ "kind": "two_means", "with": {
+            "sample one": { "n": 9, "mean": 4.5, "s": 2 },
+            "sample two": { "n": 8, "mean": 3, "s": 1.5 },
+            "side": "greater",
+        } }));
+        let is = json!({
+            "kind": "two_means", "n": 9, "mean": 4.5, "sd": 2, "n2": 8, "mean2": 3, "sd2": 1.5,
+            "side": "more", "with": flat["with"],
+        });
+        assert_eq!(flat, is);
         for nothing in ["", "12, 15", ": 3", "[1, 2"] {
             assert_eq!(by_name(nothing), json!({ "with": nothing }), "{nothing}");
         }

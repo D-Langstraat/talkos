@@ -59,9 +59,14 @@ pub fn kinds() -> Vec<&'static str> {
 }
 
 /// The figures that a kind wants, by name.
-pub fn needs(kind: &str) -> Option<&'static str> {
+pub fn needs(kind: &str) -> Option<String> {
     let one = KINDS.iter().find(|(name, _)| *name == kind);
-    one.map(|(_, needs)| *needs)
+    let by_name = |needs: &str| {
+        needs
+            .replace("sample one", "values (or n, mean, sd)")
+            .replace("sample two", "values2 (or n2, mean2, sd2)")
+    };
+    one.map(|(_, needs)| by_name(needs))
 }
 
 /// The schema of what goes in.
