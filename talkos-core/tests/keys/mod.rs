@@ -83,7 +83,7 @@ fn opens_us(s: &Setup) -> String {
 #[test]
 fn super_and_tab_open_the_smart_terminal() {
     let mut s = with_keys();
-    let reply = s.say("i want super and tab to open the smart terminal");
+    let reply = s.order("i want super and tab to open the smart terminal");
     assert!(
         reply.asks && reply.text.contains("has a job already"),
         "{reply:?}"
@@ -94,7 +94,7 @@ fn super_and_tab_open_the_smart_terminal() {
     assert_eq!(opens_us(&s), "<Super>space");
     assert_eq!(s.now("org.talkos.desktop super-tab"), "true");
 
-    s.say("i want super and tab to open the smart terminal");
+    s.order("i want super and tab to open the smart terminal");
     let reply = s.say("yes");
     assert!(
         reply.text.starts_with("Super+Tab opens me now"),
@@ -109,7 +109,7 @@ fn super_and_tab_open_the_smart_terminal() {
     // What should the freed one do? Both buttons work.
     assert_eq!(reply.choices.len(), 3, "{reply:?}");
     let leave = reply.choices[2].say.clone();
-    let reply = s.say(&leave);
+    let reply = s.order(&leave);
     assert!(reply.text.contains("does nothing now"), "{reply:?}");
     assert_eq!(s.now("org.gnome.mutter overlay-key"), "");
 }
@@ -117,10 +117,10 @@ fn super_and_tab_open_the_smart_terminal() {
 #[test]
 fn all_of_it_comes_back() {
     let mut s = with_keys();
-    s.say("make windows and tab open you");
+    s.order("make windows and tab open you");
     s.say("yes");
     assert_eq!(opens_us(&s), "<Super>Tab");
-    let reply = s.say("undo that");
+    let reply = s.order("undo that");
     assert_eq!(opens_us(&s), "<Super>space", "{reply:?}");
     assert_eq!(s.now("org.talkos.desktop super-key"), "true");
     assert_eq!(s.now("org.talkos.desktop super-tab"), "true");
@@ -132,7 +132,7 @@ fn all_of_it_comes_back() {
 #[test]
 fn a_key_of_ones_own_says_the_words() {
     let mut s = with_keys();
-    let reply = s.say("when i press ctrl+alt+m, play some music");
+    let reply = s.order("when i press ctrl+alt+m, play some music");
     assert!(reply.text.contains("from anywhere"), "{reply:?}");
     let own = format!("{MEDIA}.custom-keybinding:{OWN}talkos-1/");
     assert_eq!(s.now(&format!("{own} binding")), "<Control><Alt>m");
@@ -143,19 +143,19 @@ fn a_key_of_ones_own_says_the_words() {
     let paths = format!("{MEDIA} custom-keybindings");
     assert!(s.now(&paths).contains("/talkos/") && s.now(&paths).contains("/talkos-1/"));
 
-    let reply = s.say("what are my hot keys?");
+    let reply = s.order("what are my hot keys?");
     let details = reply.details.clone().unwrap_or_default();
     assert!(details.contains("Ctrl+Alt+M: play some music"), "{reply:?}");
     assert!(details.contains("Super+L: Lock screen"), "{details}");
     assert!(s
-        .say("what does ctrl alt m do?")
+        .order("what does ctrl alt m do?")
         .text
         .contains("play some music"));
 
-    s.say("remove ctrl alt m");
+    s.order("remove ctrl alt m");
     assert!(!s.now(&paths).contains("/talkos-1/"));
     assert!(s.now(&paths).contains("/talkos/"));
-    s.say("undo that");
+    s.order("undo that");
     assert!(s.now(&paths).contains("/talkos-1/"));
     assert_eq!(s.now(&format!("{own} binding")), "<Control><Alt>m");
 }
@@ -163,11 +163,11 @@ fn a_key_of_ones_own_says_the_words() {
 #[test]
 fn ubuntus_own_jobs_take_the_key_themselves() {
     let mut s = with_keys();
-    s.say("make ctrl alt k lock the screen");
+    s.order("make ctrl alt k lock the screen");
     let lock = s.now(&format!("{MEDIA} screensaver"));
     assert_eq!(lock, "['<Super>l', '<Control><Alt>k']");
     // One with a job is never taken without a word.
-    let reply = s.say("when i press super l, play music");
+    let reply = s.order("when i press super l, play music");
     assert!(
         reply.asks && reply.text.contains("Lock screen"),
         "{reply:?}"
@@ -177,9 +177,9 @@ fn ubuntus_own_jobs_take_the_key_themselves() {
         s.now(&format!("{MEDIA} screensaver")),
         "['<Control><Alt>k']"
     );
-    s.say("give super l back to ubuntu");
+    s.order("give super l back to ubuntu");
     assert!(s.now(&format!("{MEDIA} screensaver")).contains("<Super>l"));
-    let reply = s.say("what does super l do?");
+    let reply = s.order("what does super l do?");
     assert!(reply.text.contains("Lock screen"), "{reply:?}");
 }
 
@@ -187,18 +187,18 @@ fn ubuntus_own_jobs_take_the_key_themselves() {
 fn letters_stay_for_writing_and_a_way_in_stays_open() {
     let mut s = with_keys();
     let before = s.pretended().len();
-    let reply = s.say("when i press m, play music");
+    let reply = s.order("when i press m, play music");
     assert!(reply.text.contains("for writing"), "{reply:?}");
     let more = reply.choices.iter().any(|c| c.say.contains("Ctrl+Alt+M"));
     assert!(more, "{reply:?}");
-    assert!(s.say("when i press ctrl alt y, yes").text.contains("yes"));
+    assert!(s.order("when i press ctrl alt y, yes").text.contains("yes"));
     let changed = s.pretended()[before..]
         .iter()
         .any(|c| c.contains("gsettings set"));
     assert!(!changed, "{:?}", &s.pretended()[before..]);
-    let reply = s.say("open you with f9");
+    let reply = s.order("open you with f9");
     assert!(reply.text.starts_with("F9 opens me now"), "{reply:?}");
-    let reply = s.say("remove f9");
+    let reply = s.order("remove f9");
     assert!(reply.text.contains("only key that opens me"), "{reply:?}");
     assert_eq!(opens_us(&s), "F9");
 }
@@ -207,7 +207,7 @@ fn letters_stay_for_writing_and_a_way_in_stays_open() {
 fn keys_that_cant_be_read_are_not_touched() {
     let mut s = setup(&[]);
     let before = s.pretended().len();
-    let reply = s.say("when i press ctrl alt m, play music");
+    let reply = s.order("when i press ctrl alt m, play music");
     assert!(!reply.ok, "{reply:?}");
     let wrote = |c: &String| c.contains("gsettings set");
     assert!(!s.pretended()[before..].iter().any(wrote));

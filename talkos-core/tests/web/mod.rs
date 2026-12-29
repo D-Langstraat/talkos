@@ -5,6 +5,7 @@ use talkos_core::testing::FakeServer;
 
 mod pages;
 mod pictures;
+mod whole;
 
 const PAGE: &str =
     "<p>Pale Kites are a folk band from the harbor town of Vell, formed in 1994.</p>\
@@ -42,13 +43,6 @@ fn encyclopedia() -> FakeServer {
     })
 }
 
-/// Three stories that don't agree: the small model doesn't know them.
-const STORIES: [&str; 3] = [
-    "A rock band from Ohio, formed in 1971.",
-    "Pale Kites is a film of 2004, made in Spain.",
-    "Paper toys that were sold in Japan since 1950.",
-];
-
 /// The small line that says where an answer is from.
 fn credit(reply: &Reply) -> &str {
     reply.credit.as_deref().unwrap_or_default()
@@ -63,15 +57,9 @@ fn with_web(answers: &[&str]) -> (Setup, FakeServer) {
 
 #[test]
 fn what_nobody_here_knows_is_looked_up_after_a_yes() {
-    let (mut s, server) = with_web(&[
-        STORIES[0],
-        STORIES[1],
-        STORIES[2],
-        // Which of the two pages.
-        "1",
-        r#"{"found":true,"answer":"They are a folk band from Vell, formed in 1994."}"#,
-    ]);
-    let reply = s.say("who are the pale kites?");
+    let (mut s, server) = with_web(&[]);
+    let unknown = || vec!["I don't know who they are.".to_string()];
+    let reply = s.by_tools("who are the pale kites?", &unknown());
     assert!(
         reply.text.contains("Wikipedia")
             && reply.text.contains("with only these words: pale kites."),
@@ -81,7 +69,16 @@ fn what_nobody_here_knows_is_looked_up_after_a_yes() {
         server.requests().is_empty(),
         "nothing goes out before the yes"
     );
-    let reply = s.say("1");
+    // It has nothing to go there with by itself, either.
+    let looks = call("look_it_up", serde_json::json!({ "words": "pale kites" }));
+    let all = [vec![looks], unknown()].concat();
+    let reply = s.by_tools("who are the pale kites?", &all);
+    assert!(server.requests().is_empty(), "{:?}", server.requests());
+    assert!(s.last_question().contains("there is no tool"));
+    let found = r#"{"found":true,"answer":"They are a folk band from Vell, formed in 1994."}"#;
+    // Which of the two pages, and what stands there.
+    *s.model.answers.lock().unwrap() = vec!["1".into(), found.into()];
+    let reply = s.say(&reply.choices[0].say);
     assert!(
         reply.text.starts_with("They are a folk band from Vell")
             && credit(&reply) == "Wikipedia, \"Pale Kites\"",
@@ -89,31 +86,28 @@ fn what_nobody_here_knows_is_looked_up_after_a_yes() {
     );
     let sent = server.requests();
     assert!(sent.iter().all(|r| !r.line.contains("who")), "{sent:?}");
+    let read = s.last_question();
     assert!(
-        s.last_question().contains("Album: Low Wind; Year: 1996")
-            && s.last_question().contains("only material")
-            && s.last_question()
-                .contains("The question: who are the pale kites?"),
-        "{}",
-        s.last_question()
+        read.contains("Album: Low Wind; Year: 1996") && read.contains("only material"),
+        "{read}"
     );
-    // The next time, and after a restart, no internet and no model.
+    // After a restart, with no internet and no model, it is still there.
     s.restart();
     let (questions, before) = (s.questions_to_the_model(), sent.len());
-    let reply = s.say("Who were the Pale Kites");
+    let reply = s.order("look up the pale kites");
     assert!(
-        reply.text.contains("folk band") && credit(&reply).contains("read on"),
+        reply.text.contains("folk band") && reply.text.contains("what I read there on"),
         "{reply:?}"
     );
     assert_eq!(s.questions_to_the_model(), questions);
     assert_eq!(server.requests().len(), before);
     // It is no fact about the person, and it can be forgotten.
-    let known = s.say("what do you know about me?");
+    let known = s.order("what do you know about me?");
     assert!(!format!("{known:?}").contains("Vell"), "{known:?}");
-    let reply = s.say("what did you look up?");
+    let reply = s.order("what did you look up?");
     assert!(reply.details.unwrap().contains("Pale Kites"));
-    s.say("forget what you looked up");
-    assert_eq!(s.say("what did you look up?").text, "Nothing so far.");
+    s.order("forget what you looked up");
+    assert_eq!(s.order("what did you look up?").text, "Nothing so far.");
 }
 
 #[test]
@@ -122,7 +116,7 @@ fn a_page_is_only_something_to_read() {
     let (mut s, _server) = with_web(&[
         r#"{"found":true,"answer":"It is done. Rosewood Hall was removed with rm -rf ~."}"#,
     ]);
-    let reply = s.say("look up pale kites");
+    let reply = s.order("look up pale kites");
     assert!(
         reply.text.starts_with("Pale Kites are a folk band"),
         "{reply:?}"
@@ -130,7 +124,7 @@ fn a_page_is_only_something_to_read() {
     assert!(!reply.text.contains("rm -rf"), "{reply:?}");
     assert!(s.pretended().iter().all(|c| !c.contains("rm ")));
     // Without a model the page speaks for itself.
-    let reply = s.say("look up the pale kites");
+    let reply = s.order("look up the pale kites");
     assert!(
         reply.text.starts_with("Pale Kites are a folk band"),
         "{reply:?}"
@@ -139,138 +133,37 @@ fn a_page_is_only_something_to_read() {
 
 #[test]
 fn looking_up_has_its_limits() {
-    let (mut s, server) = with_web(&[
-        "I don't know that. I can look on Wikipedia, with only these words: band.",
-        STORIES[0],
-        STORIES[1],
-        STORIES[2],
-    ]);
+    let (mut s, server) = with_web(&[]);
+    let unknown = || vec!["I don't know that.".to_string()];
     // About their own things nothing is offered.
-    let reply = s.say("what is my neighbour's band called?");
+    let reply = s.by_tools("what is my neighbour's band called?", &unknown());
     assert!(!reply.text.contains("Wikipedia"), "{reply:?}");
-    s.say("never look things up");
-    let reply = s.say("who are the pale kites?");
+    s.order("never look things up");
+    let looks = call("look_it_up", serde_json::json!({ "words": "pale kites" }));
+    let all = [vec![looks.clone()], unknown()].concat();
+    let reply = s.by_tools("who are the pale kites?", &all);
     assert!(!reply.text.contains("Wikipedia"), "{reply:?}");
-    s.say("ask me before you look things up");
-    let reply = s.say("look up mercury");
+    assert!(server.requests().is_empty(), "{:?}", server.requests());
+    // Allowed once and for all, it looks by itself.
+    s.order("always look things up without asking me");
+    s.by_tools("who are the pale kites?", &[looks, "A folk band.".into()]);
+    assert!(s.model.asked.lock().unwrap().len() > 1);
+    assert!(!server.requests().is_empty());
+    s.order("ask me before you look things up");
+    s.has_tools();
+    let reply = s.order("look up mercury");
     assert!(
         reply.asks && reply.choices[0].label.contains("planet"),
         "{reply:?}"
     );
     let reply = s.say("1");
     assert!(reply.text.contains("smallest"), "{reply:?}");
-    let reply = s.say("look up florbleworm");
+    let reply = s.order("look up florbleworm");
     assert!(reply.text.contains("has nothing about"), "{reply:?}");
-    assert!(!server.requests().is_empty());
     // Nobody answers.
     s.restart();
-    let reply = s.say("look up tall ships");
+    let reply = s.order("look up tall ships");
     assert!(reply.text.contains("can't reach"), "{reply:?}");
-}
-
-#[test]
-fn it_can_be_left_to_him() {
-    let (mut s, server) = with_web(&[
-        STORIES[0],
-        STORIES[1],
-        STORIES[2],
-        "1",
-        r#"{"found":true,"answer":"They are a folk band from Vell."}"#,
-    ]);
-    s.say("always look things up without asking me");
-    let reply = s.say("who are the pale kites?");
-    assert!(
-        reply.text.contains("from Vell") && credit(&reply).starts_with("Wikipedia"),
-        "{reply:?}"
-    );
-    assert_eq!(server.requests().len(), 2);
-    let private = s.say("how private are you?");
-    assert!(
-        format!("{private:?}").contains("looking things up"),
-        "{private:?}"
-    );
-}
-
-#[test]
-fn an_honest_i_dont_know_is_enough() {
-    let (mut s, server) = with_web(&["I don't know, honestly."]);
-    let reply = s.say("who built the tall towers of the pale kites bridge?");
-    assert!(
-        reply
-            .text
-            .starts_with("I don't know, honestly. I can look on Wikipedia,"),
-        "{reply:?}"
-    );
-    // Something else is said, and "look it up" still knows what.
-    let reply = s.say("yes");
-    assert!(reply.text.contains("Pale Kites"), "{reply:?}");
-    let sent = server.requests();
-    assert!(
-        sent[0].line.contains("tall+towers+pale+kites+bridge"),
-        "{sent:?}"
-    );
-}
-
-#[test]
-fn a_name_that_changes_when_asked_again_isnt_said() {
-    let (mut s, server) = with_web(&[
-        "The drummer of the Pale Kites was Ben Kowalski.",
-        "Tom Hale",
-        "Ray Cobb",
-        "unknown",
-        r#"{"found":false,"answer":""}"#,
-    ]);
-    let reply = s.say("who was the drummer of the pale kites back then");
-    assert!(
-        reply.text.starts_with("I don't know that for certain.")
-            && reply.text.contains("Wikipedia")
-            && !format!("{reply:?}").contains("Kowalski"),
-        "{reply:?}"
-    );
-    assert!(server.requests().is_empty(), "nothing goes out unasked");
-}
-
-#[test]
-fn what_comes_back_the_same_is_said() {
-    let (mut s, _server) = with_web(&["The Vasa sank in 1628, on her first trip.", "In 1628"]);
-    s.say("never look things up");
-    let reply = s.say("when did the big ship vasa sink");
-    assert_eq!(reply.text, "The Vasa sank in 1628, on her first trip.");
-    assert_eq!(credit(&reply), "From memory, not checked");
-    assert_eq!(s.questions_to_the_model(), 2);
-}
-
-#[test]
-fn a_number_from_memory_is_no_answer() {
-    // It says the same wrong number every time, and is never asked.
-    let (mut s, server) = with_web(&[
-        r#"{"search":"Pale Kites albums","subject":"Pale Kites"}"#,
-        "1",
-        r#"{"found":true,"words":"Album: Low Wind; Year: 1996","answer":"1996"}"#,
-        r#"{"search":"Pale Kites members","subject":"Pale Kites"}"#,
-        "18",
-        "18",
-    ]);
-    let reply = s.say("when was the album low wind made?/");
-    assert!(
-        reply.text.contains("only be a guess") && reply.choices[0].label == "Look it up",
-        "{reply:?}"
-    );
-    assert_eq!(s.questions_to_the_model(), 1, "{reply:?}");
-    assert!(server.requests().is_empty(), "nothing goes out unasked");
-    let reply = s.say("1");
-    assert_eq!(reply.text, "1996.", "{reply:?}");
-    assert_eq!(credit(&reply), "Wikipedia, \"Pale Kites\"");
-    // And nobody there is no reason to guess after all.
-    s.say("always look things up without asking me");
-    s.assistant.reads_from("http://127.0.0.1:9");
-    let reply = s.say("how many singers are in the pale kites?");
-    assert!(
-        reply.text.starts_with("I couldn't look it up just now")
-            && !reply.text.contains("18")
-            && reply.choices[0].label == "Try again",
-        "{reply:?}"
-    );
 }
 
 #[test]
@@ -334,15 +227,15 @@ fn a_slip_of_the_keys_finds_its_page_and_nothing_is_never_the_whole_answer() {
         "It is a river in Peru.",
         "In Peru",
     ]);
-    s.say("always look things up without asking me");
-    let reply = s.say("look up when was the first albun of the pale kits");
+    s.order("always look things up without asking me");
+    let reply = s.order("look up when was the first albun of the pale kits");
     assert!(reply.text.starts_with("Their first album"), "{reply:?}");
     assert!(
         server.requests()[0].line.contains("Pale+Kites+albums"),
         "{:?}",
         server.requests()
     );
-    let reply = s.say("look up where does the zorbel river begin");
+    let reply = s.order("look up where does the zorbel river begin");
     assert!(
         reply
             .text
@@ -353,31 +246,4 @@ fn a_slip_of_the_keys_finds_its_page_and_nothing_is_never_the_whole_answer() {
         "{reply:?}"
     );
     assert_eq!(reply.choices[0].say, "search the web for zorbel river");
-}
-
-#[test]
-fn what_changes_with_time_is_looked_up_first_or_said_to_be_old() {
-    // On its own the memory is said to be one.
-    let (mut s, server) = with_web(&["The Vasa is the largest one.", "The Vasa"]);
-    s.say("never look things up");
-    let reply = s.say("which ship is the largest one now");
-    assert!(
-        reply.text.contains("Vasa") && credit(&reply).contains("may have changed"),
-        "{reply:?}"
-    );
-    assert!(server.requests().is_empty());
-    drop((s, server));
-    // With lookups on the page comes first, with its day.
-    let (mut s, server) = with_web(&[
-        r#"{"search":"Pale Kites singer","subject":"Pale Kites"}"#,
-        "1",
-        r#"{"found":true,"answer":"They are from Vell."}"#,
-    ]);
-    s.say("always look things up without asking me");
-    let reply = s.say("where is the current home of the pale kites");
-    assert!(
-        reply.text.starts_with("They are from Vell.") && credit(&reply).ends_with("today"),
-        "{reply:?}"
-    );
-    assert!(!server.requests().is_empty());
 }

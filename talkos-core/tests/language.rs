@@ -278,9 +278,12 @@ fn is_a_sentence(text: &str) -> bool {
         let w = w.trim_matches(|c: char| !c.is_alphabetic());
         w.len() > 1 && w.chars().all(|c| c.is_alphabetic() || c == '\'')
     });
+    // "xargs -0 -n 3" is a line for a shell.
+    let is_option = |w: &str| w.len() == 2 && w.starts_with('-') && w != "--";
     let start = text.trim_start_matches([' ', '"']).chars().next();
     start.is_some_and(|c| c.is_uppercase() || c == '{')
         && words.count() >= 2
+        && !text.split(' ').any(is_option)
         && ![
             "SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "VACUUM", "$(", "&&", "=\"",
         ]

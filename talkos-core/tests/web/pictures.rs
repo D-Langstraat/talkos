@@ -49,7 +49,7 @@ fn with_pictures() -> (Setup, FakeServer) {
 #[test]
 fn a_free_picture_comes_after_one_yes_and_says_where_from() {
     let (mut s, server) = with_pictures();
-    let reply = s.say("get me a picture of a red barn");
+    let reply = s.order("get me a picture of a red barn");
     assert!(
         reply.text.contains("with only these words: red barn."),
         "{reply:?}"
@@ -81,11 +81,11 @@ fn a_free_picture_comes_after_one_yes_and_says_where_from() {
     let about = reply.all_details.clone().unwrap();
     assert!(about.contains("Red barn in snow"), "{about}");
     // One press keeps it.
-    assert!(s.say(&save).ok);
+    assert!(s.order(&save).ok);
     assert_eq!(in_theirs(&s), ["red barn.png"]);
     // Something else in between, and it still knows which picture.
-    s.say("volume up");
-    let reply = s.say("another picture");
+    s.order("volume up");
+    let reply = s.order("another picture");
     assert!(
         reply.all_details.clone().unwrap().contains("Old red barn"),
         "{reply:?}"
@@ -106,10 +106,10 @@ fn a_shown_picture_becomes_the_background_by_asking() {
             let old = "'old'".to_string();
             s.runner.settings.lock().unwrap().insert(key, old);
         }
-        s.say("always look things up without asking me");
-        s.say("find a picture of a red barn");
-        s.say("volume up");
-        let reply = s.say(said);
+        s.order("always look things up without asking me");
+        s.order("find a picture of a red barn");
+        s.order("volume up");
+        let reply = s.order(said);
         assert!(reply.ok && !reply.missed, "{said}: {reply:?}");
         let kept = s.home.join(".local/share/backgrounds/red barn.png");
         assert!(kept.is_file(), "{said}: {reply:?}");
@@ -123,7 +123,7 @@ fn a_shown_picture_becomes_the_background_by_asking() {
         );
     }
     let (mut s, _server) = with_pictures();
-    let reply = s.say("make the blue barn picture my background");
+    let reply = s.order("make the blue barn picture my background");
     assert!(
         reply.text.contains("no picture called blue barn"),
         "{reply:?}"
@@ -134,8 +134,8 @@ fn a_shown_picture_becomes_the_background_by_asking() {
 #[test]
 fn several_are_saved_with_one_press() {
     let (mut s, _server) = with_pictures();
-    s.say("always look things up without asking me");
-    let reply = s.say("show me two pictures of a red barn");
+    s.order("always look things up without asking me");
+    let reply = s.order("show me two pictures of a red barn");
     assert_eq!(reply.pictures.len(), 2, "{reply:?}");
     assert_eq!(reply.choices[0].label, "Save all to Desktop");
     assert_eq!(
@@ -153,11 +153,11 @@ fn several_are_saved_with_one_press() {
 #[test]
 fn it_goes_where_they_say() {
     let (mut s, server) = with_pictures();
-    s.say("always look things up without asking me");
-    let reply = s.say("can you download a png of a red barn and place it on the desktop");
+    s.order("always look things up without asking me");
+    let reply = s.order("can you download a png of a red barn and place it on the desktop");
     assert!(reply.ok, "{reply:?}");
     assert!(s.home.join("Desktop/red barn.png").is_file());
-    let reply = s.say("find me a photo of a purple submarine");
+    let reply = s.order("find me a photo of a purple submarine");
     assert!(
         reply.text.contains("I found no free picture of that"),
         "{reply:?}"
@@ -165,7 +165,7 @@ fn it_goes_where_they_say() {
     // One of their own is meant when there is one.
     std::fs::write(s.home.join("Pictures/anna wedding.jpg"), "x").unwrap();
     let before = server.requests().len();
-    s.say("show me a photo of anna wedding");
+    s.order("show me a photo of anna wedding");
     assert_eq!(server.requests().len(), before);
 }
 
@@ -178,8 +178,8 @@ fn a_busy_site_is_asked_again_and_never_has_nothing() {
     let server = FakeServer::with(|_, _| (200, BUSY.as_bytes().to_vec()));
     let mut s = setup(&[]);
     s.assistant.gets_pictures_from(&server.url());
-    s.say("always look things up without asking me");
-    let reply = s.say("get me a picture of a red barn");
+    s.order("always look things up without asking me");
+    let reply = s.order("get me a picture of a red barn");
     assert_eq!(server.requests().len(), 3);
     assert!(reply.text.contains("too busy right now"), "{reply:?}");
     let offers: Vec<&str> = reply.choices.iter().map(|c| c.label.as_str()).collect();
@@ -202,8 +202,8 @@ fn a_site_that_was_busy_for_a_moment_still_brings_it() {
     let mut s = setup(&[]);
     s.assistant.gets_pictures_from(&server.url());
     std::fs::create_dir_all(s.home.join("Desktop")).unwrap();
-    s.say("always look things up without asking me");
-    let reply = s.say("get me a picture of a red barn");
+    s.order("always look things up without asking me");
+    let reply = s.order("get me a picture of a red barn");
     assert_eq!(reply.pictures.len(), 1, "{reply:?}");
 }
 
@@ -212,8 +212,8 @@ fn a_busy_encyclopedia_says_so_too() {
     let server = FakeServer::with(|_, _| (200, BUSY.as_bytes().to_vec()));
     let mut s = setup(&["I don't know.", "I don't know.", "I don't know."]);
     s.assistant.reads_from(&server.url());
-    s.say("always look things up without asking me");
-    let reply = s.say("look up \"Pale Kites\"");
+    s.order("always look things up without asking me");
+    let reply = s.order("look up \"Pale Kites\"");
     assert!(reply.text.contains("too busy right now"), "{reply:?}");
 }
 
@@ -222,8 +222,8 @@ fn a_busy_encyclopedia_says_so_too() {
 fn a_number_is_the_button_in_sight() {
     for before in ["put your window on the left half", "volume up"] {
         let (mut s, _server) = with_pictures();
-        s.say(before);
-        s.say("get me a picture of a red barn");
+        s.order(before);
+        s.order("get me a picture of a red barn");
         assert_eq!(s.say("1").pictures.len(), 1, "{before}");
     }
 }
@@ -267,7 +267,7 @@ fn a_second_site_helps_out() {
     s.assistant.gets_pictures_from(&nothing.url());
     s.assistant.then_gets_pictures_from(&second.url());
     std::fs::create_dir_all(s.home.join("Desktop")).unwrap();
-    let asks = s.say("get me a picture of a red barn");
+    let asks = s.order("get me a picture of a red barn");
     // One yes is for both, so both are named.
     assert!(asks.text.contains("Openverse"), "{asks:?}");
     assert!(second.requests().is_empty());
@@ -284,11 +284,11 @@ fn a_second_site_helps_out() {
 #[test]
 fn pictures_open_right_away_for_who_wants_that() {
     let (mut s, _server) = with_pictures();
-    s.say("always look things up without asking me");
-    s.say("always open the pictures you get");
-    let reply = s.say("get me a picture of a red barn");
+    s.order("always look things up without asking me");
+    s.order("always open the pictures you get");
+    let reply = s.order("get me a picture of a red barn");
     assert!(reply.step_aside, "{reply:?}");
-    s.say("don't open pictures right away");
-    let reply = s.say("get me a picture of a red barn");
+    s.order("don't open pictures right away");
+    let reply = s.order("get me a picture of a red barn");
     assert!(!reply.step_aside, "{reply:?}");
 }

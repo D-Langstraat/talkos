@@ -22,7 +22,7 @@ fn town() -> FakeServer {
 fn a_link_is_read_and_the_next_question_is_about_it_too() {
     let server = town();
     let mut s = setup(&["A lost book costs 12 dollars."]);
-    let reply = s.say(&format!("what does {}/library say?", server.url()));
+    let reply = s.order(&format!("what does {}/library say?", server.url()));
     assert!(reply.text.contains("lends books"), "{reply:?}");
     assert!(!reply.text.contains("steal") && !reply.text.contains("Home Books"));
     assert_eq!(
@@ -52,10 +52,10 @@ fn what_cant_be_read_is_said() {
         ("paper", "That's a PDF"),
         ("gone", "no such page"),
     ] {
-        let reply = s.say(&format!("summarize {}/{path}", server.url()));
+        let reply = s.order(&format!("summarize {}/{path}", server.url()));
         assert!(reply.text.contains(says), "{path}: {reply:?}");
     }
-    let reply = s.say("what does http://example.com/a say?");
+    let reply = s.order("what does http://example.com/a say?");
     assert!(reply.text.contains("others can read"), "{reply:?}");
 }
 
@@ -74,7 +74,7 @@ fn two_pages_are_compared_and_a_link_alone_still_opens() {
         format!("{}/one", server.url()),
         format!("{}/two", server.url()),
     );
-    let reply = s.say(&format!("compare the price of {one} and {two}"));
+    let reply = s.order(&format!("compare the price of {one} and {two}"));
     assert!(reply.text.contains("40 dollars"), "{reply:?}");
     let read = s.last_question();
     assert!(
@@ -82,7 +82,7 @@ fn two_pages_are_compared_and_a_link_alone_still_opens() {
         "{read}"
     );
     let before = server.requests().len();
-    s.say("open https://example.com/one");
+    s.order("open https://example.com/one");
     assert_eq!(server.requests().len(), before);
 }
 
@@ -105,26 +105,30 @@ fn page_of(lines: usize, row: fn(usize) -> String) -> FakeServer {
 
 #[test]
 fn a_long_page_is_read_in_parts_and_never_all_at_once() {
-    let server = a_report(120);
-    let notes = ["Harbor 1 to 50.", "Harbor 51 to 100.", "Harbor 101 to 120."];
+    let server = a_report(180);
+    let notes = [
+        "Harbor 1 to 100.",
+        "Harbor 101 to 200.",
+        "Harbor 161 to 180.",
+    ];
     let mut s = setup(&[
         notes[0],
         notes[1],
         notes[2],
-        "It lists the tides of 120 harbors.",
+        "It lists the tides of 180 harbors.",
     ]);
-    let reply = s.say(&format!("what does {}/tides say?", server.url()));
-    assert_eq!(reply.text, "It lists the tides of 120 harbors.");
+    let reply = s.order(&format!("what does {}/tides say?", server.url()));
+    assert_eq!(reply.text, "It lists the tides of 180 harbors.");
     assert_eq!(s.questions_to_the_model(), 4);
     let asked = s.model.asked.lock().unwrap().clone();
-    // 4096 pieces with the answer in it, and a digit is one.
+    // 8192 pieces with the answer in it, and a digit is one.
     let digits = |text: &String| text.chars().filter(char::is_ascii_digit).count();
     assert!(
-        asked.iter().all(|one| digits(one) < 3000),
+        asked.iter().all(|one| digits(one) < 6200),
         "{:?}",
         asked.iter().map(digits).collect::<Vec<_>>()
     );
-    assert!(asked[2].contains("harbor 120"));
+    assert!(asked[2].contains("harbor 180"));
     assert!(reply.links.is_empty());
 }
 
@@ -134,7 +138,7 @@ fn a_table_of_numbers_is_told_by_a_few_rows() {
         format!("<p>Harbor {at}: 2026-12-21, 412.18, 418.90, 18,220,113</p>")
     });
     let mut s = setup(&["It lists the tides of many harbors."]);
-    let reply = s.say(&format!("what does {}/tides say?", server.url()));
+    let reply = s.order(&format!("what does {}/tides say?", server.url()));
     assert!(reply.text.contains("many harbors"), "{reply:?}");
     assert!(reply.links.is_empty(), "{reply:?}");
     assert_eq!(s.questions_to_the_model(), 1);
@@ -146,7 +150,7 @@ fn what_is_too_much_here_is_offered_to_the_cloud_with_one_word() {
     let server = a_report(900);
     let mut s = setup(&["It lists tides.", "It lists tides.", "It lists tides."]);
     let link = format!("{}/tides", server.url());
-    let reply = s.say(&format!("what does {link} say?"));
+    let reply = s.order(&format!("what does {link} say?"));
     assert!(reply.text.contains("haven't read the rest"), "{reply:?}");
     assert!(
         reply.text.ends_with("Or use a cloud model for all of it."),
@@ -160,7 +164,7 @@ fn what_is_too_much_here_is_offered_to_the_cloud_with_one_word() {
         s.cloud.got.lock().unwrap().is_empty(),
         "nothing goes by itself"
     );
-    let reply = s.say(&cloud.say);
+    let reply = s.order(&cloud.say);
     assert_eq!(reply.source, Source::Cloud("big".into()), "{reply:?}");
     assert!(
         reply.links.is_empty() && !reply.text.contains("haven't read"),
@@ -171,8 +175,8 @@ fn what_is_too_much_here_is_offered_to_the_cloud_with_one_word() {
     // One question went there, and the next one stays.
     assert_eq!(s.assistant.status().mode, AiMode::Local);
 
-    s.say("stop offering the cloud");
-    let reply = s.say(&format!("what does {link} say?"));
+    s.order("stop offering the cloud");
+    let reply = s.order(&format!("what does {link} say?"));
     assert!(
         reply.links.is_empty() && !reply.text.contains("cloud"),
         "{reply:?}"

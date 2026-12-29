@@ -17,7 +17,7 @@ pub fn really_look(place: &str, request: &LlmRequest) -> Result<LlmResponse, Llm
         .map(|m| serde_json::json!({ "role": m.role, "content": m.content }))
         .collect();
     let first = messages.iter_mut().find(|m| m["role"] == "user").unwrap();
-    first["images"] = serde_json::json!([request.picture]);
+    first["images"] = serde_json::json!(request.pictures);
     let body = serde_json::json!({
         "model": model, "stream": false, "think": false, "messages": messages,
         "keep_alive": "24h",
@@ -41,7 +41,6 @@ fn looking_at_real_pictures() {
     all.sort();
     for questions in all {
         let mut s = setup(&[]);
-        s.assistant.goes_by(way());
         s.model
             .sees
             .store(true, std::sync::atomic::Ordering::Relaxed);

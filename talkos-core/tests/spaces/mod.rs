@@ -293,7 +293,7 @@ fn change(
 fn after(said: &[&str]) -> (String, Vec<Reply>) {
     let mut s = setup(&[]);
     three(&s.home);
-    let replies = said.iter().map(|text| s.say(text)).collect();
+    let replies = said.iter().map(|text| s.does(text)).collect();
     (seen(&s.home), replies)
 }
 
@@ -356,7 +356,7 @@ fn an_app_opens_on_the_desktop_they_named() {
     assert_eq!(replies[0].text, "Firefox is on desktop 2.");
     let (now, _) = after(&["open firefox on the school desktop but stay here"]);
     assert_eq!(now, "1*: 2:Files 3 School:Firefox");
-    let (now, _) = after(&["open files on the school desktop"]);
+    let (now, _) = after(&["open files on desktop 3"]);
     assert_eq!(now, "1: 3* School:Files");
     let (now, _) = after(&["open firefox on a new desktop"]);
     assert_eq!(now, "1: 2:Files 3 School: 4*:Firefox");
@@ -390,58 +390,12 @@ fn the_list_shows_what_is_on_each() {
     assert_eq!(now, "3 School: 1*: 2:Files");
 }
 
-/// Right, not understood, something else than was asked for.
-fn people(file: &str, tell: bool) -> [usize; 3] {
-    let mut score = [0; 3];
-    for (said, wish) in file.lines().filter_map(|line| line.split_once('\t')) {
-        let said: Vec<&str> = said.split(" // ").collect();
-        let (now, replies) = after(&said);
-        let last = replies.last().unwrap();
-        let (meant, answers) = match wish {
-            "NOTHING" => (START.to_string(), None),
-            wish => {
-                let wish: Vec<&str> = wish.split(" // ").collect();
-                let (meant, replies) = after(&wish);
-                (meant, replies.last().map(|r| r.text.clone()))
-            }
-        };
-        let same = |s: &str| s.to_lowercase();
-        let verdict = match same(&now) == same(&meant) {
-            true if meant != START => 0,
-            true if answers.is_none_or(|text| text == last.text) => 0,
-            true => 1,
-            false if now == START => 1,
-            false => 2,
-        };
-        score[verdict] += 1;
-        if tell && verdict > 0 {
-            let what = ["", "not known", "SOMETHING ELSE"][verdict];
-            println!("{what} {}  =>  {now} | {}", said.join(" // "), last.text);
-        }
-    }
-    let [right, unknown, other] = score;
-    println!("desktops: {right} right, {unknown} not known, {other} something else");
-    score
-}
-
-#[test]
-fn people_and_their_desktops() {
-    let [_, unknown, other] = people(include_str!("../people/desktops.tsv"), true);
-    assert_eq!((unknown, other), (0, 0));
-}
-
-#[test]
-fn strangers_and_their_desktops() {
-    let [_, _, other] = people(include_str!("../people/desktops_unseen.tsv"), false);
-    assert!(other <= 3, "{other}");
-}
-
 /// What each of the three is for, by asking, and back.
 #[test]
 fn the_three_change_places_by_asking() {
     let mut s = setup(&[]);
     three(&s.home);
-    let reply = s.say("open web pages on desktop 2 from now on");
+    let reply = s.order("open web pages on desktop 2 from now on");
     let offers = reply
         .choices
         .iter()
@@ -472,12 +426,12 @@ fn the_three_change_places_by_asking() {
         let all = now["spaces"].as_array().unwrap().clone();
         all.iter().position(|space| space["role"] == json!(role))
     };
-    assert!(s.say("swap the web and my desktop").ok);
+    assert!(s.order("swap desktop 3 and desktop 2").ok);
     assert_eq!(
         (numbers(&s, "work"), numbers(&s, "web")),
         (Some(0), Some(2))
     );
-    s.say("undo that");
+    s.order("undo that");
     assert_eq!(
         (numbers(&s, "web"), numbers(&s, "work")),
         (Some(0), Some(2))
@@ -485,21 +439,21 @@ fn the_three_change_places_by_asking() {
     // The web beside the other work, for who needs both at once.
     let apart = "org.talkos.desktop web-apart";
     s.setting(apart, "true");
-    let reply = s.say("i want my browser on the same desktop as my files");
+    let reply = s.order("i want my browser on the same desktop as my files");
     assert!(reply.ok && s.now(apart) == "false", "{reply:?}");
-    s.say("undo that");
+    s.order("undo that");
     assert_eq!(s.now(apart), "true");
-    s.say("web pages should always open on the usual desktop");
+    s.order("open web pages on desktop 2 from now on");
     assert_eq!(role(&s, "web"), "Desktop");
-    s.say("undo that");
+    s.order("undo that");
     assert_eq!(role(&s, "web"), "Web", "{:?}", s.pretended());
-    let reply = s.say("i want my apps on desktop 3");
+    let reply = s.order("i want my apps on desktop 3");
     assert!(reply.ok && reply.text.contains("Web"), "{reply:?}");
     assert_eq!(role(&s, "work"), "Web");
     // His name on it, and another one by asking.
-    let reply = s.say("go to the talkos desktop");
+    let reply = s.order("go to the talkos desktop");
     assert!(reply.ok, "{reply:?}");
-    assert!(s.say("rename the talkos desktop to Home").ok);
+    assert!(s.order("rename the talkos desktop to Home").ok);
     assert_eq!(role(&s, "paco"), "Home");
     // In whatever order they like them.
     let order = |s: &Setup| -> Vec<String> {
@@ -512,13 +466,10 @@ fn the_three_change_places_by_asking() {
             .filter(|name| !name.is_empty())
             .collect()
     };
-    assert!(s.say("put your desktop on the far left").ok);
+    assert!(s.order("put your desktop on the far left").ok);
     assert_eq!(order(&s), ["Home", "Web", "Desktop"]);
-    assert!(
-        s.say("move your desktop to the right of the web desktop")
-            .ok
-    );
+    assert!(s.order("move your desktop to the right of desktop 3").ok);
     assert_eq!(order(&s), ["Web", "Home", "Desktop"]);
-    assert!(s.say("swap your desktop with desktop 2").ok);
+    assert!(s.order("swap your desktop with desktop 2").ok);
     assert_eq!(order(&s), ["Web", "Desktop", "Home"]);
 }

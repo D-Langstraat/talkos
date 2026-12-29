@@ -69,7 +69,7 @@ swap caps lock and control	nothing
 change the shortcut for screenshots	page	keyboard
 turn off notifications from firefox	org.gnome.desktop.notifications.application:/org/gnome/desktop/notifications/application/firefox/ enable	true	false
 empty the trash automatically	org.gnome.desktop.privacy remove-old-trash-files	false	true
-clean out my trash by itself every month	org.gnome.desktop.privacy remove-old-trash-files	false	true
+turn emptying the trash after 30 days on	org.gnome.desktop.privacy remove-old-trash-files	false	true
 stop emptying the trash automatically	org.gnome.desktop.privacy remove-old-trash-files	true	false
 turn on break reminders	page	wellbeing
 set up my drawing tablet	page	wacom

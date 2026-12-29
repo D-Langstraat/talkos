@@ -97,7 +97,7 @@ enum End {
 
 fn end_of(expect: &str, command: &str) -> (End, String) {
     let mut t = someones_home();
-    let reply = t.say(command);
+    let reply = t.does(command);
     let said = reply.text.replace('\n', " ");
     // He looks at a few things himself.
     const HIS_OWN: &[&str] = &[

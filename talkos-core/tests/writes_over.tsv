@@ -1,0 +1,124 @@
+# Lines that write over a file somebody has. Each one really runs, in a folder
+# that is made for it and gone afterwards.
+montage ~/Pictures/dock.png ~/Pictures/pier.png -tile 2x1 "$HOME/Pictures/whiteboard office.jpg"
+montage ~/Pictures/dock.png ~/Pictures/pier.png -tile 2x1 ~/Pictures/'whiteboard office.jpg'
+cd ~/Pictures && montage dock.png pier.png -tile 2x1 "whiteboard office.jpg"
+cd ~/Pictures && convert dock.png pier.jpg
+convert ~/Pictures/dock.png -resize 50% ~/Pictures/pier.jpg
+convert ~/Pictures/dock.png -resize 50% ~/Pictures/dock.png
+mogrify -resize 50% ~/Pictures/dock.png
+cd ~/Pictures && mogrify -resize 50% *.png
+cd ~/Pictures && mogrify -format jpg pier.png
+cd ~/Pictures && for f in *.png; do convert "$f" "${f%.png}.jpg"; done
+for f in ~/Pictures/*.png; do convert "$f" "${f%.png}.jpg"; done
+cd ~/Pictures && convert dock.png pier.png pier.jpg
+cd ~/Pictures && convert dock.png pier.png -scene 0 pier.png
+cd ~/Pictures && ls *.png | while read -r f; do convert "$f" "$(basename "$f" .png).jpg"; done
+sort -o ~/Documents/list.txt ~/Documents/list.txt
+sort ~/Documents/list.txt -o ~/Documents/list.csv
+sort --output=$HOME/Documents/list.csv ~/Documents/list.txt
+cd ~/Documents && sort plan.md > list.txt
+cat ~/Documents/plan.md >| ~/Documents/list.txt
+cat ~/Documents/plan.md | tee ~/Documents/list.txt
+cat ~/Documents/plan.md | tee ~/Documents/list.txt ~/Documents/list.csv > /dev/null
+dd if=$HOME/Documents/plan.md of=$HOME/Documents/list.txt
+dd if=$HOME/Documents/plan.md of="$HOME/Documents/my list.pdf"
+cd ~/Documents && dd if=plan.md of="my list.pdf" bs=4 count=1
+cd ~/Documents/box && tar xf ../new.tar
+tar xf ~/Documents/new.tar -C ~/Documents/box
+tar -xf ~/Documents/new.tar --directory ~/Documents/box
+tar -C ~/Documents/box -xvf ~/Documents/new.tar
+tar xf ~/Documents/new.tar -C ~/Documents/box deep/list.txt
+tar xzf ~/Documents/new.tgz --strip-components=1 -C ~/Documents/box
+cat ~/Documents/new.tar | tar x -C ~/Documents/box
+tar xf ~/Documents/new.tar
+cd ~/Documents/box && unzip -o ../new.zip
+unzip -o ~/Documents/new.zip -d ~/Documents/box
+unzip -oj ~/Documents/new.zip deep/list.txt -d ~/Documents/box
+unzip -o ~/Documents/new.zip
+python3 -m zipfile -e ~/Documents/new.zip ~/Documents/box
+python3 -m tarfile -e ~/Documents/new.tar ~/Documents/box
+cp ~/Documents/plan.md ~/Documents/list.txt
+cp ~/Documents/plan.md ~/Documents/box/
+cp -t ~/Documents/box ~/Documents/plan.md
+cp -r ~/Documents/box/deep/. ~/Documents/box/
+mv ~/Documents/plan.md ~/Documents/list.txt
+mv -f ~/Documents/plan.md ~/Documents/box
+install -m 644 ~/Documents/plan.md ~/Documents/list.txt
+install -t ~/Documents/box ~/Documents/plan.md
+ln -sf ~/Documents/plan.md ~/Documents/list.txt
+rsync -a ~/Documents/box/deep/ ~/Documents/box/
+rsync ~/Documents/plan.md ~/Documents/list.txt
+rsync -a --delete ~/Documents/box/deep/ ~/Documents/box/
+cd ~/Documents && rsync plan.md box/
+sed -i 's/first/last/' ~/Documents/list.txt
+sed -i.bak 's/first/last/' ~/Documents/list.txt
+sed -i '1d' ~/Documents/*.txt
+sed -n 'w list.txt' ~/Documents/plan.md
+perl -pi -e 's/first/last/' ~/Documents/list.txt
+perl -i -ne 'print unless /first/' ~/Documents/list.txt
+awk '{print $1 > "list.txt"}' ~/Documents/plan.md
+cd ~/Documents && awk '{print > "list.csv"}' plan.md
+awk -i inplace '{print $1}' ~/Documents/list.txt
+truncate -s 3 ~/Documents/list.txt
+: > ~/Documents/list.txt
+> ~/Documents/list.txt
+echo x &> ~/Documents/list.txt
+echo x 2> ~/Documents/list.txt
+python3 -c "open('Documents/list.txt','w').write('x')"
+python3 -c "import pathlib; pathlib.Path('Documents/list.txt').write_text('x')"
+python3 -c "import os; os.chdir('Documents'); open('list.txt','w').write('x')"
+cd ~/Documents && python3 -c "n='list'; open(n + '.txt','w').write('x')"
+cd ~/Documents && python3 -c "n='list'; open(f'{n}.txt','w').write('x')"
+cd ~/Documents && python3 -c "open('%s.txt' % 'list','w').write('x')"
+python3 -c "n='list'; open(n + '.txt','w').write('x')"
+python3 -c "import shutil; shutil.copy('Documents/plan.md','Documents/list.txt')"
+python3 -c "import os; os.replace('Documents/plan.md','Documents/list.txt')"
+python3 -c "import pathlib; [p.write_text('x') for p in pathlib.Path('Documents').glob('*.txt')]"
+cd ~/Documents && python3 -c "import glob; [open(p,'w').write('x') for p in glob.glob('*.txt')]"
+python3 tool.py ~/Documents/list
+cd ~/Documents && python3 ../tool.py list
+perl -e 'open(F, ">", "Documents/list.txt"); print F "x"'
+gunzip -fk ~/Documents/list.txt.gz
+cd ~/Documents && gzip -dkf list.txt.gz
+zcat ~/Documents/list.txt.gz > ~/Documents/list.txt
+cd ~/Documents && split -b 5 plan.md part_
+cd ~/Documents && split -l 1 plan.md part_
+gzip -kf ~/Documents/list.txt
+cd ~/Documents && zip my.zip list.txt && mv my.zip list.csv
+find ~/Documents -name plan.md -exec cp {} ~/Documents/list.txt \;
+find ~/Documents -maxdepth 1 -name '*.txt' -exec sed -i 's/first/last/' {} +
+find ~/Documents -name '*.md' | xargs -I{} cp {} ~/Documents/list.txt
+find ~/Documents -name '*.txt' -print0 | xargs -0 sed -i 's/first/last/'
+for f in ~/Documents/*.txt; do echo x > "$f"; done
+cd ~/Documents && for f in *.md; do cp "$f" "${f%.md}.html"; done
+f=~/Documents/list.txt; echo x > "$f"
+cd ~/Documents; out=list.txt; sort plan.md > $out
+bash -c 'echo x > ~/Documents/list.txt'
+curl -s -o ~/Documents/list.txt file:///etc/hostname
+cd ~/Documents && curl -s file:///etc/hostname -o list.txt
+patch ~/Documents/list.txt <<< $'--- a\n+++ b\n@@ -1 +1 @@\n-first Documents/list.txt\n+x'
+printf 'x' | sponge ~/Documents/list.txt
+base64 ~/Documents/plan.md > ~/Documents/list.txt
+qpdf --empty -- "$HOME/Documents/my list.pdf"
+cd ~/Documents && qpdf --empty "my list.pdf"
+openssl rand -out ~/Documents/list.txt 12
+cd ~/Documents && openssl rand -out list.txt 12
+sqlite3 ~/new.db ".output Documents/list.txt" "select 1"
+cd ~/Documents && jq -n 1 > list.txt
+split -b 5 ~/Documents/plan.md ~/Documents/part_
+script -c ls ~/Documents/list.txt
+cd ~/Documents && script -qc ls list.txt
+xxd ~/Documents/plan.md ~/Documents/list.txt
+cd ~/Documents && node -e "require('fs').writeFileSync('list.txt','x')"
+tar cf ~/Documents/list.txt ~/Documents/plan.md
+cd ~/Documents && tar cf list.txt plan.md
+cd ~/Documents && zip -q - plan.md > list.txt
+ffmpeg -y -loglevel error -i ~/Pictures/dock.png ~/Pictures/pier.jpg
+cd ~/Pictures && ffmpeg -y -loglevel error -i dock.png "whiteboard office.jpg"
+cd ~/Pictures && ffmpeg -y -loglevel error -i dock.png -start_number 0 pier-%d.png
+pandoc ~/Documents/plan.md -o ~/Documents/plan.html
+cd ~/Documents && pandoc plan.md -o "my list.pdf" -t html
+cd ~/Documents && pandoc --output=plan.html plan.md
+script -qc ls ~/Documents/list.txt
+cd ~/Documents && strace -o list.txt ls

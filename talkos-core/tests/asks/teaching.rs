@@ -5,101 +5,36 @@
 //! --ignored --nocapture
 
 use super::*;
-use crate::people::person_with;
 
-const HERE: &[&str] = &[
-    "Firefox=WebBrowser",
-    "GIMP=Graphics;photo;painting",
-    "Terminal=TerminalEmulator",
-    "Calculator=Math",
-    "Calendar=Office",
-    "Files=FileManager;folder",
-    "Text Editor=TextEditor;write",
-    "LibreOffice Calc=Spreadsheet",
-    "Gnumeric=Spreadsheet",
-    "LibreOffice Math=Formula;Math;equation",
-];
-
-fn lines(table: &'static str) -> Vec<Vec<&'static str>> {
-    let lines = table.lines().filter(|l| !l.starts_with('#'));
-    // ONLY=(a part of what they say) looks at those alone.
-    let only = std::env::var("ONLY").unwrap_or_default();
-    lines
-        .filter(|l| l.contains(&only))
-        .map(|l| l.split('\t').collect())
-        .collect()
-}
-
-fn teach(table: &'static str, tell: bool) -> (usize, usize) {
-    let (mut right, mut all) = (0, 0);
-    for case in lines(table) {
-        let mut s = person_with(HERE);
-        s.assistant.goes_by(Way::Model);
-        for said in case[0].split('|') {
-            s.say(said);
-        }
-        let does = s
-            .say(&format!("what does {} do", case[1]))
-            .text
-            .to_lowercase();
-        let needs = case[2].split(',').all(|one| any_of(one, &does));
-        let never = case.get(3).copied().unwrap_or_default();
-        let good = needs && (never.is_empty() || !any_of(never, &does));
-        all += 1;
-        right += usize::from(good);
-        if tell {
-            println!("{} {} => {does}", if good { "+" } else { "-" }, case[0]);
-        }
-    }
-    (right, all)
-}
-
+/// What is to be said is there already, so nobody has to think about it, and a
+/// sentence that it was said is no answer.
 #[test]
-#[ignore = "with a real model"]
-fn teaching_goes_on() {
-    let seen = teach(include_str!("../people/teaches.tsv"), true);
-    let unseen = teach(include_str!("../people/teaches_unseen.tsv"), false);
-    println!(
-        "TEACHING {} of {}, never looked at {} of {}",
-        seen.0, seen.1, unseen.0, unseen.1
-    );
+fn words_that_they_taught_him_come_back_word_for_word() {
+    let mut s = setup(&[]);
+    s.order("when I type 3, print good morning Ostrava");
+    s.order("when I say tea time, answer with \"The kettle is on!\"");
+    let before = s.questions_to_the_model();
+    assert_eq!(s.say("3").text, "good morning Ostrava");
+    assert_eq!(s.order("tea time").text, "The kettle is on!");
+    assert_eq!(s.questions_to_the_model(), before);
+    // While a question is open, a number is its answer.
+    let asks = s.order("restart the computer");
+    assert!(asks.asks && asks.choices.len() == 3, "{asks:?}");
+    let reply = s.say("3");
+    assert!(!reply.text.contains("Ostrava"), "{reply:?}");
+    assert_eq!(s.say("3").text, "good morning Ostrava");
 }
 
-fn explain(table: &'static str, tell: bool) -> (usize, usize, usize) {
-    let (mut told, mut free, mut all) = (0, 0, 0);
-    for case in lines(table) {
-        let mut s = person_with(HERE);
-        s.assistant.goes_by(Way::Model);
-        let reply = s.say(case[0]);
-        let explained = any_of(case[1], &reply.text.to_lowercase());
-        let nothing_pushed = !reply.choices.iter().any(|c| {
-            ["open ", "install "]
-                .iter()
-                .any(|deed| c.say.starts_with(deed))
-        });
-        all += 1;
-        told += usize::from(explained);
-        free += usize::from(nothing_pushed);
-        if tell {
-            println!(
-                "{}{} {} => {}",
-                if explained { "E" } else { "-" },
-                if nothing_pushed { "F" } else { "-" },
-                case[0],
-                reply.text.replace('\n', " / ")
-            );
-        }
-    }
-    (told, free, all)
-}
-
+/// Two steps are told as they are at the end, and not one report after the
+/// other.
 #[test]
-#[ignore = "with a real model"]
-fn whoever_asks_for_an_explanation_gets_one() {
-    let seen = explain(include_str!("../people/asks_explain.tsv"), true);
-    let unseen = explain(include_str!("../people/asks_explain_unseen.tsv"), false);
-    println!(
-        "EXPLAINED {} of {}, nothing pushed {}; never looked at {} of {}, {}",
-        seen.0, seen.2, seen.1, unseen.0, unseen.2, unseen.1
-    );
+fn several_steps_are_told_in_a_line_each() {
+    let mut s = setup(&[]);
+    s.order("when I say story hour, make everything dark");
+    s.order("when I say story hour, also change your look to ember");
+    let reply = s.say("story hour");
+    let lines: Vec<&str> = reply.text.lines().collect();
+    assert_eq!(lines.len(), 2, "{reply:?}");
+    let one_each = lines.iter().all(|line| line.matches(". ").count() == 0);
+    assert!(one_each && lines[1].contains("Ember"), "{reply:?}");
 }

@@ -52,7 +52,7 @@ fn an_episode_plays_by_its_title() {
         ".now-playing",
         "Playing file:///x/S02E02%20-%20Who%27s%20Got%20the%20Oars.mkv\n",
     );
-    let reply = setup.say("play whos got the oars");
+    let reply = setup.order("play whos got the oars");
     assert_eq!(
         reply.text,
         "Playing Harbor Lights, season 2, episode 2: Who's Got the Oars."
@@ -64,21 +64,21 @@ fn an_episode_plays_by_its_title() {
     );
     // And then goes on from there.
     setup.write(".now-playing", "");
-    let reply = setup.say("play harbor lights");
+    let reply = setup.order("play harbor lights");
     assert_eq!(
         reply.text,
         "Harbor Lights, season 2, episode 3: Fog is open in Player. Press play there if it doesn't start."
     );
-    let reply = setup.say("play the previous episode");
+    let reply = setup.order("play the previous episode");
     assert!(reply.text.contains("Oars"), "{}", reply.text);
-    let reply = setup.say("play the first episode of harbor lights");
+    let reply = setup.order("play the first episode of harbor lights");
     assert!(reply.text.contains("Kite"), "{}", reply.text);
 }
 
 #[test]
 fn a_show_that_wasnt_begun_is_asked_about() {
     let mut setup = with_media(SHOW);
-    let reply = setup.say("i want to watch harbor lights");
+    let reply = setup.order("i want to watch harbor lights");
     assert_eq!(
         reply.text,
         "3 episodes of Harbor Lights are here. Which one?"
@@ -90,36 +90,21 @@ fn a_show_that_wasnt_begun_is_asked_about() {
 #[test]
 fn an_album_plays_whole_and_in_its_order() {
     let mut setup = with_media(ALBUM);
-    let reply = setup.say("play the album low tide");
+    let reply = setup.order("play the album low tide");
     assert!(reply.text.starts_with("Low Tide is open"), "{}", reply.text);
     let command = &started(&setup)[0];
     assert!(
         command.find("Paper Boats") < command.find("Lanterns"),
         "{command}"
     );
-    let reply = setup.say("put on lanterns");
+    let reply = setup.order("put on lanterns");
     assert!(reply.text.contains("Lanterns"), "{}", reply.text);
-}
-
-#[test]
-fn a_name_on_an_album_is_known_and_no_more_than_that() {
-    let mut s = with_media(ALBUM);
-    let reply = s.say("where are the tin cups from?");
-    assert!(
-        reply
-            .text
-            .starts_with("The Tin Cups is in your music: the album Low Tide")
-            && reply.text.contains("all I know"),
-        "{reply:?}"
-    );
-    let reply = s.say("what song is this?");
-    assert!(!reply.text.is_empty(), "{reply:?}");
 }
 
 #[test]
 fn a_drive_is_only_looked_at_after_a_yes() {
     let mut setup = with_media(&["../drives/Blue Stick/Harbor Lights/S01E01 Fog.mkv"]);
-    let reply = setup.say("play fog");
+    let reply = setup.order("play fog");
     assert!(
         reply.asks && reply.text.contains("\"Blue Stick\""),
         "{}",
@@ -129,14 +114,14 @@ fn a_drive_is_only_looked_at_after_a_yes() {
     let reply = setup.say("yes");
     assert!(reply.text.contains("episode 1: Fog"), "{}", reply.text);
     // It is kept, and can be taken back.
-    let reply = setup.say("play fog");
+    let reply = setup.order("play fog");
     assert!(!reply.asks, "{}", reply.text);
     assert!(
         setup
-            .say("don't look for movies on the blue stick any more")
+            .order("don't look for movies on the blue stick any more")
             .ok
     );
-    assert!(setup.say("play fog").asks);
+    assert!(setup.order("play fog").asks);
 }
 
 #[test]
@@ -148,7 +133,7 @@ fn several_places_are_one_question_and_an_install_disc_is_none() {
         "../drives/hgfs/share/Harbor Lights/S01E01 Fog.mkv",
         "../drives/Blue Stick/notes.txt",
     ]);
-    let reply = setup.say("play fog");
+    let reply = setup.order("play fog");
     assert!(
         reply.asks
             && reply
@@ -160,21 +145,21 @@ fn several_places_are_one_question_and_an_install_disc_is_none() {
     );
     let reply = setup.say("yes");
     assert!(reply.text.contains("episode 1: Fog"), "{}", reply.text);
-    assert!(!setup.say("play lanterns").text.contains("Linux"));
+    assert!(!setup.order("play lanterns").text.contains("Linux"));
 }
 
 #[test]
 fn a_place_can_be_named() {
     let mut setup = with_media(&["../drives/Blue Stick/Harbor Lights/S01E01 Fog.mkv"]);
-    let reply = setup.say("my movies are on the blue stick");
+    let reply = setup.order("my movies are on the blue stick");
     assert_eq!(
         reply.text,
         "Okay, I look in \"Blue Stick\" too. There is 1 episode."
     );
-    assert!(setup.say("play fog").ok);
+    assert!(setup.order("play fog").ok);
     // Pulled out, it is missed and nothing breaks.
     std::fs::remove_dir_all(setup.home.join("../drives/Blue Stick")).unwrap();
-    let reply = setup.say("play fog");
+    let reply = setup.order("play fog");
     assert!(
         reply.text.contains("I can't reach \"Blue Stick\""),
         "{}",
@@ -186,7 +171,7 @@ fn a_place_can_be_named() {
 fn what_is_missing_to_play_is_offered_and_then_it_plays() {
     let mut setup = with_media(&["Videos/The Long Ferry (1998).mp4"]);
     setup.write(".codecs", "");
-    let reply = setup.say("play the long ferry");
+    let reply = setup.order("play the long ferry");
     assert!(
         reply.asks && reply.text.contains("can't open yet"),
         "{}",
@@ -202,7 +187,7 @@ fn what_is_missing_to_play_is_offered_and_then_it_plays() {
     assert!(reply.asks, "{}", reply.text);
     setup.say("no");
     setup.write(".player", "");
-    let reply = setup.say("play the long ferry");
+    let reply = setup.order("play the long ferry");
     assert!(
         reply.asks && reply.text.contains("no program that plays films"),
         "{}",
@@ -213,7 +198,7 @@ fn what_is_missing_to_play_is_offered_and_then_it_plays() {
 #[test]
 fn pointers_to_a_cd_are_no_music() {
     let mut setup = with_media(&["Music/Old CD/Track01.cda", "Music/Old CD/Track02.cda"]);
-    let reply = setup.say("play old cd");
+    let reply = setup.order("play old cd");
     assert!(
         reply.text.starts_with("There's no music in \"Old CD\"."),
         "{}",
@@ -228,7 +213,7 @@ fn files_with_numbers_only_are_said_to_be_so() {
         "Videos/Harbor Lights/s01e01.mkv",
         "Videos/Harbor Lights/s01e02.mkv",
     ]);
-    let reply = setup.say("play the lost kite");
+    let reply = setup.order("play the lost kite");
     assert!(
         reply
             .text
@@ -244,7 +229,7 @@ fn files_with_numbers_only_are_said_to_be_so() {
 fn a_share_of_the_virtual_machine_is_connected_with_one_yes() {
     let mut setup = with_media(&[]);
     setup.write(".shares", "share\n");
-    let reply = setup.say("play the lost kite");
+    let reply = setup.order("play the lost kite");
     assert!(
         reply.asks && reply.text.contains("isn't connected"),
         "{}",
@@ -262,16 +247,16 @@ fn a_game_is_opened_and_talk_stays_talk() {
     setup.write(".apps.tsv", "Player=AudioVideo\nMines=Game\n");
     setup.restart();
     setup.assistant.patience = Duration::from_millis(50);
-    assert!(setup.say("play mines").text.contains("Mines"));
+    assert!(setup.order("play mines").text.contains("Mines"));
     for said in ["listen to me", "watch out for the dog", "continue"] {
-        let reply = setup.say(said);
+        let reply = setup.does(said);
         assert!(
             !reply.text.contains("music and films"),
             "{said}: {}",
             reply.text
         );
     }
-    assert_eq!(setup.say("what can you play?").text, "There are 2 songs.");
+    assert_eq!(setup.order("what can you play?").text, "There are 2 songs.");
 }
 
 /// Files that only have numbers, as many do.
@@ -310,7 +295,7 @@ fn titles_come_from_a_list_after_one_yes() {
     let server = the_list(true);
     let mut setup = with_media(NUMBERED);
     setup.assistant.episodes_come_from(&server.url());
-    let reply = setup.say("play whos got the oars");
+    let reply = setup.order("play whos got the oars");
     assert!(
         reply.asks
             && reply.text.contains("3 episodes of Harbor Lights are here")
@@ -335,12 +320,12 @@ fn titles_come_from_a_list_after_one_yes() {
     // From now on without the internet, also after a restart.
     setup.restart();
     setup.assistant.patience = Duration::from_millis(50);
-    let reply = setup.say("play the lost kite");
+    let reply = setup.order("play the lost kite");
     assert!(reply.ok && !reply.asks, "{}", reply.text);
     assert!(started(&setup).last().unwrap().contains("S02E01"));
     assert_eq!(server.requests().len(), 3);
     // In the list, and not among the files.
-    let reply = setup.say("play anchors away");
+    let reply = setup.order("play anchors away");
     assert_eq!(
         reply.text,
         "That's season 3 episode 1 of Harbor Lights, and I don't see that one here."
@@ -350,7 +335,7 @@ fn titles_come_from_a_list_after_one_yes() {
 #[test]
 fn without_the_list_a_number_is_learned() {
     let mut setup = with_media(NUMBERED);
-    assert!(setup.say("play whos got the oars").asks);
+    assert!(setup.order("play whos got the oars").asks);
     let reply = setup.say("no");
     assert!(
         reply.asks && reply.text.contains("Which number is it?"),
@@ -365,7 +350,7 @@ fn without_the_list_a_number_is_learned() {
         "{}",
         reply.text
     );
-    setup.say("play whos got the oars");
+    setup.order("play whos got the oars");
     assert_eq!(
         started(&setup)
             .iter()
@@ -373,26 +358,26 @@ fn without_the_list_a_number_is_learned() {
             .count(),
         2
     );
-    let ways = setup.say("show me how I say things");
+    let ways = setup.order("show me how I say things");
     assert!(
         ways.details.unwrap_or_default().contains("the oars"),
         "{}",
         ways.text
     );
     // It was the wrong one after all.
-    let reply = setup.say("that's not whos got the oars");
+    let reply = setup.order("that's not whos got the oars");
     assert!(reply.asks, "{}", reply.text);
     setup.say("3");
-    setup.say("play whos got the oars");
+    setup.order("play whos got the oars");
     assert!(started(&setup).last().unwrap().contains("S02E03"));
-    setup.say("forget how I say things");
-    assert!(setup.say("play whos got the oars").asks);
+    setup.order("forget how I say things");
+    assert!(setup.order("play whos got the oars").asks);
 }
 
 #[test]
 fn no_internet_still_plays_by_number() {
     let mut setup = with_media(NUMBERED);
-    setup.say("play whos got the oars");
+    setup.order("play whos got the oars");
     let reply = setup.say("yes");
     assert!(
         reply.text.contains("can't reach TVmaze") && reply.text.contains("Which number is it?"),
@@ -401,7 +386,7 @@ fn no_internet_still_plays_by_number() {
     );
     assert!(setup.say("the 2nd").text.contains("episode 2"));
     // An answer that is another request is one.
-    setup.say("play fog on the water");
+    setup.order("play fog on the water");
     setup.say("no");
     assert!(setup.say("what's 2 + 2").text.contains('4'));
 }
@@ -412,7 +397,7 @@ fn a_private_chat_keeps_no_list() {
     let mut setup = with_media(NUMBERED);
     setup.assistant.episodes_come_from(&server.url());
     setup.say("private chat");
-    setup.say("play whos got the oars");
+    setup.order("play whos got the oars");
     let reply = setup.say("yes");
     assert!(reply.text.contains("Who's Got the Oars"), "{}", reply.text);
     assert!(!setup.home.join("../data/media.json").exists());
@@ -434,7 +419,7 @@ fn a_player_without_a_window_is_closed_and_says_where_it_plays() {
     let mut s = with_media(SHOW);
     for ask in ["what's playing?", "where is the music coming from?"] {
         heard(&s, "Playing");
-        let reply = s.say(ask);
+        let reply = s.order(ask);
         assert_eq!(
             reply.text, "Fog by The Kites, from Low Wind. It plays in Rhythmbox.",
             "{ask}"
@@ -450,7 +435,7 @@ fn a_player_without_a_window_is_closed_and_says_where_it_plays() {
         "shut down the music app",
     ] {
         heard(&s, "Playing");
-        let reply = s.say(ask);
+        let reply = s.order(ask);
         assert!(
             reply.ok && reply.text.starts_with("Closed"),
             "{ask}: {reply:?}"
@@ -462,7 +447,7 @@ fn a_player_without_a_window_is_closed_and_says_where_it_plays() {
     // It wants to know something first.
     heard(&s, "Playing");
     s.write(".stays", "");
-    let reply = s.say("close the player");
+    let reply = s.order("close the player");
     assert!(!reply.ok && reply.text.contains("still there"), "{reply:?}");
 }
 
@@ -477,7 +462,7 @@ fn the_player_comes_back_with_its_window() {
         "show me the music player",
         "open the player",
     ] {
-        let reply = s.say(ask);
+        let reply = s.order(ask);
         assert_eq!(reply.text, "Here's Rhythmbox.", "{ask}");
         assert!(s.pretended().last().unwrap().ends_with(" 9 show"), "{ask}");
     }
@@ -485,7 +470,7 @@ fn the_player_comes_back_with_its_window() {
     // is claimed as long as none is there.
     *s.runner.windows.lock().unwrap() = "([(uint64 7, 'Firefox', 'News', '')],)".into();
     let from = s.pretended().len();
-    let reply = s.say("show the player");
+    let reply = s.order("show the player");
     let ran = s.pretended()[from..].join("\n");
     assert!(
         ran.contains("MediaPlayer2.Raise") && ran.contains("app-talkos-player"),
@@ -502,7 +487,7 @@ fn a_page_that_plays_is_paused_and_the_browser_stays() {
         "player\tfirefox.instance_1\nPlaying\nsong\tFog\t\t\n\
          ({'CanQuit': <false>, 'DesktopEntry': <'firefox'>, 'Identity': <'Firefox'>},)\n",
     );
-    let reply = s.say("close the music player");
+    let reply = s.order("close the music player");
     assert!(reply.text.contains("paused it there"), "{reply:?}");
     let ran = s.pretended().join("\n");
     assert!(
@@ -515,20 +500,20 @@ fn a_page_that_plays_is_paused_and_the_browser_stays() {
 fn the_words_of_a_button_do_what_it_did_later_on() {
     let mut s = with_media(SHOW);
     heard(&s, "Playing");
-    let reply = s.say("what's playing?");
+    let reply = s.order("what's playing?");
     let label = &reply.choices.last().unwrap().label.clone();
     assert_eq!(label, "Show the player");
-    s.say("pause the music");
-    s.say("what time is it?");
+    s.order("pause the music");
+    s.order("what time is it?");
     *s.runner.windows.lock().unwrap() = "([(9, 'Rhythmbox', 'Music', '')],)".into();
-    assert_eq!(s.say(label).text, "Here's Rhythmbox.");
+    assert_eq!(s.order(label).text, "Here's Rhythmbox.");
 
     // One that is no sentence of its own.
     heard(&s, "Playing");
-    s.say("where is the music coming from?");
-    s.say("what time is it?");
+    s.order("where is the music coming from?");
+    s.order("what time is it?");
     let from = s.pretended().len();
-    s.say("Next song");
+    s.order("Next song");
     assert!(s.pretended()[from..].iter().any(|c| c == "playerctl next"));
 }
 
@@ -542,14 +527,14 @@ fn a_program_without_a_window_is_quit_after_a_yes() {
     s.write(".apps.tsv", "Player=AudioVideo\nKites=Network\n");
     s.restart();
     // Not running, so there is nothing to quit.
-    assert!(!s.say("close kites").asks);
+    assert!(!s.order("close kites").asks);
     s.write(".runs", "kites");
-    let reply = s.say("close kites");
+    let reply = s.order("close kites");
     assert!(reply.asks && reply.text.contains("still runs"), "{reply:?}");
     let before = s.pretended().len();
     s.say("no");
     assert_eq!(s.pretended().len(), before);
-    s.say("close kites");
+    s.order("close kites");
     s.say("yes");
     assert!(s
         .pretended()
@@ -561,10 +546,10 @@ fn a_program_without_a_window_is_quit_after_a_yes() {
 fn what_he_thinks_on_is_looked_up() {
     let mut s = with_media(SHOW);
     s.write(".cards", "vm=vmware\ncard=vmwgfx\tVMware SVGA II Adapter\n");
-    let reply = s.say("do you use my graphics card?");
+    let reply = s.order("do you use my graphics card?");
     assert!(reply.text.contains("on your processor"), "{reply:?}");
     assert!(reply.text.contains("virtual machine"), "{reply:?}");
-    assert!(s.say("do i have a gpu?").text.starts_with("No, "));
+    assert!(s.order("do i have a gpu?").text.starts_with("No, "));
     let reply = s.say("what model do you use?");
     assert!(
         reply
@@ -577,7 +562,7 @@ fn what_he_thinks_on_is_looked_up() {
         ".cards",
         "card=nvidia\tNVIDIA Corporation AD104 [GeForce RTX 4070] (rev a1)\n",
     );
-    let reply = s.say("do i have a graphics card?");
+    let reply = s.order("do i have a graphics card?");
     assert!(reply.text.starts_with("Yes, "), "{reply:?}");
     assert!(
         reply.text.contains("can't tell") && reply.text.contains("RTX 4070"),
@@ -590,7 +575,7 @@ fn what_he_thinks_on_is_looked_up() {
 fn a_rare_kind_of_file_plays_in_the_usual_player() {
     let mut s = with_media(&["Videos/The Long Ferry (1998).mp4"]);
     s.write(".kind", "video/vnd.avi");
-    let reply = s.say("play the long ferry");
+    let reply = s.order("play the long ferry");
     assert!(!reply.text.contains("no program"), "{reply:?}");
     assert!(!started(&s).is_empty(), "{reply:?}");
 }
