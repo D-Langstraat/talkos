@@ -17,6 +17,8 @@ use serde_json::{json, Value};
 
 /// So often it may call something before it has to answer.
 pub(super) const MOST_CALLS: usize = 12;
+/// Whoever fails so often in a row won't find the way.
+pub(super) const MOST_FAILED: usize = 4;
 /// The longest answer, in pieces of words. It leaves more room for the chat
 /// than one without skills needs.
 pub(super) const LONGEST: u32 = 1_500;
@@ -164,13 +166,47 @@ pub(super) fn inputs_of_statistics() -> Value {
 pub(super) fn figures_side_by_side(input: &Value) -> Value {
     let mut all = input.clone();
     let within = match &input["with"] {
-        Value::String(text) => serde_json::from_str(text).unwrap_or(Value::Null),
+        Value::String(text) => serde_json::from_str(text).unwrap_or_else(|_| by_name(text)),
         other => other.clone(),
     };
     if let (Some(all), Value::Object(within)) = (all.as_object_mut(), within) {
         all.extend(within);
     }
     all
+}
+
+/// `values: [12, 15], confidence: 95`, the way a small model writes it.
+fn by_name(text: &str) -> Value {
+    let mut all = serde_json::Map::new();
+    let mut name = None;
+    let mut keep = |name: Option<String>, value: &str| {
+        if let Some(name) = name {
+            all.insert(name, one_value(value));
+        }
+    };
+    let mut begins = 0;
+    for (at, sign) in text.char_indices().filter(|(_, c)| [':', '='].contains(c)) {
+        let before = text[begins..at].trim_end_matches(['"', '\'', ' ']);
+        let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        let named = before.trim_end_matches(word);
+        let is = &before[named.len()..];
+        if !is.starts_with(|c: char| c.is_ascii_alphabetic()) {
+            continue;
+        }
+        keep(name.take(), named);
+        name = Some(is.to_string());
+        begins = at + sign.len_utf8();
+    }
+    keep(name, &text[begins..]);
+    Value::Object(all)
+}
+
+fn one_value(text: &str) -> Value {
+    let text = text.trim_matches(|c: char| c.is_whitespace() || "{},;".contains(c));
+    let read = |text: &str| serde_json::from_str::<Value>(text).ok();
+    let row = || read(&["[", text, "]"].concat()).filter(|_| text.contains(','));
+    let word = || json!(text.trim_matches(['"', '\'']));
+    read(text).or_else(row).unwrap_or_else(word)
 }
 
 fn weight(message: &LlmChatMessage) -> usize {
@@ -370,5 +406,17 @@ mod tests {
         assert_eq!(flat["values"], json!([1]));
         let text = json!({ "kind": "describe", "with": "{\"values\": [1]}" });
         assert_eq!(figures_side_by_side(&text)["values"], json!([1]));
+        let by_name = |with: &str| figures_side_by_side(&json!({ "with": with }));
+        let flat = by_name("values: [12, 15.5, -3], confidence: 95");
+        assert_eq!(flat["values"], json!([12, 15.5, -3]));
+        assert_eq!(flat["confidence"], json!(95));
+        let flat = by_name("{'count': 2, of: 5, how: at_least}");
+        assert_eq!(flat["count"], json!(2));
+        assert_eq!(flat["of"], json!(5));
+        assert_eq!(flat["how"], json!("at_least"));
+        assert_eq!(by_name("values = 4, 5, 9\n")["values"], json!([4, 5, 9]));
+        for nothing in ["", "12, 15", ": 3", "[1, 2"] {
+            assert_eq!(by_name(nothing), json!({ "with": nothing }), "{nothing}");
+        }
     }
 }

@@ -134,6 +134,33 @@ fn one_that_goes_round_in_circles_comes_to_an_end() {
     assert_eq!(reply.details.as_deref(), Some("20 * 2 / 5 = 8"));
 }
 
+/// A small model tries one kind of counting after the other.
+#[test]
+fn one_that_finds_no_way_has_to_say_so() {
+    let mut s = with_the_one_here();
+    let tries = |kind: &str| call("statistics", json!({ "kind": kind, "with": "of: many" }));
+    let kinds = ["binomial", "poisson", "normal", "choose", "t_curve"];
+    let mut all: Vec<String> = kinds.iter().map(|kind| tries(kind)).collect();
+    all.push("Never asked for.".into());
+    let reply = does(&mut s, "how spread out are they", &all);
+    assert!(!reply.ok, "{reply:?}");
+    assert!(reply.text.starts_with("I lost the thread"), "{reply:?}");
+    assert_eq!(it_got(&s).len(), 5);
+    // What it writes without braces is read all the same.
+    let values = call(
+        "statistics",
+        json!({ "kind": "describe", "with": "values: [2, 4, 9]" }),
+    );
+    let reply = does(
+        &mut s,
+        "and what do 2 4 9 have in the middle",
+        &[values, "It's 5.".into()],
+    );
+    assert_eq!(reply.text, "It's 5.", "{reply:?}");
+    let got = it_got(&s).pop().unwrap();
+    assert!(got.contains("mean = 5"), "{got}");
+}
+
 #[test]
 fn what_is_long_is_cut_for_it() {
     let mut s = with_the_one_here();

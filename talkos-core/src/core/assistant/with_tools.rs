@@ -1148,9 +1148,11 @@ impl Assistant {
         let mut looked_at = 0;
         let mut was_sent_back = false;
         let mut repeats = 0;
+        let mut failed_in_a_row = 0;
         let answer = loop {
             // Whoever does the same again after being told goes round in circles.
-            if used.len() >= most_calls || repeats > 1 || stopping() {
+            let is_lost = here && failed_in_a_row >= read_here::MOST_FAILED;
+            if used.len() >= most_calls || repeats > 1 || is_lost || stopping() {
                 match here {
                     // Without them the model here would read it all anew.
                     true if !no_more => {
@@ -1288,6 +1290,10 @@ impl Assistant {
                         false => ran = Err(t!("tools.enough_pictures").to_string()),
                     }
                 }
+                failed_in_a_row = match ran.is_ok() {
+                    true => 0,
+                    false => failed_in_a_row + 1,
+                };
                 // A command that ends well may still have changed nothing.
                 let in_vain = call.name == TERMINAL
                     && self.open_job.as_ref().is_some_and(work::Job::did_nothing);
@@ -1339,6 +1345,8 @@ impl Assistant {
             && doubts(&answer.text, &used).is_some();
         let says = match in_vain {
             true => t!("work.nothing_came_of_it").to_string(),
+            // What stands before a call says what comes next, and nothing does.
+            false if here && !answer.calls.is_empty() => String::new(),
             false => super::engine::not_to_himself(&answer.text),
         };
         if here {
