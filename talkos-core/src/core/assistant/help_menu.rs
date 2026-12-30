@@ -134,7 +134,7 @@ impl Assistant {
             row(
                 t!("help_menu.version"),
                 Kind::Fact,
-                &format!("TalkOS {}", env!("CARGO_PKG_VERSION")),
+                &format!("TalkOS {}", crate::core::this_version()),
                 "",
             ),
             row(t!("help_menu.based_on"), Kind::Fact, &system, ""),

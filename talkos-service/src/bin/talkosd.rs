@@ -13,7 +13,7 @@ fn main() {
         keeper::keep();
     }
     if std::env::args().any(|a| a == "--version") {
-        println!("talkosd {}", env!("CARGO_PKG_VERSION"));
+        println!("talkosd {}", talkos_core::core::this_version());
         return;
     }
     if std::env::args().nth(1).as_deref() == Some(self_test::FLAG) {

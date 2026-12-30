@@ -12,6 +12,8 @@ out=$(realpath -m "${1:-$root/target}")
 cd "$root"
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' talkos-service/Cargo.toml | head -1)
+# A part that comes before the whole version is older than it.
+version=${version/-/\~}
 arch=$(dpkg --print-architecture)
 target=${CARGO_TARGET_DIR:-$root/target}
 

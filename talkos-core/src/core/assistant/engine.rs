@@ -8872,7 +8872,7 @@ fn when_installed() -> Reply {
 }
 
 fn which_version() -> String {
-    let number = env!("CARGO_PKG_VERSION");
+    let number = crate::core::this_version();
     let installed = std::fs::metadata("/var/lib/dpkg/info/talkos.list")
         .and_then(|list| list.modified())
         .map(|time| chrono::DateTime::<chrono::Local>::from(time).format("%B %-d"));

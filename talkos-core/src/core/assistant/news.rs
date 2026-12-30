@@ -3,9 +3,9 @@
 
 use super::engine::Assistant;
 use super::reply::Reply;
+use crate::core::this_version;
 use crate::t;
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
 const KEY: &str = "version that said hello";
 /// The one that was here before it.
 const FROM: &str = "version before that";
@@ -47,7 +47,7 @@ pub(super) fn understand(text: &str) -> bool {
 }
 
 /// What each version brought, the newest first and the most useful on top.
-fn all() -> [(&'static str, Vec<&'static str>); 18] {
+fn all() -> [(&'static str, Vec<&'static str>); 19] {
     let long = vec![
         t!("news.long_pages"),
         t!("news.where_from"),
@@ -196,7 +196,14 @@ fn all() -> [(&'static str, Vec<&'static str>); 18] {
         t!("news.its_key"),
         t!("news.log_out"),
     ];
+    let looks_up = vec![
+        t!("news.looks_it_up"),
+        t!("news.where_its_from"),
+        t!("news.no_guess"),
+        t!("news.tests_the_web"),
+    ];
     [
+        ("0.5.26", looks_up),
         ("0.5.25", the_web),
         ("0.5.24", pictures),
         ("0.5.23", bothers),
@@ -220,13 +227,15 @@ fn all() -> [(&'static str, Vec<&'static str>); 18] {
 
 /// The buttons under it: things that the newest version brought.
 fn to_try() -> [&'static str; 1] {
-    [t!("news.try_key")]
+    [t!("news.try_look")]
 }
 
-/// "0.5.10" is newer than "0.5.9".
-fn parts(version: &str) -> Vec<u32> {
-    let numbers = version.split(|c: char| !c.is_ascii_digit());
-    numbers.filter_map(|n| n.parse().ok()).collect()
+/// "0.5.10" is newer than "0.5.9", and than "0.5.10~web1", which came before
+/// all of it was there.
+fn parts(version: &str) -> (Vec<u32>, bool) {
+    let whole = version.split(['~', '-']).next().unwrap_or_default();
+    let numbers = whole.split('.').filter_map(|n| n.parse().ok()).collect();
+    (numbers, whole == version)
 }
 
 /// What came after this version, by version. This one alone when nobody knows
@@ -246,7 +255,7 @@ impl Assistant {
     pub(super) fn whats_new(&self) -> Reply {
         let kept = |key: &str| self.parts.memory.get_value(key).ok().flatten();
         let from = match kept(KEY) {
-            Some(version) if version != VERSION => Some(version),
+            Some(version) if version != this_version() => Some(version),
             _ => kept(FROM),
         };
         let new = since(from.as_deref());
@@ -259,7 +268,7 @@ impl Assistant {
                     .chain(lines.into_iter().map(|line| format!("- {line}")))
             })
             .collect();
-        let reply = Reply::say(t!("news.in_this_version", version = VERSION));
+        let reply = Reply::say(t!("news.in_this_version", version = this_version()));
         to_try()
             .into_iter()
             .fold(reply.details(lines.join("\n")), |reply, button| {
@@ -285,14 +294,14 @@ impl Assistant {
     /// What there is to tell after an update, until someone went on after it.
     pub(super) fn the_news(&self) -> Option<String> {
         let kept = self.parts.memory.get_value(KEY).ok().flatten();
-        if kept.as_deref() == Some(VERSION) || self.is_private() {
+        if kept.as_deref() == Some(this_version()) || self.is_private() {
             return None;
         }
         let best = since(kept.as_deref()).into_iter().next();
         let best = best.and_then(|(_, lines)| lines.first().copied());
         Some(t!(
             "news.i_am_new",
-            version = VERSION,
+            version = this_version(),
             best = best.unwrap_or_default()
         ))
     }
@@ -307,11 +316,11 @@ impl Assistant {
     pub(super) fn said_hello_with_this_version(&self) -> bool {
         let memory = &self.parts.memory;
         if let Some(before) = memory.get_value(KEY).ok().flatten() {
-            if before != VERSION {
+            if before != this_version() {
                 let _ = memory.set(FROM, &before);
             }
         }
-        memory.set(KEY, VERSION).is_ok()
+        memory.set(KEY, this_version()).is_ok()
     }
 }
 
@@ -326,12 +335,16 @@ mod tests {
             assert!(newest.contains(&button.to_lowercase()), "old: {button}");
         }
         let versions = |from| since(from).into_iter().map(|(v, _)| v).collect::<Vec<_>>();
-        assert_eq!(all()[0].0, VERSION, "what does this version bring?");
+        let now = all()[0].0;
+        let mine = this_version().split('~').next().unwrap();
+        assert_eq!(now, mine, "what does this version bring?");
         let (one_back, two_back) = (all()[1].0, all()[2].0);
-        assert_eq!(versions(Some(one_back)), [VERSION]);
-        assert_eq!(versions(Some(two_back)), [VERSION, one_back]);
-        assert_eq!(versions(None), [VERSION]);
+        assert_eq!(versions(Some(one_back)), [now]);
+        assert_eq!(versions(Some(two_back)), [now, one_back]);
+        assert_eq!(versions(None), [now]);
         assert!(parts("0.5.10") > parts("0.5.9"));
+        // The rest of a version is news to whoever had a part of it.
+        assert_eq!(versions(Some(&[now, "~web1"].concat())), [now]);
     }
 
     #[test]

@@ -24,6 +24,13 @@
 //   - safety / policy checks
 pub mod inference_router;
 
+/// Which version this is, written like Ubuntu does. A part that comes before
+/// the whole of it, "0.5.26~web1", is older than "0.5.26".
+pub fn this_version() -> &'static str {
+    static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VERSION.get_or_init(|| env!("CARGO_PKG_VERSION").replacen('-', "~", 1))
+}
+
 // ----------------------------------------------------------------------------
 // Policy Engine
 // ----------------------------------------------------------------------------

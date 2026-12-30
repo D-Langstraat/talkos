@@ -59,7 +59,7 @@ fn main() {
             Ok(())
         }
         ["--version"] => {
-            println!("talkos {}", env!("CARGO_PKG_VERSION"));
+            println!("talkos {}", talkos_core::core::this_version());
             Ok(())
         }
         ["--setup", rest @ ..] => setup(rest.contains(&"--minimal")),

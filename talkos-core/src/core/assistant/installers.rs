@@ -11,11 +11,11 @@ use crate::core::exec::lexer;
 use crate::core::exec::plan::{quote, Plan};
 use crate::core::exec::right_name::{is_an_installer, LINKS};
 use crate::core::paths;
+use crate::core::this_version;
 use crate::t;
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
 const US: &str = "talkos";
 const DESKTOP_PART: &str = "/usr/share/gnome-shell/extensions/desktop@talkos/extension.js";
 /// More than this in one folder, and only the newest files are read.
@@ -570,7 +570,7 @@ impl Assistant {
             true => Reply::say(t!(
                 "installers.nothing_newer_of_me",
                 place = place,
-                version = VERSION
+                version = this_version()
             )),
             false => Reply::sorry(t!("installers.none_there", place = place)),
         };
@@ -616,7 +616,7 @@ impl Assistant {
     ) -> Reply {
         let us = one.package == US;
         let now = match us {
-            true => VERSION.to_string(),
+            true => this_version().to_string(),
             false => {
                 let said = self.look_up(&format!(
                     "dpkg-query -W -f='${{Version}}' {} 2>/dev/null",

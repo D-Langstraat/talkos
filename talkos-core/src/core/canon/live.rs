@@ -89,7 +89,7 @@ pub fn fill_in(text: &str, settings: &Settings) -> String {
             "{settings}",
             preferences::names().split(", ").count().to_string(),
         ),
-        ("{version}", env!("CARGO_PKG_VERSION").into()),
+        ("{version}", crate::core::this_version().into()),
     ];
     values.iter().fold(text.to_string(), |text, (name, value)| {
         text.replace(name, value)
