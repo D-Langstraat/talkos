@@ -10,6 +10,7 @@ use super::engine::{Assistant, Pending, Session};
 use super::private_chat::Later;
 use super::reply::Reply;
 use super::said_at;
+use crate::core::desktop::PowerAction;
 use crate::core::exec::plan::quote;
 use crate::core::lang;
 use crate::core::todos::{Back, Kind, Run, State, Todo};
@@ -202,6 +203,8 @@ pub struct Draft {
 const ALARM: &str = "alarm";
 /// A plan in words that they typed.
 const THEIRS: &str = "in their own words";
+/// The computer goes off by such a plan, and they were told a minute ago.
+const TOLD_THEM: &str = "a minute is left";
 
 /// The time in these words, for an alarm. What else they say is its name.
 /// Nobody asks to be woken in the evening without saying so.
@@ -1041,7 +1044,7 @@ impl Assistant {
         let mut todo = Todo::new(kind, &draft.request);
         if draft.rings {
             todo.origin = ALARM.to_string();
-        } else if kind == Kind::Do && self.they_said(&draft.request) {
+        } else if kind == Kind::Do && self.is_their_own(&draft.request) {
             todo.origin = THEIRS.to_string();
         }
         if draft.signed_in {
@@ -1069,6 +1072,14 @@ impl Assistant {
                 request = todo.text
             ),
             _ => t!("schedule.ill_do_that", in_words = when, request = todo.text),
+        };
+        let goes_off = matches!(
+            super::understand::understand(&todo.text),
+            Some(super::intent::Intent::Power(action)) if action.needs_confirmation()
+        );
+        let says = match goes_off && kind == Kind::Do {
+            true => [&says, " ", t!("schedule.and_a_minute_before")].concat(),
+            false => says,
         };
         let todo = match self.parts.todos.add(todo) {
             Ok(todo) => todo,
@@ -1109,7 +1120,6 @@ impl Assistant {
     /// is something I know how to do.
     pub(super) fn is_about_now(&self, draft: &Draft) -> bool {
         use super::intent::Intent;
-        use crate::core::desktop::PowerAction;
         let request = draft.request.as_str();
         if !draft.when_away || draft.remind {
             return false;
@@ -1139,7 +1149,14 @@ impl Assistant {
         if known || draft.signed_in && at_sign_in::things_to_open(request).is_some() {
             return None;
         }
-        match super::understand::understand(request) {
+        let understood = super::understand::understand(request);
+        let has_a_time = !draft.when_away && !draft.signed_in;
+        if let Some(Intent::Power(action)) = understood {
+            if has_a_time && action != PowerAction::RestartToFirmware {
+                return self.asks_before_a_plan_to_go_off(action, draft);
+            }
+        }
+        match understood {
             Some(
                 Intent::Power(_)
                 | Intent::Boxes(_)
@@ -1160,6 +1177,78 @@ impl Assistant {
                 "schedule.i_can_plan_apps_settings_your",
                 request = request
             )))),
+        }
+    }
+
+    /// Whether they said this, or just pressed a button or a yes that says it.
+    /// What a plan does when its time comes is nobody's word.
+    fn is_their_own(&self, words: &str) -> bool {
+        let pressed = self.asked_for.to_lowercase();
+        self.they_said(words) || !self.by_menu && pressed.contains(&words.to_lowercase())
+    }
+
+    /// "Shut down in two hours", from them: the order is the yes, and a minute
+    /// before it he says so. Where a model came up with the words they are
+    /// asked now, because nobody may be there later.
+    fn asks_before_a_plan_to_go_off(&self, action: PowerAction, draft: &Draft) -> Option<Reply> {
+        if self.is_their_own(&draft.request) {
+            return None;
+        }
+        let when = draft.time_in_words();
+        let order = format!("{}{when}", draft.request);
+        let what = action.describe();
+        let asks = t!("schedule.should_it_go_off", what = what, when = when);
+        let mut reply = Reply::ask(asks, &order);
+        // No model answers this one in their place.
+        reply.careful = true;
+        Some(reply)
+    }
+
+    /// It is time for that. First they get a minute, and what is being put in
+    /// just then is waited for: going off in the middle can leave a program
+    /// half installed.
+    fn goes_off_by_plan(
+        &mut self,
+        action: PowerAction,
+        todo: &Todo,
+        was_due: Option<DateTime<Local>>,
+        now: DateTime<Local>,
+    ) -> (State, String) {
+        let what = action.describe();
+        // Just awake again, nobody wants it to go off for what was hours ago.
+        if was_due.is_some_and(|due| now - due > Duration::minutes(5)) {
+            let missed = t!(
+                "schedule.i_missed_this_while_the_computer",
+                request = todo.text
+            );
+            self.notify(&missed, true);
+            return (State::Done, missed);
+        }
+        let told = todo.origin == TOLD_THEM;
+        let waits = told.then(|| self.what_installs()).flatten();
+        if told && waits.is_none() {
+            let reply = self.do_power(action);
+            return (State::Done, reply.text);
+        }
+        let (says, minutes) = match waits {
+            Some(why) => (
+                t!("schedule.waits_for_an_update", why = why, what = what),
+                10,
+            ),
+            None => (t!("schedule.a_minute_is_left", what = what), 1),
+        };
+        self.notify(&says, true);
+        let next = Todo {
+            origin: TOLD_THEM.to_string(),
+            due: Some(now + Duration::minutes(minutes)),
+            ..Todo::new(Kind::Do, what)
+        };
+        match self.parts.todos.add(next) {
+            Ok(_) => (State::Done, says),
+            Err(e) => (
+                State::Waiting,
+                t!("schedule.i_couldnt_write_that_down", e = e),
+            ),
         }
     }
 
@@ -1295,7 +1384,16 @@ impl Assistant {
                 return;
             }
         };
+        let of_theirs = [THEIRS, TOLD_THEM].contains(&todo.origin.as_str());
+        let goes_off = match super::understand::understand(&todo.text) {
+            Some(super::intent::Intent::Power(action)) if of_theirs => Some(action),
+            _ => None,
+        };
         let (to, outcome) = match todo.kind {
+            Kind::Do if goes_off.is_some() => {
+                let action = goes_off.unwrap_or(PowerAction::Lock);
+                self.goes_off_by_plan(action, &todo, was_due, now)
+            }
             Kind::Remind if todo.origin == ALARM && was_due.is_some_and(|due| now - due > LATE) => {
                 let missed = t!(
                     "timer.alarm_was_missed",

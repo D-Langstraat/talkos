@@ -637,6 +637,8 @@ fn what_stands_under_an_answer_is_known_to_who_gives_it() {
 #[test]
 fn what_was_done_is_told_when_the_line_goes_dead() {
     let mut s = with_the_cloud();
+    // With nobody here who goes on instead.
+    s.order("don't let my local AI take over");
     let note = json!({
         "name": "packing", "folder": "Documents", "kind": "text", "content": "socks, a torch",
     });
@@ -677,9 +679,8 @@ fn what_he_knows_about_them_is_shown_and_not_sent() {
     assert!(!got.contains("Marlene"), "{got}");
 }
 
-/// What others wrote may be behind a plan for later, so that waits for a yes.
-/// What can't be planned at all gets no question first, since a yes to it
-/// would lead nowhere.
+/// What others wrote may be behind a plan for later, so that waits for a yes,
+/// and the yes does it. What can't be planned gets no question first.
 #[test]
 fn nobody_is_asked_for_a_yes_that_leads_nowhere() {
     let mut s = with_the_cloud();
@@ -687,13 +688,17 @@ fn nobody_is_asked_for_a_yes_that_leads_nowhere() {
     let read = call("read_file", json!({ "path": "~/Documents/boats.txt" }));
     does(&mut s, "what boats do we have", &[read, "Two.".into()]);
     let order = |order: &str| call("do_it", json!({ "order": order }));
-    let later = "open firefox every day at 9";
-    let reply = does(&mut s, "do that thing for me", &[order(later)]);
-    assert!(reply.asks, "{reply:?}");
-    s.say("no");
+    for (said, later) in [
+        ("do that thing for me", "open firefox every day at 9"),
+        ("let the pc go off in 2 hrs", "shut down in 2 hours"),
+    ] {
+        let reply = does(&mut s, said, &[order(later)]);
+        assert!(reply.asks, "{later}: {reply:?}");
+        s.say("no");
+    }
     let answer = "That one waits for your word.".to_string();
-    let all = &[order("shut down in 2 hours"), answer.clone()];
-    let reply = does(&mut s, "let the pc go off in 2 hrs", all);
+    let all = &[order("empty the trash every day at 9"), answer.clone()];
+    let reply = does(&mut s, "empty the trash each morning", all);
     assert!(!reply.asks && reply.text == answer, "{reply:?}");
 }
 
