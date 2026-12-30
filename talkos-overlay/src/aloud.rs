@@ -1,11 +1,23 @@
-//! What the window says to someone who hears it.
-//!
-//! A screen reader asks the desktop what is in a window. The toolkit has no
-//! answer to that, so it is given here, beside it: after each change the
-//! window that was really drawn is gone through, piece by piece, and that
-//! becomes a tree of names, roles and places. Nothing of it is written by
-//! hand, so a button that is added later is in it by itself. While nobody
-//! listens, none of this runs.
+// ============================================================================
+// File: talkos-overlay/src/aloud.rs
+// Module: Aloud (for screen readers)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// What the window says to someone who hears it.
+//
+// A screen reader asks the desktop what is in a window. The toolkit (iced)
+// has no answer to that, so it is given here, beside it: after each change
+// the window that was really drawn is gone through, piece by piece, and that
+// becomes a tree of names, roles and places.
+//
+//   - Nothing of the tree is written by hand, so a button that is added later
+//     is in it by itself. For that, every button of the window has to be the
+//     one from this file. A test looks for others.
+//   - The tree goes to the desktop through AccessKit.
+//   - While nobody listens, none of this runs.
+//   - by_tab.rs uses the same pieces to reach every button with Tab.
+// ============================================================================
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -29,11 +41,16 @@ use talkos_core::t;
 use super::Message;
 use crate::by_tab;
 
+// ============================================================================
+// Public API: What a Piece of the Window Is
+// ============================================================================
+
 /// What a piece of the window is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Is {
     /// Everything in the window with this name.
     Window,
+    /// Text that can only be read.
     Words,
     Button,
     Switch,
@@ -47,6 +64,9 @@ pub enum Is {
     Secret,
 }
 
+/// What is known about one piece of the window. `name` is None when the words
+/// on it are its name, `does` is what a press sends, and `on` says whether it
+/// is switched on, for what can be.
 #[derive(Debug, Clone)]
 pub struct Thing {
     is: Is,
@@ -62,6 +82,7 @@ pub struct Thing {
 }
 
 impl Thing {
+    /// Returns a piece of this kind with nothing else known about it.
     fn new(is: Is) -> Self {
         Self {
             is,
@@ -75,13 +96,17 @@ impl Thing {
     }
 }
 
-/// Around a thing while the window is gone through.
+/// Put around a thing while the window is gone through, so that what comes
+/// between Begin and End is known to be inside of it.
 enum Mark {
     Begin(Box<Thing>),
     End,
 }
 
-/// Words in a text that can be pressed.
+/// Tells of words in a text that can be pressed.
+///
+/// `operation` is what goes through the window, `bounds` is where the words
+/// are, `name` is the words themselves and `does` is what a press sends.
 pub(crate) fn a_button(
     operation: &mut dyn Operation,
     bounds: Rectangle,
@@ -98,12 +123,15 @@ pub(crate) fn a_button(
 }
 
 /// A part of the window that says what it is. For the eye it changes nothing.
+///
+/// `inside` is drawn just the same without this.
 pub struct Named<'a> {
     inside: Element<'a, Message>,
     thing: Thing,
 }
 
-/// Everything in one window. The one in front hides what is behind it.
+/// Names a whole window. The one that is `in_front` hides what is behind it,
+/// so only that one is read.
 pub(crate) fn window<'a>(
     name: &str,
     in_front: bool,
@@ -117,7 +145,9 @@ pub(crate) fn window<'a>(
     around(thing, inside)
 }
 
-/// The line to type in. `at` is the place of the next letter.
+/// Names the line to type in. `typed` is what stands in it, `at` is the place
+/// of the next letter as line and letter, and `here` says if the keys are in
+/// it.
 pub(crate) fn field<'a>(
     name: String,
     typed: String,
@@ -134,8 +164,10 @@ pub(crate) fn field<'a>(
     around(thing, inside)
 }
 
-/// Where a password goes. Only how many letters there are gets out of here,
-/// the way every password box shows it.
+/// Names the line where a password goes.
+///
+/// Only how many letters there are gets out of here, the way every password
+/// box shows it. The password itself is not even handed to this function.
 pub(crate) fn secret<'a>(
     name: String,
     letters: usize,
@@ -151,6 +183,7 @@ pub(crate) fn secret<'a>(
     around(thing, inside)
 }
 
+/// Names a slider. `now` is its value in words, like "50%".
 pub(crate) fn slider<'a>(
     name: String,
     now: String,
@@ -166,10 +199,15 @@ pub(crate) fn slider<'a>(
     around(thing, inside)
 }
 
+/// Puts `thing` around `inside`, which every function above ends with.
 fn around<'a>(thing: Thing, inside: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     let inside = inside.into();
     Element::new(Named { inside, thing })
 }
+
+// ============================================================================
+// Public API: The Button
+// ============================================================================
 
 /// The toolkit's button, which also says what it is. What is written on it is
 /// its name, and one with only a picture gets one with [`Press::named`].
@@ -178,6 +216,8 @@ pub struct Press<'a> {
     thing: Thing,
 }
 
+/// Returns a button with `content` on it. It does nothing until it gets
+/// something with `on_press`.
 pub(crate) fn button<'a>(content: impl Into<Element<'a, Message>>) -> Press<'a> {
     Press {
         press: theirs(content),
@@ -186,11 +226,13 @@ pub(crate) fn button<'a>(content: impl Into<Element<'a, Message>>) -> Press<'a> 
 }
 
 impl<'a> Press<'a> {
+    /// Gives it a name of its own, instead of what is written on it.
     pub fn named(mut self, name: impl Into<String>) -> Self {
         self.thing.name = Some(name.into());
         self
     }
 
+    /// Says that it is something else than a button, like a tab or a switch.
     pub fn is(mut self, is: Is) -> Self {
         self.thing.is = is;
         self
@@ -202,36 +244,45 @@ impl<'a> Press<'a> {
         self
     }
 
+    /// Says whether the keys are on it.
     pub fn here(mut self, here: bool) -> Self {
         self.thing.here = here;
         self
     }
 
+    /// Sets what a press sends.
     pub(crate) fn on_press(self, does: Message) -> Self {
         self.on_press_maybe(Some(does))
     }
 
+    /// The same, and None makes a button that can not be pressed. Both the
+    /// toolkit and the screen reader get to know.
     pub(crate) fn on_press_maybe(mut self, does: Option<Message>) -> Self {
         self.press = self.press.on_press_maybe(does.clone());
         self.thing.does = does;
         self
     }
 
+    /// Room between the edge and the content. This one and the next three are
+    /// handed on to the toolkit's button.
     pub fn padding(mut self, padding: impl Into<Padding>) -> Self {
         self.press = self.press.padding(padding);
         self
     }
 
+    /// How wide it is.
     pub fn width(mut self, width: impl Into<Length>) -> Self {
         self.press = self.press.width(width);
         self
     }
 
+    /// How high it is.
     pub fn height(mut self, height: impl Into<Length>) -> Self {
         self.press = self.press.height(height);
         self
     }
 
+    /// How it looks. `style` gets the theme, and whether the mouse is over it.
     pub fn style(mut self, style: impl Fn(&Theme, theirs::Status) -> theirs::Style + 'a) -> Self {
         self.press = self.press.style(style);
         self
@@ -239,6 +290,8 @@ impl<'a> Press<'a> {
 }
 
 impl<'a> From<Press<'a>> for Element<'a, Message> {
+    /// Turns it into something that can be shown. Only here it is known what
+    /// it does, so here it is looked up whether Tab has led to it.
     fn from(mut press: Press<'a>) -> Self {
         let does = press.thing.does.as_ref();
         press.thing.ring = does.is_some_and(by_tab::is_here);
@@ -247,7 +300,13 @@ impl<'a> From<Press<'a>> for Element<'a, Message> {
     }
 }
 
+// ============================================================================
+// Integration Points: The Toolkit
+// ============================================================================
+
 impl Widget<Message, Theme, Renderer> for Named<'_> {
+    /// Called when something goes through the window. It puts its two marks
+    /// around whatever the content tells.
     fn operate(
         &mut self,
         tree: &mut widget::Tree,
@@ -264,30 +323,37 @@ impl Widget<Message, Theme, Renderer> for Named<'_> {
 
     // The rest is what is inside.
 
+    /// Which kind of memory the toolkit keeps for it.
     fn tag(&self) -> tree::Tag {
         self.inside.as_widget().tag()
     }
 
+    /// That memory as it is in the beginning.
     fn state(&self) -> tree::State {
         self.inside.as_widget().state()
     }
 
+    /// The memory of the parts inside.
     fn children(&self) -> Vec<widget::Tree> {
         self.inside.as_widget().children()
     }
 
+    /// Brings that memory up to date after a change.
     fn diff(&self, tree: &mut widget::Tree) {
         self.inside.as_widget().diff(tree);
     }
 
+    /// How much room it wants.
     fn size(&self) -> Size<Length> {
         self.inside.as_widget().size()
     }
 
+    /// What it says about its size before everything is laid out.
     fn size_hint(&self) -> Size<Length> {
         self.inside.as_widget().size_hint()
     }
 
+    /// Finds out where everything goes.
     fn layout(
         &mut self,
         tree: &mut widget::Tree,
@@ -297,6 +363,7 @@ impl Widget<Message, Theme, Renderer> for Named<'_> {
         self.inside.as_widget_mut().layout(tree, renderer, limits)
     }
 
+    /// Draws the content, and the line around it if Tab has led here.
     fn draw(
         &self,
         tree: &widget::Tree,
@@ -314,6 +381,7 @@ impl Widget<Message, Theme, Renderer> for Named<'_> {
         }
     }
 
+    /// Hands on what the mouse and the keys do.
     fn update(
         &mut self,
         tree: &mut widget::Tree,
@@ -331,6 +399,7 @@ impl Widget<Message, Theme, Renderer> for Named<'_> {
         );
     }
 
+    /// Which shape the mouse pointer has over it.
     fn mouse_interaction(
         &self,
         tree: &widget::Tree,
@@ -343,6 +412,8 @@ impl Widget<Message, Theme, Renderer> for Named<'_> {
         inside.mouse_interaction(tree, layout, cursor, viewport, renderer)
     }
 
+    /// What lies over the rest of the window, if the content has something
+    /// like that.
     fn overlay<'b>(
         &'b mut self,
         tree: &'b mut widget::Tree,
@@ -355,6 +426,10 @@ impl Widget<Message, Theme, Renderer> for Named<'_> {
         inside.overlay(tree, layout, renderer, viewport, translation)
     }
 }
+
+// ============================================================================
+// Public API: What Was Found
+// ============================================================================
 
 /// One thing that was found, in the order in which it is read.
 #[derive(Debug, Clone)]
@@ -371,24 +446,33 @@ pub struct Piece {
 
 impl Piece {
     /// Something to press, for whoever goes there with Tab.
+    ///
+    /// Returns what it does and where it is, or None for something that can
+    /// not be pressed or has no size.
     pub(crate) fn stop(&self) -> Option<(&Message, Rectangle)> {
         let there = self.bounds.width > 0.0 && self.bounds.height > 0.0;
         let does = self.thing.does.as_ref().filter(|_| there)?;
         Some((does, self.bounds))
     }
 
+    /// Whether something is typed into it.
     pub(crate) fn is_typed_in(&self) -> bool {
         matches!(self.thing.is, Is::Field | Is::Secret)
     }
 
+    /// The number of the window it is in, counted from 1. Zero stands for no
+    /// window.
     pub(crate) fn window(&self) -> usize {
         self.window
     }
 
+    /// The part of the window that it moves in, when it is in the talk.
     pub(crate) fn moves_in(&self) -> Option<Rectangle> {
         self.moves_in
     }
 
+    /// Its name: the one it was given, or else the words that are written on
+    /// it.
     fn name(&self) -> String {
         match &self.thing.name {
             Some(name) => name.clone(),
@@ -397,7 +481,13 @@ impl Piece {
     }
 }
 
+// ============================================================================
+// Internal Helpers: Going Through the Window
+// ============================================================================
+
 /// Signs that stand in the window for the eye alone.
+///
+/// A text of nothing else is not read.
 const SIGNS: &str = "\u{203a}\u{2039}\u{d7}\u{2026} ";
 
 /// Goes through the window.
@@ -416,10 +506,13 @@ struct Look {
 }
 
 impl Look {
+    /// Adds a piece and returns its place in the list.
     fn found(&mut self, thing: Thing, bounds: Rectangle) -> usize {
         self.pieces.push(Piece {
             thing,
             window: self.window,
+            // The toolkit gives places as if nothing were scrolled. This makes
+            // them places on the screen.
             bounds: bounds - self.away,
             words: Vec::new(),
             moves_in: self.talk,
@@ -429,6 +522,9 @@ impl Look {
 }
 
 impl Operation<Vec<Piece>> for Look {
+    /// Called for everything that has parts. `go_on` goes through the parts,
+    /// and afterwards all is as it was before, because what comes next is
+    /// outside again.
     fn traverse(&mut self, go_on: &mut dyn FnMut(&mut dyn Operation<Vec<Piece>>)) {
         let before = self.away;
         self.away = before + std::mem::replace(&mut self.next, Vector::ZERO);
@@ -439,6 +535,8 @@ impl Operation<Vec<Piece>> for Look {
         self.away = before;
     }
 
+    /// Called for a part that scrolls, right before `traverse` goes into it.
+    /// So what it says is only noted here and counts from there on.
     fn scrollable(
         &mut self,
         id: Option<&Id>,
@@ -451,9 +549,11 @@ impl Operation<Vec<Piece>> for Look {
         self.next_talk = (id == Some(&Id::new(crate::TALK))).then_some(bounds);
     }
 
+    /// Called for each text. It becomes a piece of its own, or belongs to the
+    /// button that it is written on.
     fn text(&mut self, _id: Option<&Id>, bounds: Rectangle, text: &str) {
         let text = text.trim();
-        // A sign like "›" is for the eye.
+        // A sign like the small angle at the end of a line is for the eye.
         if !text
             .chars()
             .any(|c| !c.is_ascii_punctuation() && !SIGNS.contains(c))
@@ -462,6 +562,8 @@ impl Operation<Vec<Piece>> for Look {
         }
         let inside = self.open.last().map(|at| self.pieces[*at].thing.is);
         match inside {
+            // What is typed is known from `field` and `secret` already. A
+            // second way to it must not exist for a password.
             Some(Is::Field | Is::Secret) => {}
             None | Some(Is::Window | Is::Words) => {
                 let at = self.found(Thing::new(Is::Words), bounds);
@@ -474,6 +576,8 @@ impl Operation<Vec<Piece>> for Look {
         }
     }
 
+    /// Called for our own marks, and for those of others, which are passed
+    /// over.
     fn custom(&mut self, _id: Option<&Id>, bounds: Rectangle, state: &mut dyn std::any::Any) {
         match state.downcast_mut::<Mark>() {
             Some(Mark::Begin(thing)) => {
@@ -490,12 +594,19 @@ impl Operation<Vec<Piece>> for Look {
         }
     }
 
+    /// Hands over all that was found.
     fn finish(&self) -> Outcome<Vec<Piece>> {
         Outcome::Some(self.pieces.clone())
     }
 }
 
+// ============================================================================
+// Public API: What Is Read Out
+// ============================================================================
+
 /// Everything that is in the windows right now.
+///
+/// It comes back as a list, in the order in which it is read.
 pub fn look() -> Task<Vec<Piece>> {
     widget::operate(Look::default())
 }
@@ -504,7 +615,10 @@ pub fn look() -> Task<Vec<Piece>> {
 /// is about all of it.
 const SHORT: usize = 8;
 
-/// An answer as it is read out.
+/// Returns an answer as it is read out.
+///
+/// The marks around code are left out, and a long output is cut to its first
+/// lines, with a word on how many more there are.
 pub fn answer(reply: &Reply) -> String {
     let text = reply.text.lines();
     let text = text.filter(|line| !line.trim_start().starts_with("```"));
@@ -529,7 +643,8 @@ pub fn answer(reply: &Reply) -> String {
     all.join("\n")
 }
 
-/// What there is to pick from, with the numbers that pick it.
+/// Returns what there is to pick from, with the numbers that pick it, or None
+/// if there is nothing.
 pub fn choices<'a>(labels: impl Iterator<Item = &'a str>) -> Option<String> {
     let all = labels.enumerate();
     let all: Vec<String> = all
@@ -549,10 +664,17 @@ pub enum Wants {
     Write(String),
 }
 
+// ============================================================================
+// Integration Points: The Screen Reader
+// ============================================================================
+
+/// What AccessKit calls when a screen reader wants something. It can call from
+/// another thread, so all of it goes through a channel to the window.
 #[derive(Clone)]
 struct Ear(post::UnboundedSender<Wants>);
 
 impl ActivationHandler for Ear {
+    /// Someone began to listen.
     fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
         let _ = self.0.unbounded_send(Wants::Hear(true));
         // It comes with the next look at the window, a moment later.
@@ -561,12 +683,15 @@ impl ActivationHandler for Ear {
 }
 
 impl DeactivationHandler for Ear {
+    /// Nobody listens any more.
     fn deactivate_accessibility(&mut self) {
         let _ = self.0.unbounded_send(Wants::Hear(false));
     }
 }
 
 impl ActionHandler for Ear {
+    /// Someone presses a thing or writes into the line. Everything else that
+    /// may be asked for is passed over.
     fn do_action(&mut self, asked: ActionRequest) {
         let wants = match (asked.action, asked.data) {
             (Action::Click, _) => Wants::Press(asked.target_node.0),
@@ -601,6 +726,9 @@ const SAID: u64 = 1000;
 
 impl Voice {
     /// Tells the desktop that there is something to hear.
+    ///
+    /// Returns it together with the task that brings what the screen reader
+    /// wants.
     pub fn begin() -> (Self, Task<Wants>) {
         let (sender, receiver) = post::unbounded();
         let ear = Ear(sender);
@@ -613,14 +741,17 @@ impl Voice {
         (voice, Task::stream(receiver))
     }
 
+    /// Whether someone listens.
     pub fn listens(&self) -> bool {
         self.listens
     }
 
+    /// Notes whether someone listens. What `Wants::Hear` says belongs in here.
     pub fn is_heard(&mut self, listens: bool) {
         self.listens = listens;
     }
 
+    /// Tells the screen reader whether one of our windows has the keys.
     pub fn has_the_keys(&mut self, focused: bool) {
         self.keys = focused;
         if let Some(line) = &mut self.line {
@@ -639,6 +770,8 @@ impl Voice {
     }
 
     /// Said once, right after what is being said.
+    ///
+    /// Nothing happens when nobody listens.
     pub fn say(&mut self, words: impl Into<String>) {
         let words = words.into();
         if self.listens && !words.trim().is_empty() {
@@ -646,12 +779,17 @@ impl Voice {
         }
     }
 
+    /// Returns what a press on the thing with this number does, or None if it
+    /// is gone.
     pub(crate) fn pressed(&self, number: u64) -> Option<Message> {
         self.does.get(&number).cloned()
     }
 
-    /// The window as it is now.
+    /// Hands the window as it is now to the screen reader, with whatever is to
+    /// be said.
     pub fn shows(&mut self, pieces: &[Piece]) {
+        // All that waits is said at once. The new number is what makes the
+        // screen reader notice.
         if !self.to_say.is_empty() {
             self.count += 1;
             let words = std::mem::take(&mut self.to_say).join("\n");
@@ -665,11 +803,20 @@ impl Voice {
     }
 }
 
-/// A number that stays the same as long as the thing does.
+// ============================================================================
+// Internal Helpers: The Tree
+// ============================================================================
+
+/// Returns a number that stays the same as long as the thing does.
+///
+/// It is made from what the thing is and its name. `seen` counts how often
+/// that came already, so that two buttons with the same name get two numbers.
 fn number(piece: &Piece, name: &str, seen: &mut HashMap<u64, u64>) -> NodeId {
     let mut hash = DefaultHasher::new();
     (piece.thing.is, name).hash(&mut hash);
     // Far away from the ones that are given out here.
+    // The highest bit is always set, and the numbers given out here never have
+    // it.
     let mut hash = hash.finish() | 1 << 63;
     let again = seen.entry(hash).or_default();
     hash = hash.wrapping_add(*again << 8) | 1 << 63;
@@ -677,6 +824,7 @@ fn number(piece: &Piece, name: &str, seen: &mut HashMap<u64, u64>) -> NodeId {
     NodeId(hash)
 }
 
+/// The same place in the form that AccessKit wants.
 fn place(bounds: Rectangle) -> Rect {
     Rect {
         x0: bounds.x.into(),
@@ -686,7 +834,11 @@ fn place(bounds: Rectangle) -> Rect {
     }
 }
 
-/// The window in front alone, because it hides the other one.
+/// Makes the tree for the screen reader, and the list of what each number
+/// does.
+///
+/// Only the window in front is in it, because it hides the other one. `said`
+/// is what is to be said by itself, with its number.
 fn tree_of(pieces: &[Piece], said: Option<&(u64, String)>) -> (TreeUpdate, HashMap<u64, Message>) {
     let windows = pieces.iter().filter(|piece| piece.thing.is == Is::Window);
     let front = windows.max_by_key(|piece| piece.thing.here);
@@ -740,6 +892,8 @@ fn tree_of(pieces: &[Piece], said: Option<&(u64, String)>) -> (TreeUpdate, HashM
                 }
                 let runs = lines_of(id, typed);
                 let ids: Vec<NodeId> = runs.iter().map(|(id, _)| *id).collect();
+                // A line that is not in the list would end the program, so the
+                // last one counts then.
                 let line = at.0.min(ids.len() - 1);
                 let caret = TextPosition {
                     node: ids[line],
@@ -766,6 +920,8 @@ fn tree_of(pieces: &[Piece], said: Option<&(u64, String)>) -> (TreeUpdate, HashM
     if let Some((number, words)) = said {
         let mut node = Node::new(Role::Label);
         node.set_value(words.as_str());
+        // "Live" text is read out by itself as soon as it is there. "Polite"
+        // waits until the current words are over.
         node.set_live(Live::Polite);
         children.push(NodeId(*number));
         nodes.push((NodeId(*number), node));
@@ -783,6 +939,9 @@ fn tree_of(pieces: &[Piece], said: Option<&(u64, String)>) -> (TreeUpdate, HashM
 
 /// What is typed, line by line, so that it can be gone through letter by
 /// letter.
+///
+/// `field` is the number of the line to type in. Its lines get the numbers
+/// right after that one.
 fn lines_of(field: NodeId, typed: &str) -> Vec<(NodeId, Node)> {
     let count = typed.split('\n').count();
     let lines = typed.split('\n').enumerate();
@@ -803,7 +962,9 @@ fn lines_of(field: NodeId, typed: &str) -> Vec<(NodeId, Node)> {
         .collect()
 }
 
-/// Words are only told apart in the part that a line of this size can have.
+/// Returns the places in `line` where a word begins.
+///
+/// A place is one byte, so words are only told apart in the first 256 letters.
 fn word_starts(line: &str) -> Vec<u8> {
     let mut before = true;
     let mut starts = Vec::new();
@@ -816,6 +977,10 @@ fn word_starts(line: &str) -> Vec<u8> {
     }
     starts
 }
+
+// ============================================================================
+// Testing
+// ============================================================================
 
 #[cfg(test)]
 mod tests {
@@ -833,7 +998,7 @@ mod tests {
     use talkos_core::core::assistant::Choice;
     use talkos_core::core::exec::answers::Question;
 
-    /// Goes through a window without a screen.
+    /// Goes through a window without a screen and returns what was found.
     fn seen(app: &App, id: window::Id) -> Vec<Piece> {
         let new = <Renderer as Headless>::new(Font::DEFAULT, Pixels(16.0), None);
         let renderer = block_on(new).unwrap();
@@ -852,6 +1017,8 @@ mod tests {
         look.pieces
     }
 
+    /// A program with one window, and the numbers for that window and for the
+    /// menu.
     fn app() -> (App, window::Id, window::Id) {
         let [main, menu] = [window::Id::unique(), window::Id::unique()];
         let app = App {
@@ -869,11 +1036,13 @@ mod tests {
         }
     }
 
+    /// The names of all pieces of this kind, in order.
     fn names(pieces: &[Piece], is: Is) -> Vec<String> {
         let these = pieces.iter().filter(|piece| piece.thing.is == is);
         these.map(Piece::name).collect()
     }
 
+    /// A line of the menu with these choices. `now` is the one that is picked.
     fn row(label: &str, kind: Kind, choices: &[&str], now: Option<usize>) -> Row {
         let choices = choices.iter().map(|label| Pick {
             label: (*label).to_string(),
@@ -891,6 +1060,7 @@ mod tests {
         }
     }
 
+    /// A menu with a line of every kind.
     fn open() -> Open {
         let rows = vec![
             row("Read answers aloud", Kind::Switch, &["Off", "On"], Some(1)),
@@ -931,6 +1101,8 @@ mod tests {
         Open::new(menu, "Paco")
     }
 
+    /// Greeting, suggestions, folder and pasted text all have a name, and
+    /// there is one line to type in.
     #[test]
     fn everything_in_the_window_has_a_name() {
         let (mut app, main, _) = app();
@@ -949,6 +1121,8 @@ mod tests {
         assert_eq!(names(&all, Is::Field).len(), 1);
     }
 
+    /// The question comes before the answer, and the choices have their
+    /// numbers.
     #[test]
     fn an_answer_is_read_in_the_order_it_is_shown_in() {
         let (mut app, main, _) = app();
@@ -966,6 +1140,8 @@ mod tests {
         assert!(buttons.contains(&"1, Tell me more".to_string()));
     }
 
+    /// Each kind of line in the menu has the right role, and its name tells
+    /// what it sets.
     #[test]
     fn every_kind_of_setting_says_what_it_is_about() {
         let (mut app, _, menu) = app();
@@ -1076,6 +1252,8 @@ mod tests {
         }
     }
 
+    /// Neither the pieces, the tree nor the news hold what was typed while a
+    /// password is asked for.
     #[test]
     fn a_password_gets_out_nowhere() {
         let (mut app, main, menu) = app();
@@ -1106,6 +1284,8 @@ mod tests {
         assert!(told.contains("krita") && !told.contains("hunter"));
     }
 
+    /// News is told once, without the marks for code, and not at all when Paco
+    /// reads aloud.
     #[test]
     fn what_came_by_itself_is_told_once() {
         let (mut app, ..) = app();
@@ -1125,6 +1305,8 @@ mod tests {
         assert!(app.news_to_tell().is_empty());
     }
 
+    /// Two buttons with the same words have two numbers, and drawn again they
+    /// have the same ones.
     #[test]
     fn the_same_words_twice_are_two_things_and_stay_the_same_ones() {
         let (mut app, main, _) = app();
@@ -1166,3 +1348,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

@@ -1,5 +1,16 @@
-//! The mic at the end of the line to type in, drawn here so that it needs no
-//! font and stays sharp at every size.
+// ============================================================================
+// File: talkos-overlay/src/mic.rs
+// Module: Mic (and the lock in its place)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// The mic at the end of the line to type in, and the lock that stands there
+// while the line takes a password or a key.
+//
+//   - Both are drawn here, so they need no font and stay sharp at every size.
+//   - This is only the picture and the button. What a press does is up to
+//     whoever puts it there.
+// ============================================================================
 
 use iced::widget::button::{self as pressed};
 use iced::widget::canvas::{self, Canvas, LineCap, Path, Stroke};
@@ -9,13 +20,17 @@ use talkos_core::t;
 
 use crate::{aloud, look, Message};
 
+/// How wide and high the picture is.
 const SIZE: f32 = 22.0;
 
+/// The mic, in this color.
 struct Mic(Color);
 
 impl<Message> canvas::Program<Message> for Mic {
     type State = ();
 
+    /// Draws the mic. The numbers below are places on a sheet of 24 by 24, and
+    /// `one` is how big one step on it is.
     fn draw(
         &self,
         _state: &(),
@@ -57,6 +72,7 @@ struct Lock(Color);
 impl<Message> canvas::Program<Message> for Lock {
     type State = ();
 
+    /// Draws the lock, on the same sheet of 24 by 24.
     fn draw(
         &self,
         _state: &(),
@@ -89,11 +105,14 @@ impl<Message> canvas::Program<Message> for Lock {
     }
 }
 
+/// Returns the lock. It is only to be seen and can not be pressed.
 pub fn lock<'a, Message: 'a>() -> Element<'a, Message> {
     let lock = Canvas::new(Lock(look::cloud())).width(SIZE).height(SIZE);
     iced::widget::container(lock).padding(6).into()
 }
 
+/// Returns the mic as a button that sends `message`. Its name shows up beside
+/// it when the mouse rests there.
 pub fn button<'a>(message: Message) -> Element<'a, Message> {
     let mic = Canvas::new(Mic(look::faint())).width(SIZE).height(SIZE);
     let press = aloud::button(mic)
@@ -115,3 +134,5 @@ pub fn button<'a>(message: Message) -> Element<'a, Message> {
         });
     tooltip(press, about, tooltip::Position::Left).into()
 }
+
+// END OF FILE

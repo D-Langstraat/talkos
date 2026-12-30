@@ -1,6 +1,18 @@
-//! An answer with code in it: the words stay words, and what is meant to be
-//! copied or run gets a box of its own.
+// ============================================================================
+// File: talkos-overlay/src/fences.rs
+// Module: Fences (code in an answer)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Takes an answer with code in it apart: the words stay words, and what is
+// meant to be copied or run gets a box of its own.
+//
+//   - The marks are those of Markdown: three backticks before and after the
+//     code, maybe with the name of a language behind the first ones.
+//   - Limit: nothing else of Markdown is read here.
+// ============================================================================
 
+/// One part of an answer, either words or code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Part<'a> {
     pub text: &'a str,
@@ -9,8 +21,10 @@ pub struct Part<'a> {
     pub runs: bool,
 }
 
+/// The languages that say that something can be run in a terminal.
 const SHELL: &[&str] = &["bash", "sh", "shell", "zsh", "console", "terminal"];
 
+/// Returns the parts of `answer` in their order. Empty ones are left out.
 pub fn parts(answer: &str) -> Vec<Part<'_>> {
     let mut all = Vec::new();
     let words = |text| Part {
@@ -27,6 +41,8 @@ pub fn parts(answer: &str) -> Vec<Part<'_>> {
         let (language, code) = code.split_once('\n').unwrap_or(("", code));
         let code = code.trim_matches('\n').trim_end();
         all.push(words(before.trim()));
+        // Something like `<name>` has to be filled in by a person first, so it
+        // can not be run as it is.
         let example = code
             .split_whitespace()
             .any(|w| w.starts_with('<') && w.ends_with('>') || w.contains("/path/to"));
@@ -42,7 +58,10 @@ pub fn parts(answer: &str) -> Vec<Part<'_>> {
     all
 }
 
-/// What to run, without the sign in front that some write there.
+/// Returns what to run, without the sign in front that some write there.
+///
+/// One line gets the sign "$ " in any case, because Paco knows by it that the
+/// line is a command. Several lines stay without.
 pub fn commands(code: &str) -> String {
     let lines: Vec<&str> = code
         .lines()
@@ -55,10 +74,16 @@ pub fn commands(code: &str) -> String {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Code comes out of the words around it, only a whole command can be run,
+    /// and what is still being written stays words.
     #[test]
     fn code_is_told_from_words() {
         let answer = "Look at it first:\n```bash\nls -la ~/Downloads\n```\nThen tell me more.";
@@ -75,3 +100,5 @@ mod tests {
         assert_eq!(parts("Hello.").len(), 1);
     }
 }
+
+// END OF FILE

@@ -1,8 +1,17 @@
-//! The small "i" beside a name in the menu, for people who want to know more.
-//!
-//! What it says lies over the page, right under the "i", and moves nothing.
-//! It comes with a press and never by itself, however long the mouse rests
-//! there.
+// ============================================================================
+// File: talkos-overlay/src/more.rs
+// Module: More (the small "i" in the menu)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// The small "i" beside a name in the menu, for people who want to know more.
+//
+//   - What it says lies over the page, right under the "i", and moves nothing.
+//   - It comes with a press and never by itself, however long the mouse rests
+//     there.
+//   - How: the toolkit lets a widget have an "overlay", a part that is drawn
+//     on top of everything else. `More` is the "i", and `Card` is that part.
+// ============================================================================
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{self, tree, Operation, Widget};
@@ -14,11 +23,15 @@ use crate::aloud::button;
 use crate::{look, menu, Message};
 use talkos_core::t;
 
+/// How wide the card gets at most.
 const BROAD: f32 = 400.0;
+/// Room between the card and the "i", and between the card and the edge.
 const GAP: f32 = 6.0;
 
-/// The "i" after a name. `here` is where the keys are, and `says` is there
-/// while it is open.
+/// Returns the "i" for the line of the menu with this number.
+///
+/// `name` is what stands before it, `here` says whether the keys are on it,
+/// and `says` is the text of the card, which is there only while it is open.
 pub fn more<'a>(name: &str, row: usize, here: bool, says: Option<&'a str>) -> Element<'a, Message> {
     let open = says.is_some();
     let mark = button(
@@ -48,6 +61,7 @@ pub fn more<'a>(name: &str, row: usize, here: bool, says: Option<&'a str>) -> El
     })
 }
 
+/// The "i", and the card while it is open.
 struct More<'a> {
     mark: Element<'a, Message>,
     card: Option<Element<'a, Message>>,
@@ -55,10 +69,13 @@ struct More<'a> {
 }
 
 impl Widget<Message, Theme, Renderer> for More<'_> {
+    /// It keeps nothing in the toolkit's memory for itself.
     fn tag(&self) -> tree::Tag {
         tree::Tag::stateless()
     }
 
+    /// The memory of its parts: first the "i", then the card if there is one.
+    /// The functions below count on that order.
     fn children(&self) -> Vec<widget::Tree> {
         let card = self.card.iter();
         std::iter::once(&self.mark)
@@ -67,16 +84,19 @@ impl Widget<Message, Theme, Renderer> for More<'_> {
             .collect()
     }
 
+    /// Brings that memory up to date when the card came or went.
     fn diff(&self, tree: &mut widget::Tree) {
         let all: Vec<&Element<'_, Message>> =
             std::iter::once(&self.mark).chain(&self.card).collect();
         tree.diff_children(&all);
     }
 
+    /// It takes only the room of the "i".
     fn size(&self) -> Size<Length> {
         self.mark.as_widget().size()
     }
 
+    /// Lays out the "i". The card is laid out on its own, further below.
     fn layout(
         &mut self,
         tree: &mut widget::Tree,
@@ -87,6 +107,7 @@ impl Widget<Message, Theme, Renderer> for More<'_> {
         mark.layout(&mut tree.children[0], renderer, limits)
     }
 
+    /// Hands on what goes through the window, for example for a screen reader.
     fn operate(
         &mut self,
         tree: &mut widget::Tree,
@@ -98,6 +119,7 @@ impl Widget<Message, Theme, Renderer> for More<'_> {
         mark.operate(&mut tree.children[0], layout, renderer, operation);
     }
 
+    /// Draws the "i".
     fn draw(
         &self,
         tree: &widget::Tree,
@@ -112,6 +134,7 @@ impl Widget<Message, Theme, Renderer> for More<'_> {
         mark.draw(tree, renderer, theme, style, layout, cursor, viewport);
     }
 
+    /// Hands on what the mouse and the keys do.
     fn update(
         &mut self,
         tree: &mut widget::Tree,
@@ -129,6 +152,7 @@ impl Widget<Message, Theme, Renderer> for More<'_> {
         );
     }
 
+    /// Which shape the mouse pointer has over it.
     fn mouse_interaction(
         &self,
         tree: &widget::Tree,
@@ -141,6 +165,7 @@ impl Widget<Message, Theme, Renderer> for More<'_> {
         mark.mouse_interaction(tree, layout, cursor, viewport, renderer)
     }
 
+    /// Returns the card that lies over the page, or None while it is closed.
     fn overlay<'b>(
         &'b mut self,
         tree: &'b mut widget::Tree,
@@ -162,6 +187,7 @@ impl Widget<Message, Theme, Renderer> for More<'_> {
     }
 }
 
+/// The open card. `mark` is where its "i" is in the window.
 struct Card<'a, 'b> {
     card: &'b mut Element<'a, Message>,
     tree: &'b mut widget::Tree,
@@ -170,6 +196,8 @@ struct Card<'a, 'b> {
 }
 
 impl overlay::Overlay<Message, Theme, Renderer> for Card<'_, '_> {
+    /// Lays out the card and moves it to its place. `bounds` is the size of
+    /// the window.
     fn layout(&mut self, renderer: &Renderer, bounds: Size) -> layout::Node {
         let room = Size::new(bounds.width - 2.0 * GAP, bounds.height - 2.0 * GAP);
         let limits = layout::Limits::new(Size::ZERO, room);
@@ -197,6 +225,7 @@ impl overlay::Overlay<Message, Theme, Renderer> for Card<'_, '_> {
         }
     }
 
+    /// Draws the card.
     fn draw(
         &self,
         renderer: &mut Renderer,
@@ -211,7 +240,8 @@ impl overlay::Overlay<Message, Theme, Renderer> for Card<'_, '_> {
     }
 }
 
-/// Under the mark, or above it where there is no room, and always inside.
+/// Returns where the corner of the card goes: under the mark, or above it
+/// where there is no room, and always inside of the window.
 fn place(mark: Rectangle, card: Size, window: Size) -> Point {
     let under = mark.y + mark.height + GAP;
     let y = match under + card.height + GAP <= window.height {
@@ -225,10 +255,16 @@ fn place(mark: Rectangle, card: Size, window: Size) -> Point {
     )
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// In the corners and in the middle of a window the card fits in and does
+    /// not lie on its "i".
     #[test]
     fn it_stays_inside_and_never_covers_its_mark() {
         let window = Size::new(660.0, 500.0);
@@ -244,3 +280,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

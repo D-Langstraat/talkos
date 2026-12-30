@@ -1,5 +1,15 @@
-//! What counts down, in sight as long as it runs: a line of its own with
-//! buttons, and beside the time when there is only room for that.
+// ============================================================================
+// File: talkos-overlay/src/timers.rs
+// Module: Timers (in the window)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Shows what counts down, in sight as long as it runs: a line of its own with
+// buttons, and beside the time when there is only room for that.
+//
+//   - Only the picture is made here. The timers are kept by the service, and a
+//     press sends it a message.
+// ============================================================================
 
 use chrono::{DateTime, Local};
 use iced::widget::button::{self};
@@ -14,7 +24,7 @@ use crate::aloud::button;
 use crate::look::{self, text};
 use crate::Message;
 
-/// "4:32", "1:05:09"
+/// Returns what a timer shows at this moment, like "4:32" or "1:05:09".
 fn face(timer: &Timer, now: DateTime<Local>) -> String {
     let ms = timer.shows(now).num_milliseconds();
     // A timer shows its whole length first, and nothing only when it is over.
@@ -28,6 +38,8 @@ fn face(timer: &Timer, now: DateTime<Local>) -> String {
     }
 }
 
+/// The color of the numbers: one that rings stands out, and one that waits is
+/// faint.
 fn color(timer: &Timer) -> Color {
     match timer.state {
         State::Rings => look::cloud(),
@@ -36,6 +48,7 @@ fn color(timer: &Timer) -> Color {
     }
 }
 
+/// A button with this text for the timer with the number `id`.
 fn press<'a>(label: &'a str, id: i64, what: OnTimer) -> Element<'a, Message> {
     button(text(label).size(13))
         .padding(Padding::from([4, 12]))
@@ -44,6 +57,8 @@ fn press<'a>(label: &'a str, id: i64, what: OnTimer) -> Element<'a, Message> {
         .into()
 }
 
+/// The line for one timer: its name or what it is, the time, and the buttons
+/// that make sense right now.
 fn line(timer: &Timer, now: DateTime<Local>) -> Element<'_, Message> {
     let named = match (timer.kind, timer.name.is_empty()) {
         (_, false) => timer.name.as_str(),
@@ -99,7 +114,8 @@ pub fn has_these_buttons(timers: &[Timer], choices: &[Choice]) -> bool {
         && timers.iter().take(MOST).any(|timer| timer.id == id)
 }
 
-/// Each on a line, what ends first on top.
+/// Returns a line for each, in the order they came in, or None if there are no
+/// timers.
 pub fn lines(timers: &[Timer]) -> Option<Element<'_, Message>> {
     let now = Local::now();
     let all = timers.iter().take(MOST).map(|timer| line(timer, now));
@@ -110,7 +126,8 @@ pub fn lines(timers: &[Timer]) -> Option<Element<'_, Message>> {
     })
 }
 
-/// The first of them, for a slim window. It leads to all of them.
+/// Returns the first of them, for a slim window, or None if there is none. A
+/// press on it asks for all of them, and one that rings has a button to stop.
 pub fn first(timers: &[Timer]) -> Option<Element<'_, Message>> {
     let timer = timers.first()?;
     let shown = text(face(timer, Local::now())).size(14).color(color(timer));
@@ -134,11 +151,17 @@ pub fn first(timers: &[Timer]) -> Option<Element<'_, Message>> {
     )
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::Duration;
 
+    /// A timer begins with its full time and ends at zero, and a stopwatch
+    /// counts only seconds that are over.
     #[test]
     fn a_timer_starts_with_its_whole_length() {
         let timer = Timer::new(Kind::Timer, "", Duration::minutes(5));
@@ -152,6 +175,8 @@ mod tests {
         let watch = Timer::new(Kind::Stopwatch, "", Duration::zero());
         assert_eq!(face(&watch, now + Duration::milliseconds(61_900)), "1:01");
     }
+    /// Buttons that all belong to one timer in sight are there already. Those
+    /// that ask which one, or do something else, are not.
     #[test]
     fn the_buttons_of_a_timer_are_there_once() {
         let mut timer = Timer::new(Kind::Timer, "", Duration::minutes(5));
@@ -170,3 +195,5 @@ mod tests {
         assert!(!has_these_buttons(&all, &[]));
     }
 }
+
+// END OF FILE

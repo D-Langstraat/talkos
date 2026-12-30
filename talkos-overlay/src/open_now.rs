@@ -1,5 +1,16 @@
-//! For how long one click is enough, after a password was typed. It stays in
-//! sight for as long as it's so, with the way to end it right beside it.
+// ============================================================================
+// File: talkos-overlay/src/open_now.rs
+// Module: Open Now (after a password)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Shows for how long one click is enough, after a password was typed. It
+// stays in sight for as long as it is so, with the way to end it right beside
+// it.
+//
+//   - Only the picture is made here. The service keeps the time, and a press
+//     sends it the message to lock.
+// ============================================================================
 
 use iced::widget::button::{self};
 use iced::widget::{container, row, space};
@@ -11,6 +22,8 @@ use crate::aloud::button;
 use crate::look::{self, text};
 use crate::Message;
 
+/// Returns the line with the time that is left, or None when nothing is open.
+/// `seconds` is that time.
 pub fn line(seconds: Option<u64>) -> Option<Element<'static, Message>> {
     let left = left(seconds?);
     let locks = button(text(t!("one_password.lock_now")).size(13))
@@ -38,8 +51,10 @@ pub fn line(seconds: Option<u64>) -> Option<Element<'static, Message>> {
     Some(container(line).padding(Padding::ZERO.bottom(6)).into())
 }
 
-/// For a slim window: a press on it is the end of it.
+/// The same for a slim window: only the button that ends it.
 pub fn short(seconds: Option<u64>) -> Option<Element<'static, Message>> {
+    // The question mark ends the function with None when nothing is open. How
+    // long it still is does not matter here.
     seconds?;
     let shown = text(t!("one_password.lock_now"))
         .size(13)
@@ -58,3 +73,5 @@ pub fn short(seconds: Option<u64>) -> Option<Element<'static, Message>> {
             .into(),
     )
 }
+
+// END OF FILE

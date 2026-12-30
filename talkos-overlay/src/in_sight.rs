@@ -1,4 +1,18 @@
-//! A picture in an answer, small. A press opens it.
+// ============================================================================
+// File: talkos-overlay/src/in_sight.rs
+// Module: In Sight (pictures in an answer)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Shows a picture in an answer, small. A press opens it.
+//
+//   - The pictures are read from the disk by `small`, in the background. Until
+//     then an empty place of about the same size stands there.
+//   - The small one is kept in memory and not the whole picture, so many of
+//     them fit.
+//   - The same pictures stand above the typing line before they are sent, and
+//     beside the words of the person afterwards.
+// ============================================================================
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -19,6 +33,8 @@ use crate::{look, Message};
 const HIGH: f32 = 220.0;
 /// Twice that, for a screen with small dots.
 const DOTS: u32 = 2 * HIGH as u32;
+/// A file that would need more memory than this is not opened. A small file
+/// can claim to be a huge picture.
 const MOST_MEMORY: u64 = 400 * 1024 * 1024;
 
 /// One picture, made small.
@@ -30,10 +46,13 @@ pub struct Small {
     square: Handle,
 }
 
-/// What was read, and `None` for what can't be.
+/// What was read, by its path, and `None` for what can't be. A path that is
+/// not in here at all is still being read.
 pub type Pictures = HashMap<String, Option<Small>>;
 
 /// Reads it and makes it small. Slow, so never on the window's own thread.
+///
+/// None if it is no picture or can not be opened.
 pub fn small(path: &str) -> Option<Small> {
     let mut reader = ImageReader::open(Path::new(path))
         .ok()?
@@ -61,6 +80,8 @@ pub fn small(path: &str) -> Option<Small> {
     })
 }
 
+/// Turns a picture into dots of red, green, blue and how solid they are, which
+/// is what the toolkit draws.
 fn as_dots(picture: DynamicImage) -> Handle {
     let dots = picture.into_rgba8();
     Handle::from_rgba(dots.width(), dots.height(), dots.into_raw())
@@ -76,10 +97,14 @@ pub struct Whose<'a> {
 }
 
 impl<'a> Whose<'a> {
+    /// `credit` is the line itself, and `folds` is the number of the answer
+    /// when there is more to know.
     pub fn new(credit: Option<&'a str>, folds: Option<i64>) -> Self {
         Self { credit, folds }
     }
 
+    /// Returns the line, or None if there is nothing to say. It is a button
+    /// only when there is more to know.
     pub fn line(self) -> Option<Element<'a, Message>> {
         let credit = self.credit?;
         let Some(answer) = self.folds else {
@@ -101,8 +126,11 @@ impl<'a> Whose<'a> {
     }
 }
 
-/// Side by side, and each one opens with a press. Whose they are stands right
-/// below.
+/// Shows the pictures of an answer side by side, and each one opens with a
+/// press. Whose they are stands right below.
+///
+/// Those that could not be read are left out. If that leaves none, a line says
+/// that they were not kept. None if there were no pictures at all.
 pub fn all<'a>(
     shown: &'a [InSight],
     read: &'a Pictures,
@@ -125,7 +153,8 @@ pub fn all<'a>(
     )
 }
 
-/// Above the typing line: small, with a round x on its corner.
+/// Shows a picture above the typing line: small, with a round x on its corner
+/// that takes it off again.
 pub fn above_the_line<'a>(one: &'a InSight, read: &'a Pictures) -> Element<'a, Message> {
     const SIDE: f32 = 84.0;
     /// How far the x stands out over the corner.
@@ -159,7 +188,8 @@ pub fn above_the_line<'a>(one: &'a InSight, read: &'a Pictures) -> Element<'a, M
     stack![picture, off].into()
 }
 
-/// In the chat, on their side, above what they said with it.
+/// Shows the pictures that the person brought, on their side of the chat,
+/// above what they said with it. None if there are none.
 pub fn beside_their_words<'a>(
     brought: &'a [InSight],
     read: &'a Pictures,
@@ -180,7 +210,8 @@ pub fn beside_their_words<'a>(
     Some(container(all).align_right(Length::Fill).into())
 }
 
-/// Its place is kept, so nothing jumps when it comes.
+/// An empty place of this size. It stands there until the picture was read, so
+/// nothing jumps when it comes.
 fn a_place_for_it<'a>(wide: f32, high: f32, round: u32) -> Element<'a, Message> {
     container(space().width(wide).height(high))
         .style(move |_| container::Style {
@@ -191,6 +222,8 @@ fn a_place_for_it<'a>(wide: f32, high: f32, round: u32) -> Element<'a, Message> 
         .into()
 }
 
+/// The picture itself, or an empty place while it is read, or a line that says
+/// it is gone.
 fn the_picture<'a>(one: &'a InSight, read: &'a Pictures) -> Element<'a, Message> {
     match read.get(&one.path) {
         Some(Some(small)) => image(small.whole.clone())
@@ -206,6 +239,7 @@ fn the_picture<'a>(one: &'a InSight, read: &'a Pictures) -> Element<'a, Message>
     }
 }
 
+/// A picture that opens with a press.
 fn of<'a>(one: &'a InSight, read: &'a Pictures) -> Element<'a, Message> {
     let inside = the_picture(one, read);
     button(inside)
@@ -216,10 +250,16 @@ fn of<'a>(one: &'a InSight, read: &'a Pictures) -> Element<'a, Message> {
         .into()
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A big picture is made smaller and its square is cut from the middle. A
+    /// file that is no picture gives None.
     #[test]
     fn a_big_one_gets_small_and_a_broken_one_is_left_out() {
         let folder = tempfile::tempdir().unwrap();
@@ -246,3 +286,5 @@ mod tests {
         assert!(all(&shown, &HashMap::from([(path, None)]), nobody).is_some());
     }
 }
+
+// END OF FILE
