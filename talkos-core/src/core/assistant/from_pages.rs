@@ -666,6 +666,19 @@ impl Assistant {
                 has_something_new(&says, question) && is_said_in(&says, &all, question)
             };
             from.extend(pages.iter().position(there));
+            // A word of its own is in it, like the month it is now. Then it's
+            // the page that most of it stands on.
+            if from.is_empty() {
+                let share = |page: &OnAPage| {
+                    let all = [page.title.as_str(), &page.text].join(" ");
+                    looked_up::how_much_of_it(&says, &all, question)
+                };
+                let shares = pages.iter().map(share).enumerate();
+                let most = shares
+                    .filter(|(_, (on_it, all))| *on_it > 0 && on_it * 2 >= *all)
+                    .max_by_key(|(at, (on_it, _))| (*on_it, std::cmp::Reverse(*at)));
+                from.extend(most.map(|(at, _)| at));
+            }
         }
         let read: Vec<&str> = pages
             .iter()
