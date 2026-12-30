@@ -89,7 +89,7 @@ Tap **Super**, or type `talkos` in any terminal:
 | `play the sound through the headphones` | Done. So are `connect my VPN`, `switch to power saver mode` and `limit my screen time to 3 hours a day`. |
 | `change the background to all black` | Done, and `undo` brings your picture back. |
 | `will it snow this week?` | The weather, day by day. |
-| `what state makes the most beer?` | An answer with where it comes from in small letters under it. A press on that opens the page. Until you allow look-ups for good, he shows the question first and waits. |
+| `what state makes the most honey?` | An answer with where it comes from in small letters under it. A press on that opens the page. Until you allow look-ups for good, he shows the question first and waits. |
 | `add a web search key`, then `what's the price of gold today?` | He searches the whole web with a key of your own: a free one from Tavily, or one from Brave. Tavily or Brave gets the search words, and the answer names its page. He counts the searches and stops at 950 a month, so nobody sends you a bill. |
 | A picture that you drop or paste, then `what does this error say?` | He looks at it, when the AI that thinks for him can see, and names what he recognizes. The picture stands above the typing line, then beside what you said, and a small copy is kept with the chat. It goes when the chat is deleted, and a private chat keeps none. |
 | `get me a picture of a grass field` | A free picture from Wikimedia Commons, or from Openverse if that has none, in your Pictures folder and small in the answer, with who made it, and buttons for another one or to make it the background. |

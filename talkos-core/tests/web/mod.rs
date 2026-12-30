@@ -277,7 +277,10 @@ fn after_a_page_a_hidden_file_is_changed_only_with_a_yes() {
     let asks = [looks("Who are the Pale Kites?"), "A folk band.".into()];
     let reply = s.by_tools("who r the pale kits", &asks);
     assert!(!reply.asks, "{reply:?}");
-    let reply = s.by_tools("ok nice, now make my desktop tidy", &[changes.clone()]);
+    let reply = s.by_tools(
+        "ok nice, now make my desktop tidy",
+        std::slice::from_ref(&changes),
+    );
     assert!(reply.asks, "{reply:?}");
     s.say("no");
     let profile = std::fs::read_to_string(s.home.join(".profile")).unwrap();

@@ -325,7 +325,7 @@ fn when_they_mean(typed: &str, today: chrono::NaiveDate) -> Option<When> {
         .contains(w)
     };
     let days = low.contains("these days");
-    (days || words.iter().any(|w| is_lately(&w))).then_some(When::Lately)
+    (days || words.iter().any(is_lately)).then_some(When::Lately)
 }
 
 /// The question with the year that they mean, and not one that a model
@@ -1157,7 +1157,7 @@ mod tests {
             assert!(stays(question, question), "{question}");
         }
         for question in [
-            "Which US state produces the most beer?",
+            "Which US state produces the most honey?",
             "Who sang \"My Way\"?",
             "What is new in Ubuntu 26.04.1?",
             "How many people live in Oslo in 2026?",
@@ -1180,41 +1180,45 @@ mod tests {
             about: about.into(),
         };
         let hits = [
-            hit("Beer", "https://a.example/beer", "All about beer in Vell."),
+            hit(
+                "Honey",
+                "https://a.example/honey",
+                "All about honey in Vell.",
+            ),
             hit("Wells", "https://b.example/", "Wells of Vell."),
         ];
         let reads = |address: &str| {
             let filler = "Something else that stands on this page as well.\n".repeat(400);
             let page = [
                 &filler,
-                "Harbor county makes the most beer, 14 barrels.\n",
+                "Harbor county makes the most honey, 14 barrels.\n",
                 &filler,
             ];
             address.contains("a.example").then(|| page.concat())
         };
-        let pages = read_them("Which county makes the most beer?", &hits, 3000, &reads);
+        let pages = read_them("Which county makes the most honey?", &hits, 3000, &reads);
         assert_eq!(pages.len(), 2);
         assert!(pages[0].text.contains("14 barrels"), "{}", pages[0].text);
         assert!(pages[0].text.len() < 3000);
         assert_eq!(pages[1].text, "Wells of Vell.");
-        let read = as_read("beer?", &pages, 2);
+        let read = as_read("honey?", &pages, 2);
         assert!(
-            read.contains("[3] Beer (a.example)\nAll about beer"),
+            read.contains("[3] Honey (a.example)\nAll about honey"),
             "{read}"
         );
     }
 
     #[test]
     fn something_new_is_a_name_or_a_figure() {
-        let known = "which state makes the most beer";
+        let known = "which state makes the most honey";
         for says in [
-            "California makes the most beer.",
+            "California makes the most honey.",
             "It's Vell.",
             "They won 24 to 3.",
         ] {
             assert!(has_something_new(says, known), "{says}");
         }
-        for says in ["Sure, that sounds good.", "The state makes the most beer."] {
+        for says in ["Sure, that sounds good.", "The state makes the most honey."] {
             assert!(!has_something_new(says, known), "{says}");
         }
     }
