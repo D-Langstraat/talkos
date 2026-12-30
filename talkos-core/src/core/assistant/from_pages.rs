@@ -250,6 +250,20 @@ fn in_order(text: &str) -> String {
     says.join("\n")
 }
 
+/// A year in a question that goes out, and that neither they nor the calendar
+/// gave.
+fn a_year_from_nowhere(question: &str, known: &str) -> Option<i32> {
+    let years = |text: &str| -> Vec<i32> {
+        let words = text.split(|c: char| !c.is_alphanumeric());
+        let years = words.filter(|word| word.len() == 4).filter_map(|word| word.parse().ok());
+        years.filter(|year| (1500..2200).contains(year)).collect()
+    };
+    let now = chrono::Datelike::year(&chrono::Local::now());
+    let known = years(known);
+    let strange = |year: &i32| !(now - 1..=now + 1).contains(year) && !known.contains(year);
+    years(question).into_iter().find(strange)
+}
+
 /// "... set by her in late 2024", where no page has a 2024: small models add a
 /// year where a page only says last week. The rest of it stands without.
 fn without_made_up_years(says: &str, read: &str) -> String {
@@ -403,6 +417,16 @@ impl Assistant {
         let typed = self.was_read.clone().unwrap_or_default();
         if !self.may_go_out(&question, &typed) {
             return Err(t!("from_pages.leave_them_out").to_string());
+        }
+        // "Last February" is the last one, and a model takes it for one that
+        // it read about long ago.
+        let chat = self.turns.iter().rev().take(6).map(|turn| turn.text.as_str());
+        let known: Vec<&str> = chat.chain([typed.as_str()]).collect();
+        if let Some(year) = a_year_from_nowhere(&question, &known.join("\n")) {
+            if !std::mem::replace(&mut self.told_of_a_year, true) {
+                let now = chrono::Local::now().format("%B %-d, %Y").to_string();
+                return Err(t!("from_pages.whose_year", year = year, now = now));
+            }
         }
         if self.settings.web.look_up == LookUp::Ask {
             return Ok(Found {
@@ -873,6 +897,17 @@ fn as_read(question: &str, pages: &[OnAPage], from: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_year_that_nobody_gave_is_noticed() {
+        let now = chrono::Datelike::year(&chrono::Local::now());
+        let asks = "who won the cup in February 2019";
+        assert_eq!(a_year_from_nowhere(asks, "who took it home last feb"), Some(2019));
+        assert_eq!(a_year_from_nowhere(asks, "the 2019 cup, who won"), None);
+        let this = format!("who won the cup in {now}");
+        assert_eq!(a_year_from_nowhere(&this, "who won"), None);
+        assert_eq!(a_year_from_nowhere("a room for 4200 people", ""), None);
+    }
 
     #[test]
     fn nobody_says_twice_that_it_isnt_there() {

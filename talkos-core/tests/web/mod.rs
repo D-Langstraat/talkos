@@ -299,3 +299,23 @@ fn an_answer_with_a_word_of_its_own_still_names_its_source() {
     let reply = s.by_tools("who r the pale kits", &asks);
     assert_eq!(from(&reply), ["Pale Kites"], "{reply:?}");
 }
+
+/// A model puts a year from its books where they said "last".
+#[test]
+fn a_year_that_they_never_said_doesnt_go_out() {
+    let (mut s, server) = with_web(&[]);
+    s.order("always look things up without asking me");
+    let asks = [
+        looks("Pale Kites best album of 2019"),
+        looks("Pale Kites best album last year"),
+        "Low Wind, from 1996.".into(),
+    ];
+    let reply = s.by_tools("best album of the pale kites last yr", &asks);
+    assert_eq!(from(&reply), ["Pale Kites"], "{reply:?}");
+    let went: Vec<String> = server.requests().into_iter().map(|r| r.line).collect();
+    assert!(!went.is_empty() && went.iter().all(|line| !line.contains("2019")), "{went:?}");
+    // Their own year goes along.
+    let asks = [looks("Pale Kites albums of 1996"), "Low Wind.".into()];
+    s.by_tools("what did the pale kites bring out in 1996", &asks);
+    assert!(server.requests().iter().any(|r| r.line.contains("1996")));
+}

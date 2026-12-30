@@ -767,6 +767,8 @@ pub struct Assistant {
     /// The question is about TalkOS or about him, and no page knows that.
     pub(super) about_himself: bool,
     pub(super) looked_in_vain: bool,
+    /// It was told that a year in its question came from nobody.
+    pub(super) told_of_a_year: bool,
     /// The updates run, or did a moment ago.
     pub(super) keeps_house: bool,
     pub(super) has_seen_the_house: bool,
@@ -966,6 +968,7 @@ impl Assistant {
             on_pages: Vec::new(),
             about_himself: false,
             looked_in_vain: false,
+            told_of_a_year: false,
             keeps_house: false,
             has_seen_the_house: false,
             said_its_new: std::cell::Cell::new(false),
@@ -7726,6 +7729,7 @@ impl Assistant {
         self.about_himself = about.is_some();
         self.on_pages.clear();
         self.looked_in_vain = false;
+        self.told_of_a_year = false;
         let reply = self.converse(session, text, &facts, progress);
         self.asked_in_talk = reply
             .text

@@ -4272,6 +4272,7 @@ open_a_search = "Open a web search"
 is_that_so = "[For you only: nobody looked that up. If your answer rests on a fact about the world that somebody could check, look it up with look_it_up first, and then answer with what you find. If it is something everybody knows, talk, an opinion or made up for them, write the same answer once more. Not a word about this note.]"
 not_the_most = "[For you only: in your own answer another one has more than the one that you put first. Read the figures again, put the one with the most first, and write the answer once more. Not a word about this note.]"
 in_order = "By \"{column}\", the most first: {first}"
+whose_year = "Nothing was looked up yet: {year} stands in your question, and they never said that year. It may be one that you only remember. Today is {now}, so \"last\" and \"this\" count from there. Call it again, without any year or number of your own."
 other_words = "[For you only: look once more with look_it_up, in other words: every name in full and written the usual way, the thing by its other name, the year. If that doesn't bring it either, write only: I couldn't find a good answer. Not a word about this note.]"
 look_it_up_then = "[For you only: if this is about the world and not about them or this computer, look it up with look_it_up before you say that you don't know. Otherwise write the same answer once more. Not a word about this note.]"
 
