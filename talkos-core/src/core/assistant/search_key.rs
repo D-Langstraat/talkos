@@ -12,6 +12,7 @@ use super::menu::{pick, row, section, Kind, Row, Section};
 use super::reply::{Progress, Reply};
 use crate::core::desktop::apps;
 use crate::core::keys::{self, Secret};
+use crate::core::memory::MemoryCache;
 use crate::core::settings::{LookUp, WebSettings};
 use crate::core::web_search::{Hit, Site, Trouble};
 use crate::t;
@@ -84,6 +85,21 @@ pub fn search_wish(text: &str) -> Option<SearchWish> {
         .then_some(SearchWish::Give)
 }
 
+pub(super) fn so_far(memory: &MemoryCache) -> u32 {
+    let kept = memory.get_value(COUNT).ok().flatten().unwrap_or_default();
+    let (month, count) = kept.split_once(' ').unwrap_or_default();
+    match month == this_month() {
+        true => count.parse().unwrap_or(0),
+        false => 0,
+    }
+}
+
+/// So many more went out.
+pub(super) fn count(memory: &MemoryCache, more: u32) -> bool {
+    let count = format!("{} {}", this_month(), so_far(memory) + more);
+    memory.set(COUNT, &count).is_ok()
+}
+
 impl Assistant {
     /// Whether he can search the whole web.
     pub(super) fn searches_the_web(&self) -> bool {
@@ -107,21 +123,14 @@ impl Assistant {
         self.parts.reads_pages = false;
     }
 
-    fn searches_so_far(&self) -> u32 {
-        let kept = self.parts.memory.get_value(COUNT).ok().flatten();
-        let kept = kept.unwrap_or_default();
-        let (month, count) = kept.split_once(' ').unwrap_or_default();
-        match month == this_month() {
-            true => count.parse().unwrap_or(0),
-            false => 0,
-        }
+    pub(super) fn searches_so_far(&self) -> u32 {
+        so_far(&self.parts.memory)
     }
 
     /// `false` when it can't be counted: then nothing is searched, because the
     /// limit would hold nobody back.
     fn count_one(&self) -> bool {
-        let count = format!("{} {}", this_month(), self.searches_so_far() + 1);
-        self.parts.memory.set(COUNT, &count).is_ok()
+        count(&self.parts.memory, 1)
     }
 
     pub(super) fn about_search_key(&mut self, session: &mut Session, wish: SearchWish) -> Reply {
@@ -214,10 +223,11 @@ impl Assistant {
         if let Err(e) = keys::keep_for_searches(&key) {
             return Reply::sorry(e);
         }
-        // Whoever brings a key wants him to look.
-        let asks = self.settings.web.look_up != LookUp::Always;
-        if self.settings.web.look_up == LookUp::Never {
-            self.settings.web.look_up = LookUp::Ask;
+        // Whoever goes and gets a key wants him to look, and he says so, with
+        // the way back beside it.
+        let before = std::mem::replace(&mut self.settings.web.look_up, LookUp::Always);
+        let changed = before != LookUp::Always;
+        if changed {
             if let Err(e) = self.settings.save() {
                 self.log("WARN", &e);
             }
@@ -230,17 +240,19 @@ impl Assistant {
             "web_search.stops_at",
             most = self.settings.web.most_searches
         );
-        let says = [works, more, most];
+        let now = match changed {
+            true => t!("web_search.looks_now").to_string(),
+            false => String::new(),
+        };
+        let says = [works, now, more, most];
         let says: Vec<&str> = says.iter().map(String::as_str).collect();
         let says: Vec<&str> = says.into_iter().filter(|part| !part.is_empty()).collect();
         let reply = Reply::say(says.join(" "));
-        match asks {
-            true => reply.choice(
-                t!("web_search.dont_ask"),
-                "always look things up without asking me",
-            ),
-            false => reply,
-        }
+        reply.choice_if(
+            changed,
+            t!("menu.ask_me_each_time"),
+            "ask me before you look things up",
+        )
     }
 
     /// `None` when there is no key. An answer that isn't `ok` tells why nothing

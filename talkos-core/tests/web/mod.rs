@@ -43,12 +43,7 @@ fn encyclopedia() -> FakeServer {
     })
 }
 
-/// The small line that says where an answer is from.
-fn credit(reply: &Reply) -> &str {
-    reply.credit.as_deref().unwrap_or_default()
-}
-
-/// Where that line leads.
+/// The pages that the small line below an answer leads to.
 fn from(reply: &Reply) -> Vec<&str> {
     reply.from_where.iter().map(|one| one.title.as_str()).collect()
 }

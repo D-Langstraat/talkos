@@ -3,7 +3,7 @@
 
 use super::kept::{Begun, Kept, Turn, Which, Who};
 use super::models::in_dollars;
-use super::questions::{self, Item};
+use super::questions::{self, Item, Verdict};
 use crate::core::text::shorten;
 use crate::t;
 use chrono::{DateTime, Local};
@@ -19,6 +19,8 @@ pub(super) fn place_in(folder: &Path, which: Which, at: DateTime<Local>) -> Path
     let name = match which {
         Which::Here => t!("self_test.file", date = date),
         Which::Cloud => t!("self_test.file_cloud", date = date),
+        Which::WebHere => t!("self_test.file_web", date = date),
+        Which::WebCloud => t!("self_test.file_web_cloud", date = date),
     };
     let numbered = |nth: usize| match nth {
         1 => folder.join([&name, ".txt"].concat()),
@@ -32,7 +34,10 @@ pub(super) fn place_in(folder: &Path, which: Which, at: DateTime<Local>) -> Path
 pub(super) fn write(kept: &Kept) -> Result<(), String> {
     let path = &kept.begun.report;
     let new = path.with_extension("new");
-    let text = written(kept, questions::all());
+    let text = match kept.begun.which.is_web() {
+        true => of_the_web(kept),
+        false => written(kept, questions::all()),
+    };
     std::fs::write(&new, text)
         .and_then(|()| std::fs::rename(&new, path))
         .map_err(|e| t!("self_test.cant_write", path = path.display(), e = e))
@@ -88,7 +93,7 @@ fn top(kept: &Kept, done: &[(&Item, &[Turn], &[Turn])]) -> String {
         bare = seconds(average(&bare)),
         paco = seconds(average(&paco))
     ));
-    if *which == Which::Cloud {
+    if which.is_cloud() {
         lines.push(t!("self_test.it_cost", dollars = in_dollars(kept.spent)));
     }
     let more = [
@@ -99,6 +104,85 @@ fn top(kept: &Kept, done: &[(&Item, &[Turn], &[Turn])]) -> String {
     ];
     lines.extend(more);
     lines.join("\n")
+}
+
+/// A list to look through: what was asked, what each of them said, where it is
+/// from, how long it took, and whether it's right.
+fn of_the_web(kept: &Kept) -> String {
+    let which = kept.begun.which;
+    let mut lines = Vec::new();
+    // Right, wrong, and to look up, for each of them.
+    let mut count = [[0usize; 3]; 2];
+    let mut turns: [Vec<&Turn>; 2] = [Vec::new(), Vec::new()];
+    let mut done = 0;
+    for nth in questions::order(which) {
+        let Some((item, known)) = questions::of_the_web().get(nth) else {
+            continue;
+        };
+        let both = [Who::Bare, Who::Paco].map(|who| kept.of(nth, who)?.turns.first());
+        let [Some(bare), Some(paco)] = both else {
+            continue;
+        };
+        done += 1;
+        lines.push(format!("{done}. \"{}\"", item[0]));
+        for (side, turn) in [bare, paco].into_iter().enumerate() {
+            let verdict = known.judge(&turn.answer, kept.begun.at.date_naive());
+            count[side][verdict as usize] += 1;
+            turns[side].push(turn);
+            let verdict = match verdict {
+                Verdict::Right => t!("self_test.right"),
+                Verdict::Wrong => t!("self_test.wrong"),
+                Verdict::LookYourself => t!("self_test.look_yourself"),
+            };
+            let says = turn.answer.split_whitespace().collect::<Vec<_>>().join(" ");
+            let from = match turn.from.is_empty() {
+                true => t!("self_test.from_nowhere").to_string(),
+                false => turn.from.join(", "),
+            };
+            lines.push(format!(
+                "   {}: {verdict} | {} s | {} | {from}",
+                match side {
+                    0 => t!("self_test.bare_one"),
+                    _ => "Paco",
+                },
+                seconds(turn.ms),
+                shorten(&says, 400),
+            ));
+        }
+        let source = known.source;
+        lines.push(t!("self_test.should_say", says = known.in_words(), source = source));
+        lines.push(String::new());
+    }
+    let mut top = vec![
+        t!("self_test.web_title", date = kept.begun.at.format("%B %-d, %Y")),
+        String::new(),
+        t!("self_test.web_what_it_is", count = done, model = kept.begun.model),
+    ];
+    for (side, name) in [t!("self_test.bare_one"), "Paco"].into_iter().enumerate() {
+        let [right, wrong, look] = count[side];
+        let time = seconds(average(&turns[side]));
+        top.push(t!(
+            "self_test.web_score",
+            name = name,
+            right = right,
+            wrong = wrong,
+            look = look,
+            time = time
+        ));
+    }
+    if done < kept.begun.items {
+        top.push(t!("self_test.only_a_part", done = done, all = kept.begun.items));
+    }
+    if let Some(why) = &kept.ended {
+        top.push(t!("self_test.it_ended", why = why));
+    }
+    if which.is_cloud() {
+        top.push(t!("self_test.it_cost", dollars = in_dollars(kept.spent)));
+    }
+    top.push(t!("self_test.judged_by_words").to_string());
+    top.push(String::new());
+    top.extend(lines);
+    top.join("\n") + "\n"
 }
 
 fn one_turn(said: &str, bare: Option<&Turn>, paco: Option<&Turn>) -> String {
@@ -193,6 +277,7 @@ mod tests {
             }],
             ran: vec!["ls\n  -la".into(), "ls -la".into()],
             looked: (0..9).map(|n| format!("look {n}")).collect(),
+            from: Vec::new(),
         };
         kept.note(Line::Half(Half {
             nth: order[0],
@@ -219,6 +304,46 @@ mod tests {
         }
         assert_eq!(text.matches("ls -la").count(), 1);
         assert!(!text.contains("alone\n") && !text.contains("look 7"));
+    }
+
+    #[test]
+    fn a_test_of_the_web_is_a_list_with_a_score() {
+        let dir = tempfile::tempdir().unwrap();
+        let place = Place(dir.path().into());
+        let count = questions::of_the_web().len();
+        let mut kept = place
+            .begin(Begun {
+                which: Which::WebHere,
+                ..begun(count)
+            })
+            .unwrap();
+        let says = |answer: &str, from: &[&str]| Turn {
+            answer: answer.into(),
+            ms: 2_000,
+            from: from.iter().map(ToString::to_string).collect(),
+            ..Turn::default()
+        };
+        // The first is the one about beer, which doesn't change for a while.
+        for (who, turn) in [
+            (Who::Bare, says("California does.", &[])),
+            (Who::Paco, says("Colorado,\nin 2024.", &["example.org"])),
+        ] {
+            let turns = vec![turn];
+            kept.note(Line::Half(Half { nth: 0, who, turns })).unwrap();
+        }
+        kept.begun.at = "2026-12-30T12:00:00Z".parse::<DateTime<chrono::Utc>>()
+            .unwrap()
+            .into();
+        let text = of_the_web(&kept);
+        println!("{text}");
+        for part in [
+            "WRONG | 2.0 s | California does. | no source",
+            "right | 2.0 s | Colorado, in 2024. | example.org",
+            "Paco: 1 right, 0 wrong",
+            &format!("1 of {count}"),
+        ] {
+            assert!(text.contains(part), "{part} isn't in:\n{text}");
+        }
     }
 
     #[test]

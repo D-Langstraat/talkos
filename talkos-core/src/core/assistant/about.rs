@@ -15,6 +15,8 @@ use crate::core::settings::Settings;
 
 /// Facts a model gets to see. More only slows it down.
 pub(super) const FACTS: usize = 6;
+/// Of the best one's score, so much makes another one worth telling.
+const NEAR: f32 = 0.6;
 
 /// Words that say nothing about the subject.
 const PLAIN: &[&str] = &[
@@ -202,6 +204,15 @@ pub enum About {
     WithCanon(String),
 }
 
+impl About {
+    /// Whether that fact fits the question best.
+    pub(super) fn is_first(&self, question: &str) -> bool {
+        let (Self::Known(facts) | Self::WithCanon(facts)) = self;
+        let first = facts.lines().next().unwrap_or_default();
+        first.contains(&["] ", question, "?"].concat())
+    }
+}
+
 /// `None` when the question isn't about TalkOS or Paco.
 pub fn read(
     question: &str,
@@ -314,7 +325,11 @@ pub fn read(
     if !(named || ours || (unknown <= 1 && known > 0)) {
         return None;
     }
-    let mut facts: Vec<&Related> = related.iter().take(FACTS).collect();
+    // Beside one that fits, those that only share a word with the question are
+    // about something else, and a small model mixes them into one answer.
+    let least = related.first().map_or(0.0, |best| best.score * NEAR);
+    let near = related.iter().filter(|fact| fact.score >= least);
+    let mut facts: Vec<&Related> = near.take(FACTS).collect();
     let what_it_is: Vec<Related>;
     if facts.is_empty() {
         what_it_is = canon.related(&["talkos"], character);

@@ -116,11 +116,7 @@ pub fn assistant() -> Result<Assistant, String> {
         },
         always: Always::at(stores::at("always.json")),
         episodes_from: talkos_core::core::assistant::episodes::SITE.to_string(),
-        // For a try with a site on this computer, and for no other one: the
-        // key goes there.
-        searches_at: std::env::var("TALKOS_SEARCHES_AT")
-            .ok()
-            .filter(|at| talkos_core::core::web_page::is_this_computer(at)),
+        searches_at: talkos_core::core::assistant::self_test::searches_at(),
         reads_pages: true,
         reads_from: talkos_core::core::encyclopedia::SITE.to_string(),
         pictures_from: talkos_core::core::picture_site::SITE.to_string(),

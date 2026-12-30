@@ -20,7 +20,7 @@ mod run;
 
 pub use kept::Which;
 pub use models::{Client, Models};
-pub use run::Run;
+pub use run::{searches_at, Run};
 
 use self::kept::{Begun, Kept, Place};
 use super::engine::{Assistant, Pending, Session};
@@ -36,15 +36,20 @@ pub const FLAG: &str = "--self-test";
 const UNIT: &str = "talkos-self-test";
 /// What a yes to the question about the cost says for them.
 const WITH_THE_COST: &str = "start self test with cloud model for up to 50 cents";
+const WEB_WITH_THE_COST: &str = "start web test with cloud model for up to 50 cents";
 const IN_THE_CLOUD: &str = "test yourself with the cloud model";
 const WITH_THE_ONE_HERE: &str = "test yourself with the model here";
+const WEB_IN_THE_CLOUD: &str = "test your web search with the cloud model";
+const WEB_WITH_THE_ONE_HERE: &str = "test your web search with the model here";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Wish {
     /// `None` is whoever thinks for them now.
     Start(Option<Which>),
+    /// The same with questions about the world, which are looked up.
+    StartWeb(Option<Which>),
     /// They have seen what it may cost.
-    Paid,
+    Paid(Which),
     GoOn,
     HowFar,
     Stop,
@@ -64,12 +69,22 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         .join(" ")
         .replace("selftest", "self test");
     if said == WITH_THE_COST {
-        return Some(Wish::Paid);
+        return Some(Wish::Paid(Which::Cloud));
+    }
+    if said == WEB_WITH_THE_COST {
+        return Some(Wish::Paid(Which::WebCloud));
     }
     let (said, which) = without_the_model(&said);
     let is = |all: &[&str]| all.contains(&said);
     if is(START) {
         return Some(Wish::Start(which));
+    }
+    if is(START_WEB) {
+        let which = which.map(|which| match which.is_cloud() {
+            true => Which::WebCloud,
+            false => Which::WebHere,
+        });
+        return Some(Wish::StartWeb(which));
     }
     match which {
         Some(_) => None,
@@ -95,6 +110,18 @@ const START: &[&str] = &[
     "start test of yourself",
     "test yourself against bare ai",
     "test yourself against bare model",
+];
+const START_WEB: &[&str] = &[
+    "test web search",
+    "test web searches",
+    "test web look up",
+    "test web look ups",
+    "test web lookup",
+    "test web lookups",
+    "test yourself on web",
+    "run web test",
+    "start web test",
+    "run self test on web",
 ];
 const HOW_FAR: &[&str] = &[
     "how far is test",
@@ -154,21 +181,33 @@ impl Assistant {
         let wish = understand(text)?;
         let place = Place::usual();
         let last = place.last();
-        let of_its_own = matches!(wish, Wish::Start(_) | Wish::Paid);
+        let of_its_own = matches!(wish, Wish::Start(_) | Wish::StartWeb(_) | Wish::Paid(_));
         if !of_its_own && last.is_none() && !text.to_lowercase().contains("self") {
             return None;
         }
         session.pending = None;
+        let there = self.brain.thinks_there() && self.brain.cloud.is_some();
         Some(match wish {
-            Wish::Start(None) if self.brain.thinks_there() && self.brain.cloud.is_some() => self
-                .ask_about_the_cost(session)
+            Wish::StartWeb(_) if !self.searches_the_web() => {
+                Reply::sorry(t!("self_test.no_search_key"))
+                    .choice(t!("web_search.set_it_up"), "add a web search key")
+            }
+            Wish::Start(None) if there => self
+                .ask_about_the_cost(session, Which::Cloud)
                 .choice(t!("self_test.with_the_one_here"), WITH_THE_ONE_HERE),
-            Wish::Start(None | Some(Which::Here)) => self.test_with(Which::Here),
-            Wish::Start(Some(Which::Cloud)) => self.ask_about_the_cost(session),
-            Wish::Paid => self.test_with(Which::Cloud),
-            Wish::GoOn => match last.filter(can_go_on) {
-                Some(kept) if kept.begun.which == Which::Cloud => self.ask_about_the_cost(session),
-                Some(_) => self.test_with(Which::Here),
+            Wish::StartWeb(None) if there => self
+                .ask_about_the_cost(session, Which::WebCloud)
+                .choice(t!("self_test.with_the_one_here"), WEB_WITH_THE_ONE_HERE),
+            Wish::Start(None) => self.test_with(Which::Here),
+            Wish::StartWeb(None) => self.test_with(Which::WebHere),
+            Wish::Start(Some(which)) | Wish::StartWeb(Some(which)) => match which.is_cloud() {
+                true => self.ask_about_the_cost(session, which),
+                false => self.test_with(which),
+            },
+            Wish::Paid(which) => self.test_with(which),
+            Wish::GoOn => match last.filter(can_go_on).map(|kept| kept.begun.which) {
+                Some(which) if which.is_cloud() => self.ask_about_the_cost(session, which),
+                Some(which) => self.test_with(which),
                 None => none_to_talk_about(),
             },
             Wish::HowFar => last.map_or_else(none_to_talk_about, |kept| how_far(&place, &kept)),
@@ -177,20 +216,28 @@ impl Assistant {
     }
 
     /// The cloud costs something, so it has a yes of its own.
-    fn ask_about_the_cost(&mut self, session: &mut Session) -> Reply {
+    fn ask_about_the_cost(&mut self, session: &mut Session, which: Which) -> Reply {
         if self.brain.cloud.is_none() {
             return Reply::sorry(t!("self_test.no_cloud"));
         }
-        let order = questions::order(Which::Cloud);
-        let all = questions::all();
-        let items: Vec<_> = order.iter().map(|nth| &all[*nth]).collect();
-        session.pending = Some(Pending::Offered(WITH_THE_COST.into()));
-        let text = t!(
+        let order = questions::order(which);
+        let items = order.iter().filter_map(|nth| questions::one(which, *nth));
+        let items: Vec<_> = items.collect();
+        let yes = match which.is_web() {
+            true => WEB_WITH_THE_COST,
+            false => WITH_THE_COST,
+        };
+        session.pending = Some(Pending::Offered(yes.into()));
+        let mut text = t!(
             "self_test.may_it_cost",
             count = items.len(),
             about = models::in_dollars(models::roughly(&items)),
             most = models::in_dollars(models::MOST)
         );
+        if which.is_web() {
+            let searches = t!("self_test.takes_searches", count = items.len());
+            text = [searches, text].join(" ");
+        }
         Reply::ask(text, "yes")
     }
 
@@ -208,7 +255,7 @@ impl Assistant {
             Err(why) => return *why,
         };
         let before = place.read(which).filter(|kept| {
-            let same = kept.begun.model == model && kept.begun.questions == questions::mark();
+            let same = kept.begun.model == model && kept.begun.questions == questions::mark(which);
             same && can_go_on(kept)
         });
         let done = before.as_ref().map(Kept::done);
@@ -228,6 +275,7 @@ impl Assistant {
             Some(done) if done > 0 => {
                 t!("self_test.goes_on", done = done, all = items, file = file)
             }
+            _ if which.is_web() => t!("self_test.web_started", all = items, file = file),
             _ => t!("self_test.started", all = items, file = file),
         })
     }
@@ -239,12 +287,12 @@ impl Assistant {
         let kept = place.begin(Begun {
             which,
             model,
-            questions: questions::mark(),
+            questions: questions::mark(which),
             items: questions::order(which).len(),
             at,
             report: report::place_in(&desktop, which, at),
         })?;
-        if let Some(cloud) = self.brain.cloud.as_ref().filter(|_| which == Which::Cloud) {
+        if let Some(cloud) = self.brain.cloud.as_ref().filter(|_| which.is_cloud()) {
             // The test has a list of its own, and theirs has to be complete.
             let went = t!("self_test.what_goes_out", count = kept.begun.items);
             let gate = &self.parts.gate;
@@ -254,7 +302,7 @@ impl Assistant {
     }
 
     fn model_to_test(&self, which: Which) -> Result<String, Box<Reply>> {
-        if which == Which::Cloud {
+        if which.is_cloud() {
             let cloud = self.brain.cloud.as_ref();
             return cloud
                 .map(|cloud| cloud.model().to_string())
@@ -267,7 +315,14 @@ impl Assistant {
         }
         let sorry = Reply::sorry(t!("self_test.no_model_here"));
         let there = self.brain.cloud.is_some();
-        let sorry = sorry.choice_if(there, t!("self_test.with_the_cloud"), IN_THE_CLOUD);
+        let sorry = sorry.choice_if(
+            there,
+            t!("self_test.with_the_cloud"),
+            match which.is_web() {
+                true => WEB_IN_THE_CLOUD,
+                false => IN_THE_CLOUD,
+            },
+        );
         Err(Box::new(sorry))
     }
 
@@ -405,7 +460,18 @@ mod tests {
             ("stop the test", Wish::Stop),
             ("stop the self test", Wish::Stop),
             ("go on with the self test", Wish::GoOn),
-            (WITH_THE_COST, Wish::Paid),
+            (WITH_THE_COST, Wish::Paid(Which::Cloud)),
+            (WEB_WITH_THE_COST, Wish::Paid(Which::WebCloud)),
+            ("test your web search", Wish::StartWeb(None)),
+            ("test yourself on the web", Wish::StartWeb(None)),
+            (
+                WEB_IN_THE_CLOUD,
+                Wish::StartWeb(Some(Which::WebCloud)),
+            ),
+            (
+                WEB_WITH_THE_ONE_HERE,
+                Wish::StartWeb(Some(Which::WebHere)),
+            ),
             (IN_THE_CLOUD, Wish::Start(Some(Which::Cloud))),
             (WITH_THE_ONE_HERE, Wish::Start(Some(Which::Here))),
         ] {

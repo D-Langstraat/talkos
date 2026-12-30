@@ -27,6 +27,9 @@ const SOMEONE: &str = "someone";
 pub enum Which {
     Here,
     Cloud,
+    /// Questions about the world, which are looked up on the real web.
+    WebHere,
+    WebCloud,
 }
 
 impl Which {
@@ -34,11 +37,23 @@ impl Which {
         match self {
             Self::Here => "here",
             Self::Cloud => "cloud",
+            Self::WebHere => "webhere",
+            Self::WebCloud => "webcloud",
         }
     }
 
+    const ALL: [Self; 4] = [Self::Here, Self::Cloud, Self::WebHere, Self::WebCloud];
+
+    pub fn is_cloud(self) -> bool {
+        matches!(self, Self::Cloud | Self::WebCloud)
+    }
+
+    pub fn is_web(self) -> bool {
+        matches!(self, Self::WebHere | Self::WebCloud)
+    }
+
     pub fn called(word: &str) -> Option<Self> {
-        [Self::Here, Self::Cloud]
+        Self::ALL
             .into_iter()
             .find(|which| which.word() == word)
     }
@@ -89,6 +104,9 @@ pub(super) struct Turn {
     /// What he would have looked at for himself.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub looked: Vec<String>,
+    /// Pages on the web that the answer rests on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub from: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -200,7 +218,7 @@ impl Place {
     /// The one that was worked on last.
     pub fn last(&self) -> Option<Kept> {
         let when = |which: &Which| self.file(*which).metadata().ok()?.modified().ok();
-        [Which::Here, Which::Cloud]
+        Which::ALL
             .into_iter()
             .filter(|which| when(which).is_some())
             .max_by_key(when)

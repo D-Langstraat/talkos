@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use talkos_core::t;
 
 use talkos_core::core::assistant::brain::Source;
-use talkos_core::core::assistant::{Progress, Reply};
+use talkos_core::core::assistant::{from_in_short, Progress, Reply};
 use talkos_core::core::exec::answers::Question;
 use talkos_core::core::exec::copies::Copies;
 use talkos_core::core::exec::journal::{Journal, Record};
@@ -415,6 +415,9 @@ impl Screen {
         }
         if let Some(credit) = &reply.credit {
             println!("{}", self.dim(credit));
+        }
+        if let Some(from) = from_in_short(&reply.from_where) {
+            println!("{}", self.dim(&from));
         }
         for said in reply.talk.iter().flatten() {
             println!("You:  {}\nPaco: {}\n", said.asked, said.answer);

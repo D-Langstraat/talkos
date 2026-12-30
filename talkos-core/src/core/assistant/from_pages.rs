@@ -80,7 +80,6 @@ pub(super) fn inputs() -> Value {
         "type": "object",
         "properties": {
             "question": { "type": "string", "description": t!("from_pages.the_question") },
-            "search": { "type": "string", "description": t!("from_pages.the_search") },
         },
         "required": ["question"],
     })
@@ -187,7 +186,7 @@ pub(super) fn cited(text: &str, pages: usize) -> (String, Vec<usize>) {
     out.push_str(rest);
     // What was only a list of them says nothing without its numbers.
     let empty = |line: &str| {
-        let bare = line.trim().trim_matches(['*', ':', '-', '_', '(', ')', ' ']);
+        let bare = line.trim().trim_matches(['*', ':', '-', '_', '(', ')', ' ', ',']);
         let bare = bare.to_lowercase();
         !line.trim().is_empty() && ["source", "sources", ""].contains(&bare.as_str())
     };
@@ -197,6 +196,19 @@ pub(super) fn cited(text: &str, pages: usize) -> (String, Vec<usize>) {
         .filter(|line| !had_some || !empty(line) || line.trim() == "---")
         .collect();
     (lines.join("\n").trim().to_string(), found)
+}
+
+/// "I couldn't find a good answer", in whatever words.
+fn says_it_isnt_there(answer: &str) -> bool {
+    let low = answer.to_lowercase().replace('\u{2019}', "'");
+    let tried = ["couldn't", "could not", "can't", "cannot", "wasn't able to"];
+    let looked = ["find", "look", "reach", "search"];
+    admits_it(answer)
+        || tried.iter().any(|not| {
+            let after = low.split(not).skip(1);
+            let mut near = after.map(|rest| rest.split_whitespace().take(4));
+            near.any(|mut words| words.any(|w| looked.iter().any(|l| w.starts_with(l))))
+        })
 }
 
 /// Names and figures in an answer that nobody has said so far.
@@ -231,15 +243,13 @@ impl Assistant {
         if !self.may_go_out(&question, &typed) {
             return Err(t!("from_pages.leave_them_out").to_string());
         }
-        let search = text_in(input, "search").ok();
-        let search = search.filter(|words| self.may_go_out(words, &typed));
         if self.settings.web.look_up == LookUp::Ask {
             return Ok(Found {
                 asks: Some(Box::new(self.ask_before_looking(&question))),
                 ..Found::default()
             });
         }
-        let brought = self.gather(&question, search.as_deref(), &mut |_| {});
+        let brought = self.gather(&question, &mut |_| {});
         // Somebody out there wrote it, and it stays in front of the model.
         if let Some(job) = &mut self.open_job {
             job.reads_a_text();
@@ -299,7 +309,6 @@ impl Assistant {
     pub(super) fn gather(
         &mut self,
         question: &str,
-        search: Option<&str>,
         progress: OnProgress,
     ) -> Brought {
         progress(Progress::Doing(t!("tools.looking_it_up").into()));
@@ -308,27 +317,35 @@ impl Assistant {
             false => ROOM_HERE,
         };
         let mut trouble = None;
-        match self.hits_on_the_web(question) {
-            Some(Ok(hits)) if !hits.is_empty() => {
-                return Brought {
-                    pages: read_them(question, &hits, room, &self.reads_a_page()),
-                    trouble: None,
-                };
+        let mut had_nothing = false;
+        // The whole question, and then only the words that matter.
+        let few = looked_up::words_for(question, &[]);
+        let few = few.filter(|few| !few.eq_ignore_ascii_case(question));
+        for words in std::iter::once(question).chain(few.as_deref()) {
+            match self.hits_on_the_web(words) {
+                Some(Ok(hits)) if !hits.is_empty() => {
+                    return Brought {
+                        pages: read_them(question, &hits, room, &self.reads_a_page()),
+                        trouble: None,
+                    };
+                }
+                Some(Ok(_)) => had_nothing = true,
+                Some(Err(why)) => {
+                    trouble = Some(why);
+                    break;
+                }
+                None => break,
             }
-            Some(Err(why)) => trouble = Some(why),
-            _ => {}
         }
-        let plain = looked_up::words_for(question, &[]);
-        let plain = plain.unwrap_or_else(|| question.to_string());
-        let mut searches: Vec<String> = search.map(str::to_string).into_iter().collect();
-        searches.push(plain);
-        searches.dedup();
+        let searches = [few.unwrap_or_else(|| question.to_string())];
         match self.in_the_encyclopedia(question, &searches, room) {
             Ok(pages) => Brought { pages, trouble },
             Err(why) => Brought {
                 // What was read before is better than nothing, with its date.
                 pages: self.read_before(question).into_iter().collect(),
-                trouble: trouble.or(Some(why)),
+                // The web was asked and knew nothing. That the encyclopedia
+                // can't be reached either tells nobody anything.
+                trouble: trouble.or(Some(why).filter(|_| !had_nothing)),
             },
         }
     }
@@ -410,7 +427,7 @@ impl Assistant {
         let mut words = question.clone();
         // One more try with other words, and never a third one.
         for last in [false, true] {
-            let brought = self.gather(&words, None, progress);
+            let brought = self.gather(&words, progress);
             if brought.pages.is_empty() {
                 if let Some(trouble) = brought.trouble {
                     return trouble;
@@ -552,7 +569,12 @@ impl Assistant {
         if !reply.ok || pages.is_empty() && !in_vain {
             return reply;
         }
-        let reply = self.with_its_pages(reply, text, &pages);
+        let mut reply = self.with_its_pages(reply, text, &pages);
+        // Nobody found it, so whatever stands there now is only what somebody
+        // remembers, and it says so.
+        if pages.is_empty() && !says_it_isnt_there(&reply.text) {
+            reply.text = [t!("from_pages.no_good_answer"), reply.text.as_str()].join(" ");
+        }
         match reply.from_where.is_empty() && reply.choices.is_empty() {
             true => self.other_ways_to_look(text, reply),
             false => reply,
@@ -656,6 +678,19 @@ fn as_read(question: &str, pages: &[OnAPage], from: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nobody_says_twice_that_it_isnt_there() {
+        for (says, is) in [
+            ("I couldn't find a good answer.", true),
+            ("I could not look that up right now.", true),
+            ("I don't know who that is.", true),
+            ("I think the Harbor Gulls won it.", false),
+            ("You can't miss it, it's on Main Street.", false),
+        ] {
+            assert_eq!(says_it_isnt_there(says), is, "{says}");
+        }
+    }
 
     #[test]
     fn numbers_of_pages_come_out_of_an_answer() {

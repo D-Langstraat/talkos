@@ -33,12 +33,13 @@ use crate::core::exec::situation::{Holder, Situation};
 use crate::core::files::index::FileIndex;
 use crate::core::memory::MemoryCache;
 use crate::core::semantic_search::meaning::Embedder;
-use crate::core::settings::{AiMode, AiSettings, Settings};
+use crate::core::settings::{AiMode, AiSettings, LookUp, Settings};
 use crate::core::system_record::SystemRecord;
 use crate::core::timers::Timers;
 use crate::core::todos::Todos;
 use crate::core::undo::UndoLog;
-use crate::core::{keys, paths, stores};
+use crate::core::keys::Secret;
+use crate::core::{encyclopedia, keys, paths, stores};
 
 /// Nobody listens there.
 const NOWHERE: &str = "http://127.0.0.1:9";
@@ -139,15 +140,25 @@ impl World for MadeUp {
     }
 }
 
+/// What a test of the web needs of theirs, read before their folders are out
+/// of reach.
+pub struct Web {
+    /// Their key for searches. It goes nowhere but to the place that it is for.
+    pub key: Option<Secret>,
+    /// Another place than that one, on this computer.
+    pub searches_at: Option<String>,
+}
+
 pub(super) struct Room {
     root: TempDir,
     names: Names,
+    web: Option<Web>,
 }
 
 impl Room {
     /// Leave the person's folders, for all of this program and until it ends.
     /// Call it before anything else runs beside it.
-    pub fn enter(which: Which) -> std::io::Result<Self> {
+    pub fn enter(which: Which, web: Option<Web>) -> std::io::Result<Self> {
         let names = Names::of_this_computer();
         let help = stores::at(HELP_INDEX);
         let root = tempfile::Builder::new().prefix("talkos-test-").tempdir()?;
@@ -157,7 +168,7 @@ impl Room {
         for name in LEADS_OUT {
             std::env::remove_var(name);
         }
-        let room = Self { root, names };
+        let room = Self { root, names, web };
         for (name, folder) in [
             ("HOME", "home"),
             ("TALKOS_DATA_DIR", "data"),
@@ -199,6 +210,11 @@ impl Room {
             "Videos",
         ] {
             std::fs::create_dir(self.path("home").join(folder))?;
+        }
+        // It lies here as it does with them, for them alone, and is gone with
+        // the room.
+        if let Some(key) = self.web.as_ref().and_then(|web| web.key.as_ref()) {
+            keys::keep_for_searches(key).map_err(std::io::Error::other)?;
         }
         Ok(())
     }
@@ -249,9 +265,15 @@ impl Room {
                 ..Places::usual(&home, &settings.local)
             },
             episodes_from: nowhere(),
-            reads_from: nowhere(),
-            searches_at: Some(nowhere()),
-            reads_pages: false,
+            reads_from: match &self.web {
+                Some(_) => encyclopedia::SITE.to_string(),
+                None => nowhere(),
+            },
+            searches_at: match &self.web {
+                Some(web) => web.searches_at.clone(),
+                None => Some(nowhere()),
+            },
+            reads_pages: self.web.is_some(),
             pictures_from: nowhere(),
             pictures_second: nowhere(),
             looked_up: LookedUp::at(stores::at("looked_up.json")),
@@ -315,9 +337,9 @@ pub(super) fn settings_for(theirs: &Settings, which: Which) -> Settings {
     let mut settings = Settings {
         language: "en".into(),
         ai: AiSettings {
-            mode: match which {
-                Which::Here => AiMode::Local,
-                Which::Cloud => AiMode::Cloud,
+            mode: match which.is_cloud() {
+                false => AiMode::Local,
+                true => AiMode::Cloud,
             },
             ..theirs.ai.clone()
         },
@@ -327,6 +349,9 @@ pub(super) fn settings_for(theirs: &Settings, which: Which) -> Settings {
     settings.cloud.base_url.clone_from(&theirs.cloud.base_url);
     settings.cloud.model.clone_from(&theirs.cloud.model);
     settings.cloud.timeout_secs = theirs.cloud.timeout_secs;
+    if which.is_web() {
+        settings.web.look_up = LookUp::Always;
+    }
     settings
 }
 

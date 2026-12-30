@@ -10,6 +10,7 @@ mod ask_where;
 mod by_tab;
 mod drawn;
 mod fences;
+mod from_where;
 mod in_sight;
 mod look;
 mod menu;
@@ -54,7 +55,7 @@ use talkos_core::core::assistant::one_password::left;
 use talkos_core::core::assistant::said_at::{self, Said, Things};
 use talkos_core::core::assistant::schedule::notification;
 use talkos_core::core::assistant::{read_in, save_it};
-use talkos_core::core::assistant::{windows, Choice, InSight, Link, Progress, Reply, Status};
+use talkos_core::core::assistant::{windows, Choice, FromWhere, InSight, Link, Progress, Reply, Status};
 use talkos_core::core::exec::answers::Question;
 use talkos_core::core::exec::one_bar;
 use talkos_core::core::keys::{self, Secret};
@@ -283,6 +284,8 @@ enum Message {
     Copy(Piece),
     /// All of a long output, and only its end again.
     ShowAll(i64),
+    /// All pages that an answer rests on, and only the first of them again.
+    Sources(i64),
     SelectAll,
     /// Ctrl+R, for a command that ran before. Once more goes further back.
     SearchBack,
@@ -442,6 +445,8 @@ struct App {
     copied: Option<Piece>,
     /// Whose long output is open.
     all_shown: Option<i64>,
+    /// The answer that shows all pages it rests on.
+    sources_shown: Option<i64>,
     /// How many of the exchanges before are drawn.
     shown: usize,
     /// Something long that they wrote, shown to its end.
@@ -763,6 +768,8 @@ struct Exchange {
     pictures: Vec<InSight>,
     /// Where it is from, which stays in sight too.
     credit: Option<String>,
+    /// The pages on the web that it rests on.
+    from_where: Vec<FromWhere>,
     /// What can still be done with the thing it showed.
     choices: Vec<Choice>,
     /// What stood on the other buttons, and which of them was taken.
@@ -1079,6 +1086,7 @@ impl App {
                 | Message::RunAgain(_)
                 | Message::Aside(..)
                 | Message::ShowAll(_)
+                | Message::Sources(_)
         );
         let next = self.take(message);
         let same = self.same_in_the_box(secure);
@@ -1732,6 +1740,10 @@ impl App {
             Message::ShowAll(place) => {
                 self.selection.borrow_mut().clear();
                 self.all_shown = (self.all_shown != Some(place)).then_some(place);
+                Task::none()
+            }
+            Message::Sources(place) => {
+                self.sources_shown = (self.sources_shown != Some(place)).then_some(place);
                 Task::none()
             }
             Message::CopiedIsOld => {
@@ -3151,6 +3163,7 @@ impl App {
                     cloud: said.cloud.clone(),
                     pictures: said.things.pictures.clone(),
                     credit: None,
+                    from_where: said.things.from_where.clone(),
                     choices: said.things.choices.clone(),
                     offered: said.things.offered.clone(),
                     picked: said.things.picked.clone(),
@@ -3782,6 +3795,7 @@ impl App {
                 },
                 pictures: reply.pictures,
                 credit: reply.credit,
+                from_where: reply.from_where,
                 choices: things.choices,
                 offered: things.offered,
                 picked: things.picked,
@@ -4543,13 +4557,19 @@ impl App {
             true => self.name(Some(place)),
             false => hover(container(self.name(Some(place))).width(Fill), whose),
         });
+        let place_of_it = self.number;
+        let sources = from_where::line(
+            &reply.from_where,
+            place_of_it,
+            self.sources_shown == Some(place_of_it),
+        );
         let pictures = in_sight::all(
             &reply.pictures,
             &self.pictures,
             in_sight::Whose::new(reply.credit.as_deref(), folds),
         );
         if together {
-            body = body.push(answer).push(pictures);
+            body = body.push(answer).push(sources).push(pictures);
             match details {
                 // The first lines of it above the buttons, and all below.
                 Some(all) if long && !self.status.newest_at_bottom => {
@@ -4576,7 +4596,7 @@ impl App {
                 None => {}
             }
         } else {
-            body = body.push(answer).push(pictures);
+            body = body.push(answer).push(sources).push(pictures);
             if let Some(buttons) = buttons {
                 body = body.push(buttons);
             }
@@ -4930,6 +4950,8 @@ impl App {
             place,
             16.0,
         ));
+        let open = self.sources_shown == Some(exchange.number);
+        body = body.push(from_where::line(&exchange.from_where, exchange.number, open));
         let all = &exchange.all_details;
         let folds = folds(&exchange.pictures, &exchange.details, all).then_some(place);
         let whose = in_sight::Whose::new(exchange.credit.as_deref(), folds);

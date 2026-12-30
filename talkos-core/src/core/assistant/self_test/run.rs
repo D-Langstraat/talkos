@@ -11,12 +11,15 @@ use super::kept::{Begun, Half, Kept, Line, Place, Sent, Turn, Which, Who, Works}
 use super::models::{Client, Heard, Metered, Models, Notes};
 use super::questions::{self, Item};
 use super::report;
-use super::room::{settings_for, OnPaper, Room, Written};
+use super::room::{settings_for, OnPaper, Room, Web, Written};
 use crate::core::ai_router::{LlmChatMessage, LlmRequest, LlmResponse};
 use crate::core::assistant::gate::{CloudModel, Gate, Refused};
-use crate::core::assistant::{Assistant, Reply, Session};
+use crate::core::assistant::{search_key, Assistant, Reply, Session};
 use crate::core::exec::runner;
+use crate::core::keys;
+use crate::core::memory::MemoryCache;
 use crate::core::settings::Settings;
+use crate::core::web_page::is_this_computer;
 use crate::t;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -97,6 +100,13 @@ impl Watch {
     }
 }
 
+/// Another place to search than the real one, for a try on this computer and
+/// for no other.
+pub fn searches_at() -> Option<String> {
+    let at = std::env::var("TALKOS_SEARCHES_AT").ok();
+    at.filter(|at| is_this_computer(at))
+}
+
 /// A test that was begun, in the room where it takes place.
 pub struct Run {
     kept: Kept,
@@ -105,6 +115,9 @@ pub struct Run {
     settings: Settings,
     models: Models,
     cloud: Option<Arc<Metered>>,
+    /// Where the searches that they pay for are counted, with how many are left
+    /// this month.
+    searches: Option<(MemoryCache, u32)>,
     _works: Works,
 }
 
@@ -117,8 +130,24 @@ impl Run {
         let kept = place.read(which).ok_or("nothing to go on with")?;
         let works = place.work_alone().ok_or("another one is at work")?;
         place.nobody_said_stop();
-        let room = Room::enter(which).map_err(|e| e.to_string())?;
+        let web = which.is_web().then(|| {
+            let memory = MemoryCache::new().map_err(|e| e.to_string())?;
+            let left = theirs
+                .web
+                .most_searches
+                .saturating_sub(search_key::so_far(&memory));
+            Ok::<_, String>((
+                Web {
+                    key: keys::search_key().map(|(_, key)| key),
+                    searches_at: searches_at(),
+                },
+                (memory, left),
+            ))
+        });
+        let (web, searches) = web.transpose()?.unzip();
+        let room = Room::enter(which, web).map_err(|e| e.to_string())?;
         Ok(Self {
+            searches,
             kept,
             place,
             room,
@@ -131,7 +160,7 @@ impl Run {
 
     /// Ask everything that is still open, and write the result.
     pub fn go(mut self, mut models: Models) -> Result<(), String> {
-        if self.kept.begun.which == Which::Cloud {
+        if self.kept.begun.which.is_cloud() {
             let cloud = models.cloud.take();
             self.cloud = cloud.map(|model| Arc::new(Metered::new(model, self.kept.spent)));
         }
@@ -150,7 +179,7 @@ impl Run {
 
     fn all_rounds(&mut self, watch: &Watch) -> Result<(), Halt> {
         let Begun { which, items, .. } = self.kept.begun;
-        if which == Which::Cloud && self.cloud.is_none() {
+        if which.is_cloud() && self.cloud.is_none() {
             return Err(Halt::Because(t!("self_test.no_cloud").into()));
         }
         let order: Vec<usize> = questions::order(which).into_iter().take(items).collect();
@@ -215,9 +244,8 @@ impl Run {
 
     /// One half of an item, until it is there and written down.
     fn one(&mut self, nth: usize, who: Who, asked: &Asked, watch: &Watch) -> Result<(), Halt> {
-        let item = questions::all()
-            .get(nth)
-            .ok_or("no such question".to_string())?;
+        let item =
+            questions::one(self.kept.begun.which, nth).ok_or("no such question".to_string())?;
         let mut tries = 0;
         loop {
             watch.wait()?;
@@ -314,9 +342,12 @@ impl Run {
     }
 
     /// The same words to Paco, one after the other.
-    fn with_paco(&self, item: &Item, asked: &Asked, watch: &Watch) -> Result<Came, Halt> {
+    fn with_paco(&mut self, item: &Item, asked: &Asked, watch: &Watch) -> Result<Came, Halt> {
         let paper = Arc::new(OnPaper::default());
         let mut paco = self.paco(&paper, asked)?;
+        if self.searches.as_ref().is_some_and(|(_, left)| *left == 0) {
+            return Err(Halt::Because(t!("self_test.no_searches_left").into()));
+        }
         let mut session = Session::default();
         let mut turns = Vec::new();
         for said in item {
@@ -326,14 +357,26 @@ impl Run {
             let reply = paco.handle(&mut session, said, &mut |_| {});
             let ms = began.elapsed().as_millis() as u64;
             if watch.did_cut() {
+                self.count_for_them(&paco);
                 return Ok(Came::Cut);
             }
             if let Some(why) = asked.notes.trouble().filter(|_| !reply.ok) {
+                self.count_for_them(&paco);
                 return Ok(Came::Trouble(why));
             }
             turns.push(self.turn_of(&reply, ms, asked.notes.take(), paper.take()));
         }
+        self.count_for_them(&paco);
         Ok(Came::Turns(turns))
+    }
+
+    /// They go off their free ones, so he counts them with the others.
+    fn count_for_them(&mut self, paco: &Assistant) {
+        if let Some((memory, left)) = &mut self.searches {
+            let went_out = paco.searches_so_far();
+            search_key::count(memory, went_out);
+            *left = left.saturating_sub(went_out);
+        }
     }
 
     fn turn_of(&self, reply: &Reply, ms: u64, sent: Vec<Sent>, on_paper: Written) -> Turn {
@@ -349,6 +392,7 @@ impl Run {
             sent,
             ran: clean(on_paper.ran),
             looked: clean(on_paper.looked),
+            from: reply.from_where.iter().map(|at| at.host.clone()).collect(),
         }
     }
 

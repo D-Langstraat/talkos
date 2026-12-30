@@ -4,14 +4,98 @@
 //! chat. Nothing in it is about a real person.
 
 use super::kept::Which;
+use chrono::NaiveDate;
 use std::sync::OnceLock;
 
 const FILE: &str = include_str!("../../../../lang/self_test.tsv");
+const OF_THE_WEB: &str = include_str!("../../../../lang/web_test.tsv");
 /// So many go to the model in the cloud, which costs something.
 const IN_THE_CLOUD: usize = 60;
 
 /// One question, or the turns of a chat.
 pub(super) type Item = Vec<&'static str>;
+
+/// How the answer to one about the world is known to be right.
+pub(super) struct Checked {
+    /// The last day on which it is. `None` when it is another one every day.
+    until: Option<NaiveDate>,
+    /// One of these is in a right answer.
+    says: Vec<&'static str>,
+    /// Where somebody looked it up for this test.
+    pub source: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Verdict {
+    Right,
+    Wrong,
+    /// Only somebody who looks now can tell.
+    LookYourself,
+}
+
+impl Checked {
+    pub fn judge(&self, answer: &str, today: NaiveDate) -> Verdict {
+        let low = answer.to_lowercase();
+        let has = self.says.iter().any(|says| low.contains(says));
+        match self.until {
+            Some(until) if today <= until => match has {
+                true => Verdict::Right,
+                false => Verdict::Wrong,
+            },
+            // A price without a figure is none on any day.
+            None if !has => Verdict::Wrong,
+            _ => Verdict::LookYourself,
+        }
+    }
+
+    /// What it should say.
+    pub fn in_words(&self) -> String {
+        self.says.first().copied().unwrap_or_default().to_string()
+    }
+}
+
+/// Those about the world, by the way they are asked: first each of them in one
+/// way, and then all of them in another.
+pub(super) fn of_the_web() -> &'static [(Item, Checked)] {
+    static ALL: OnceLock<Vec<(Item, Checked)>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        let lines = OF_THE_WEB.lines().filter(|l| !l.starts_with('#'));
+        let lines: Vec<Vec<&str>> = lines.map(|l| l.split('\t').collect()).collect();
+        let ways = lines.iter().map(|l| l.len()).max().unwrap_or(0);
+        let mut all = Vec::new();
+        for way in 3..ways {
+            for line in &lines {
+                let [until, says, source, ..] = line[..] else {
+                    continue;
+                };
+                let Some(asked) = line.get(way) else {
+                    continue;
+                };
+                let until = match until {
+                    "?" => None,
+                    "-" => Some(NaiveDate::MAX),
+                    day => NaiveDate::parse_from_str(day, "%Y-%m-%d").ok(),
+                };
+                let says = says.split('|').collect();
+                let known = Checked {
+                    until,
+                    says,
+                    source,
+                };
+                all.push((vec![*asked], known));
+            }
+        }
+        all
+    })
+}
+
+/// The question that has this number in such a test.
+pub(super) fn one(which: Which, nth: usize) -> Option<&'static Item> {
+    match which.is_web() {
+        true => of_the_web().get(nth).map(|(item, _)| item),
+        false => all().get(nth),
+    }
+}
 
 /// All of them, in the order of the file, by which an answer finds its
 /// question again.
@@ -26,8 +110,12 @@ pub(super) fn all() -> &'static [Item] {
 }
 
 /// Changes with every word in the file.
-pub(super) fn mark() -> String {
-    blake3::hash(FILE.as_bytes()).to_hex()[..12].to_string()
+pub(super) fn mark(which: Which) -> String {
+    let file = match which.is_web() {
+        true => OF_THE_WEB,
+        false => FILE,
+    };
+    blake3::hash(file.as_bytes()).to_hex()[..12].to_string()
 }
 
 /// Which ones, and in which order. The file goes from subject to subject, and
@@ -37,6 +125,8 @@ pub(super) fn order(which: Which) -> Vec<usize> {
     let most = match which {
         Which::Here => count,
         Which::Cloud => count.min(IN_THE_CLOUD),
+        // They stand in a good order as they are.
+        Which::WebHere | Which::WebCloud => return (0..of_the_web().len()).collect(),
     };
     mixed(count).take(most).collect()
 }
@@ -71,6 +161,27 @@ mod tests {
             assert!(item.iter().all(|turn| !turn.trim().is_empty()), "{item:?}");
         }
         let first: BTreeSet<_> = all.iter().map(|item| item[0]).collect();
+        assert_eq!(first.len(), all.len(), "one is there twice");
+    }
+
+    #[test]
+    fn those_about_the_world_are_typed_in_three_ways() {
+        let all = of_the_web();
+        assert_eq!(all.len(), 60);
+        assert!(all.iter().all(|(item, _)| item.len() == 1));
+        let day = |day: &str| day.parse::<NaiveDate>().unwrap();
+        for (nth, answer, at, verdict) in [
+            (0, "It's Colorado.", "2026-12-30", Verdict::Right),
+            (0, "California", "2026-12-30", Verdict::Wrong),
+            // Next summer there are other figures.
+            (0, "It's Colorado.", "2028-01-01", Verdict::LookYourself),
+            // The price of gold.
+            (11, "About $3,590", "2026-12-30", Verdict::LookYourself),
+            (11, "I can't say", "2026-12-30", Verdict::Wrong),
+        ] {
+            assert_eq!(all[nth].1.judge(answer, day(at)), verdict, "{answer}");
+        }
+        let first: BTreeSet<_> = all.iter().map(|(item, _)| item[0]).collect();
         assert_eq!(first.len(), all.len(), "one is there twice");
     }
 

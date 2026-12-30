@@ -212,6 +212,6 @@ mod yes_or_no;
 pub mod your_boxes;
 
 pub use engine::{Ahead, Assistant, Parts, Seen, Session, Status};
-pub use reply::{Choice, FromWhere, InSight, Link, Progress, Reply};
+pub use reply::{from_in_short, Choice, FromWhere, InSight, Link, Progress, Reply};
 pub use update_rows::Part;
 pub use yes_or_no::has_a_no;

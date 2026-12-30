@@ -7728,7 +7728,13 @@ impl Assistant {
         if !reply.ok || reply.asks {
             return reply;
         }
-        self.with_what_was_found(reply, text)
+        let of_the_key = about.is_some_and(|about| about.is_first("what is a web search key"));
+        let offers = of_the_key && !self.searches_the_web();
+        self.with_what_was_found(reply, text).choice_if(
+            offers,
+            t!("web_search.add_it"),
+            "add a web search key",
+        )
     }
 
     pub(super) fn finish_answer(

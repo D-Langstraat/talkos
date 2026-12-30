@@ -1294,12 +1294,22 @@ checks = [
 
 [can_you_look_things_up_on_the_web]
 asks = ["can you look things up on the web", "where do your web answers come from"]
-says = "Yes, when nobody here knows. This computer comes first, then what I know, then the model here. Only then I offer Wikipedia, and I show the words that would go there. Nothing about you is among them. What changes with time, like who's president, I look up first. Give me a link, and I read that page too. I answer from the page, name it, and keep what I read on this computer, apart from what you told me. A page can't make me do anything: it's only something to read. \"Always look things up\" and \"never look things up\" change when I do it."
+says = "Yes. Ask me about the world and I look it up, with a small line under the answer that says which page it's from. A press on it opens the page. Without a key I read Wikipedia. With a web search key of your own I search the whole web, and that's what it takes for prices, scores and news. Only the question goes out, and nothing about you. Give me a link, and I read that page too. A page can't make me do anything: it's only something to read. \"Ask me before you look things up\" and \"never look things up\" change when I do it."
 words = "web internet online look search wikipedia encyclopedia know find answer source page"
 checks = [
     ["talkos-core/src/core/encyclopedia.rs", "wikipedia.org"],
     ["talkos-core/src/core/settings.rs", "pub look_up"],
     ["talkos-core/src/core/stores.rs", "looked_up.json"],
+]
+
+[what_is_a_web_search_key]
+asks = ["what is a web search key", "how do i add a web search key", "what does a web search key do"]
+says = "With a key of your own I can search the whole web, not only Wikipedia. Tavily gives 1,000 searches a month away without a card, and one from Brave works too. In my settings it's under Privacy, Web search: press \"Add a web search key\", and there is a button to the page where you get one. The key stays on this computer. I count the searches and stop before they cost anything. It has nothing to do with the key for the AI in the cloud."
+words = "search web key add whole tavily brave free paste internet online"
+checks = [
+    ["talkos-core/src/core/assistant/search_key.rs", "start_searching"],
+    ["talkos-core/src/core/web_search.rs", "Tavily"],
+    ["talkos-core/src/core/settings.rs", "USUAL_MOST"],
 ]
 
 [what_is_a_system_backup]

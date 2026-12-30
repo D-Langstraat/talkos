@@ -332,6 +332,8 @@ fn roots(text: &str) -> std::collections::HashSet<String> {
 mod tests {
     use super::*;
 
+    const SOON: std::time::Duration = std::time::Duration::from_secs(5);
+
     #[test]
     fn an_address_has_no_spaces_or_signs_in_it() {
         assert_eq!(
@@ -396,7 +398,7 @@ mod tests {
         ] {
             assert_eq!(may_ask(site), may, "{site}");
         }
-        let open = search("http://en.wikipedia.org", "tin roofs");
+        let open = search("http://en.wikipedia.org", "tin roofs", SOON);
         assert!(matches!(open, Err(Trouble::Refused(_))), "{open:?}");
     }
 
@@ -425,7 +427,7 @@ mod tests {
         let (site, asked) = answers(format!(
             "HTTP/1.1 302 Found\r\nLocation: http://{place}/?q=tin+roofs\r\nContent-Length: 0\r\n\r\n"
         ));
-        let got = search(&site, "tin roofs");
+        let got = search(&site, "tin roofs", SOON);
         assert!(matches!(got, Err(Trouble::Refused(_))), "{got:?}");
         assert!(asked.join().unwrap().contains("tin"));
         assert!(other.accept().is_err(), "someone else was asked");
@@ -435,7 +437,7 @@ mod tests {
     fn an_answer_has_an_end() {
         let body = "x".repeat(MOST_BYTES as usize + 10);
         let (site, asked) = answers(format!("HTTP/1.1 200 OK\r\n\r\n{body}"));
-        let got = search(&site, "tin roofs");
+        let got = search(&site, "tin roofs", SOON);
         assert_eq!(
             got,
             Err(Trouble::Refused("it answered with too much".into()))

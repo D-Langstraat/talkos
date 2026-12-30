@@ -27,7 +27,7 @@ pub fn run(which: Option<String>) -> i32 {
 fn work(which: Which) -> Result<(), String> {
     // What is needed of the person's is read here, and nothing after it.
     let theirs = Settings::load()?;
-    let key = cloud_key().filter(|_| which == Which::Cloud);
+    let key = cloud_key().filter(|_| which.is_cloud());
     lang::follow(&theirs.language);
     let run = Run::begin(which, &theirs)?;
     run.go(models(theirs, which, key))
@@ -39,7 +39,7 @@ fn models(theirs: Settings, which: Which, key: Option<String>) -> Models {
     let cloud = CloudClient::from_settings(&theirs.cloud, key);
     let here = move || Arc::new(OllamaClient::from_settings(&local)) as Client;
     Models {
-        here: (which == Which::Here).then(|| Box::new(here) as _),
+        here: (!which.is_cloud()).then(|| Box::new(here) as _),
         cloud: cloud.map(|cloud| Arc::new(cloud) as Arc<dyn CloudModel>),
         embedder: embedder.map(|model| Arc::new(model) as Arc<dyn Embedder>),
     }
