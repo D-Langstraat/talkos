@@ -155,6 +155,9 @@ impl CarefulRunner {
             c if c.contains("gio mime") && c.contains("vnd.") => {
                 Some("No default applications".to_string())
             }
+            c if c.contains("gio mime") && c.contains("x-zerosize") => {
+                Some("Default application for a/b: org.gnome.TextEditor.desktop".to_string())
+            }
             c if c.contains("gio mime") => read(".player").map(|p| match p.is_empty() {
                 true => "No default applications".to_string(),
                 false => format!("Default application for a/b: {p}.desktop"),
@@ -10030,6 +10033,35 @@ fn a_player_that_stands_still_is_told_twice() {
         let told = ran.iter().filter(|c| c.contains("--play-uri")).count();
         assert_eq!(told, times, "{state:?}: {reply:?}\n{ran:?}");
     }
+}
+
+/// A song with nothing in it isn't one, and its first bytes say nothing about
+/// who plays it. The others play, and not in the text editor.
+#[test]
+fn a_song_with_nothing_in_it_is_left_out() {
+    let mut s = setup(&[]);
+    a_small_shelf(&mut s);
+    s.write("Music/Brass Otters/Harbor Songs/00 - Nothing.mp3", "");
+    for (id, name) in [
+        ("rhythmbox", "Rhythmbox"),
+        ("org.gnome.TextEditor", "Text Editor"),
+    ] {
+        s.write(
+            &format!(".apps/{id}.desktop"),
+            &format!("[Desktop Entry]\nName={name}\nExec={id} %U\n"),
+        );
+    }
+    s.write(".apps.tsv", "Rhythmbox=AudioVideo\n");
+    s.write(".player", "rhythmbox");
+    s.write(".kind", "application/x-zerosize");
+    s.restart();
+    let reply = s.order("play my music");
+    let ran = s.pretended().join("\n");
+    assert!(ran.contains("--play-uri"), "{reply:?}\n{ran}");
+    assert!(
+        !ran.contains("Nothing.mp3") && !ran.contains("TextEditor"),
+        "{ran}"
+    );
 }
 
 /// An order to play is an order for music: what was paused goes on, and with

@@ -213,7 +213,8 @@ fn walk(root: &Path) -> Vec<PathBuf> {
     files
 }
 
-fn kind_of(path: &Path) -> Option<Kind> {
+/// Whether its name says that it is a sound or a film.
+pub fn kind_of(path: &Path) -> Option<Kind> {
     let ending = path.extension()?.to_string_lossy().to_lowercase();
     let ending = ending.as_str();
     if AUDIO.contains(&ending) || ending == MARKERS {

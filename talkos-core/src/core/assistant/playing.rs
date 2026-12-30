@@ -1251,6 +1251,12 @@ impl Assistant {
     ) -> Reply {
         let (empty, items): (Vec<Item>, Vec<Item>) =
             items.into_iter().partition(|i| i.empty_marker);
+        // One with nothing in it stops a player before it gets to the others.
+        let has_something = |i: &Item| i.path.metadata().map_or(true, |about| about.len() > 0);
+        let items = match items.iter().any(has_something) {
+            true => items.into_iter().filter(has_something).collect(),
+            false => items,
+        };
         let Some(first) = items.first().cloned() else {
             return Reply::sorry(t!(
                 "playing.theres_no_music_in_only_a",

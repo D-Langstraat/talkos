@@ -15,6 +15,7 @@ use crate::core::exec::journal::Record;
 use crate::core::exec::plan::quote;
 use crate::core::exec::runner::{self, Outcome};
 use crate::core::exec::whole_screen::in_a_terminal;
+use crate::core::files::media;
 use crate::t;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -410,13 +411,19 @@ impl Assistant {
             }
         };
         // A sound or film of a rare kind has no program of its own, and still
-        // plays in the one for all the others.
-        let like = match kind.split_once('/') {
-            Some(("audio", _)) => Some("audio/mpeg"),
-            Some(("video", _)) => Some("video/mp4"),
-            _ => None,
+        // plays in the one for all the others. One whose first bytes say
+        // nothing is what its name says, or it would open in the text editor.
+        let by_name = media::kind_of(Path::new(target));
+        let (like, says_nothing) = match (kind.split_once('/'), by_name) {
+            (Some(("audio", _)), _) => (Some("audio/mpeg"), false),
+            (Some(("video", _)), _) => (Some("video/mp4"), false),
+            (Some(("application", _)), Some(media::Kind::Audio)) => (Some("audio/mpeg"), true),
+            (Some(("application", _)), Some(media::Kind::Video)) => (Some("video/mp4"), true),
+            _ => (None, false),
         };
-        self.app_for_kind(&kind)
+        Some(kind)
+            .filter(|_| !says_nothing)
+            .and_then(|kind| self.app_for_kind(&kind))
             .or_else(|| self.app_for_kind(like?))
     }
 
