@@ -56,7 +56,8 @@ pub enum Wish {
     /// "What song is this?"
     WhatPlays,
     /// "What can you play?"
-    WhatIsThere,
+    /// All of it, or only what is to be heard or to be seen.
+    WhatIsThere(Option<Kind>),
     /// "That's not the one with the kite."
     NotThat(String),
 }
@@ -196,7 +197,6 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         return None;
     }
     if [
-        "play my music",
         "what can you play",
         "what can i play",
         "what can i watch",
@@ -210,7 +210,12 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     ]
     .contains(&low.as_str())
     {
-        return Some(Wish::WhatIsThere);
+        let has = |any: &[&str]| any.iter().any(|word| low.contains(word));
+        return Some(Wish::WhatIsThere(match () {
+            _ if has(&["music", "album", "song"]) => Some(Kind::Audio),
+            _ if has(&["movie", "show", "watch"]) => Some(Kind::Video),
+            _ => None,
+        }));
     }
     let said = low.replace("what's", "what is").replace("whats", "what is");
     let said = said
@@ -535,7 +540,7 @@ impl Assistant {
     ) -> Reply {
         match wish {
             Wish::Play(play) => self.play(session, play, progress),
-            Wish::WhatIsThere => self.what_is_there(progress),
+            Wish::WhatIsThere(kind) => self.what_is_there(kind, progress),
             Wish::WhatPlays => self.what_plays(),
             Wish::NotThat(said) => self.not_that_one(session, &said),
             Wish::TheyAreIn(place) => match self.media_place(&place) {
@@ -648,9 +653,10 @@ impl Assistant {
         (items, away)
     }
 
-    fn what_is_there(&mut self, progress: OnProgress) -> Reply {
+    fn what_is_there(&mut self, kind: Option<Kind>, progress: OnProgress) -> Reply {
         progress(Progress::Doing(t!("playing.looking_whats_there").into()));
-        let (items, away) = self.media();
+        let (mut items, away) = self.media();
+        items.retain(|item| kind.is_none_or(|kind| item.kind == kind));
         let there = summary(&items);
         let mut reply = match there.is_empty() {
             true => Reply::say(t!("playing.i_dont_see_any_music_or")),
@@ -1302,16 +1308,23 @@ impl Assistant {
             .collect();
         // Two at once is noise.
         self.look_up("playerctl -a pause 2>/dev/null");
-        let opened = match targets.len() {
-            1 => self.launch_target(&name, &target),
-            _ => self.launch_many(&name, &app, &targets),
+        let opens = |all: &mut Self| match targets.len() {
+            1 => all.launch_target(&name, &target),
+            _ => all.launch_many(&name, &app, &targets),
         };
+        let opened = opens(self);
         // An error comes with its words. Without them it may only be slow.
-        let library = app.id.contains("Rhythmbox");
+        let library = is_a_library(&app);
         if !opened.ok && opened.details.is_some() {
             return opened;
         }
-        let plays = self.is_it_playing(&first);
+        let mut plays = self.is_it_playing(&first);
+        // One that only just started has no songs in mind yet and lets go of
+        // what it was told. Now that it is there it is told once more.
+        if !plays && library && self.player_stands_still() {
+            opens(self);
+            plays = self.is_it_playing(&first);
+        }
         if !opened.ok && !plays {
             return opened;
         }
@@ -1326,7 +1339,7 @@ impl Assistant {
         // Its window shows a library and not what plays, so it stays behind.
         if plays && library {
             let open = self.windows();
-            for window in open.iter().filter(|w| w.is_showing() && w.app == app.name) {
+            for window in open.iter().filter(|w| w.is_in_sight() && w.app == app.name) {
                 self.act_on(window.id, "minimize");
             }
             return Reply::say(t!("playing.playing", name = name))
@@ -1346,6 +1359,11 @@ impl Assistant {
             text,
             ..Reply::say("").stepping_aside()
         }
+    }
+
+    fn player_stands_still(&self) -> bool {
+        let says = self.look_up("playerctl -p rhythmbox status 2>&1");
+        ["Stopped", "Paused"].contains(&says.stdout.trim())
     }
 
     /// The player's own word for it. It may take a moment to begin.
@@ -1406,7 +1424,7 @@ impl Assistant {
     fn launch_many(&mut self, name: &str, app: &App, targets: &[String]) -> Reply {
         // Given many files, this one plays the last of them. The first plays
         // now and the others wait behind it.
-        if app.id.contains("Rhythmbox") {
+        if is_a_library(app) {
             let all: Vec<String> = targets.iter().map(|t| quote(t)).collect();
             let command = format!(
                 "rhythmbox-client --clear-queue --play-uri={} --enqueue {}",
@@ -1424,6 +1442,12 @@ impl Assistant {
             Err(e) => Reply::sorry(t!("playing.i_couldnt_make_a_list_of", e = e)),
         }
     }
+}
+
+/// The player that comes with Ubuntu shows all there is, and plays what it is
+/// told by a program of its own.
+fn is_a_library(app: &App) -> bool {
+    app.id.to_lowercase().contains("rhythmbox")
 }
 
 const CODECS: &str = "gstreamer1.0-libav gstreamer1.0-plugins-ugly";

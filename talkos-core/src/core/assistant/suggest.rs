@@ -411,6 +411,11 @@ fn shortly(text: &str) -> Option<Any> {
         }
         _ => of,
     };
+    // "Play my music" is all of it, and no list of what there is.
+    if ["my music", "my songs"].contains(&any.said.as_str()) {
+        (any.count, any.kind) = (None, Some(Kind::Audio));
+        return Some(any);
+    }
     // "Play some music" is for the player, which goes on where it was.
     let music = any.said.ends_with("music") && like.is_empty() && of.is_empty();
     if !open || what.is_empty() && !shuffles || music && !shuffles {

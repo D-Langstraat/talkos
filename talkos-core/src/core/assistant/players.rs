@@ -99,6 +99,30 @@ pub(super) fn understand(text: &str) -> Option<(Wish, String)> {
     }
 }
 
+/// What the button on the line for what plays says, and how to have it back.
+/// Whatever else somebody says for it is for whoever reads it.
+pub const HIDE_IT: &str = "hide the player line";
+pub const SHOW_IT: &str = "show the player line";
+pub(super) const MUTE_IT: &str = "mute only the player";
+pub(super) const UNMUTE_IT: &str = "unmute only the player";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum OnTheLine {
+    Hide(bool),
+    Mute(bool),
+}
+
+pub(super) fn on_the_line(text: &str) -> Option<OnTheLine> {
+    let said = text.trim().trim_end_matches(['.', '!']).to_lowercase();
+    match said.as_str() {
+        HIDE_IT => Some(OnTheLine::Hide(true)),
+        SHOW_IT => Some(OnTheLine::Hide(false)),
+        MUTE_IT => Some(OnTheLine::Mute(true)),
+        UNMUTE_IT => Some(OnTheLine::Mute(false)),
+        _ => None,
+    }
+}
+
 /// "Where is the music coming from", "which app is playing this".
 pub(super) fn asks_where_from(low: &str) -> bool {
     let words: Vec<&str> = low
@@ -117,6 +141,43 @@ pub(super) fn asks_where_from(low: &str) -> bool {
 }
 
 impl Assistant {
+    /// The line for what plays, in his own window.
+    pub(super) fn the_player_line(&mut self, wish: OnTheLine) -> Reply {
+        let on = match wish {
+            OnTheLine::Hide(on) => on,
+            OnTheLine::Mute(on) => return self.mute_the_player(on),
+        };
+        self.settings.window.hides_player = on;
+        if let Err(e) = self.settings.save() {
+            return Reply::sorry(t!("copying.i_couldnt_keep_that", e = e));
+        }
+        let reply = match on {
+            true => Reply::say(t!("players.line_is_hidden"))
+                .choice(t!("players.show_the_line"), SHOW_IT),
+            false => {
+                Reply::say(t!("players.line_is_back")).choice(t!("players.hide_the_line"), HIDE_IT)
+            }
+        };
+        reply.for_anyone()
+    }
+
+    fn mute_the_player(&mut self, on: bool) -> Reply {
+        let plays = self.players().into_iter().find(|p| p.plays || p.paused);
+        let Some(player) = plays else {
+            return Reply::say(t!("playing.nothing_is_playing_right_now"));
+        };
+        let streams = players::streams_of(&player, &self.look_up(players::STREAMS).stdout);
+        let done = !streams.is_empty() && self.run_quietly(&player.mute(&streams, on)).success();
+        let name = player.name;
+        match (done, on) {
+            (false, _) => Reply::sorry(t!("players.cant_mute", name = name)),
+            (_, true) => {
+                Reply::say(t!("players.muted", name = name)).choice(t!("window.unmute"), UNMUTE_IT)
+            }
+            (_, false) => Reply::say(t!("players.unmuted", name = name)),
+        }
+    }
+
     /// Everything that can play and runs, the one that is meant first: what
     /// plays now, then the one used last, then what waits.
     pub(super) fn players(&self) -> Vec<Player> {
@@ -299,10 +360,10 @@ impl Assistant {
 }
 
 /// What to show of a player that nobody sees: it plays or waits, and none of
-/// its windows is in sight.
+/// its windows is in sight. One on another desktop isn't.
 pub fn unseen(printed: &str, windows: &str) -> Option<(Player, OnAir)> {
     let open = super::windows::read_windows(windows);
-    let seen = |p: &Player| open.iter().any(|w| w.is_showing() && p.owns(&w.app));
+    let seen = |p: &Player| open.iter().any(|w| w.is_in_sight() && p.owns(&w.app));
     // A page in a browser that was paused is over for most people.
     let waits = |p: &Player| p.paused && p.can_quit;
     let mut all = players::read(printed);
@@ -315,6 +376,7 @@ pub fn unseen(printed: &str, windows: &str) -> Option<(Player, OnAir)> {
         name: one.name.clone(),
         plays: one.plays,
         can_quit: one.can_quit,
+        muted: false,
     };
     Some((one, on_air))
 }
@@ -402,7 +464,8 @@ mod tests {
         let hidden = "([(uint64 3, 'Rhythmbox', 'Music', 'hidden')],)";
         let shown = "([(uint64 3, 'Rhythmbox', 'Music', '')],)";
         assert!(unseen(plays, shown).is_none());
-        for windows in [hidden, "(@a(tsss) [],)"] {
+        let away = "([(uint64 3, 'Rhythmbox', 'Music', 'elsewhere')],)";
+        for windows in [hidden, away, "(@a(tsss) [],)"] {
             let (_, line) = unseen(plays, windows).unwrap();
             assert_eq!(line.text, "Tin Roof by The Brass Otters");
             assert!(line.plays && line.can_quit);

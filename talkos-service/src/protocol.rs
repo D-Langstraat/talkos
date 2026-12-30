@@ -108,6 +108,9 @@ pub enum OnPlayer {
     Pause,
     GoOn,
     Next,
+    /// Only what this one plays. The rest of the computer goes on.
+    Mute,
+    Unmute,
     Quit,
 }
 

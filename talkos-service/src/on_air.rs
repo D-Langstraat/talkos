@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use talkos_core::core::assistant::players::unseen;
 use talkos_core::core::assistant::windows::list_command;
-use talkos_core::core::desktop::players::{OnAir, Player, LIST};
+use talkos_core::core::desktop::players::{is_muted, streams_of, OnAir, Player, LIST, STREAMS};
 
 use crate::looked_at::LookedAt;
 use crate::protocol::OnPlayer;
@@ -43,8 +43,18 @@ fn command_for(player: &Player, what: OnPlayer) -> String {
         OnPlayer::Pause => player.pause(),
         OnPlayer::GoOn => player.go_on(),
         OnPlayer::Next => player.next(),
+        OnPlayer::Mute | OnPlayer::Unmute => {
+            let streams = streams_of(player, &ask(STREAMS));
+            player.mute(&streams, what == OnPlayer::Mute)
+        }
         OnPlayer::Quit => player.quit(),
     }
+}
+
+/// Whether nobody hears it, although it plays.
+fn muted(player: &Player) -> bool {
+    let first = streams_of(player, &ask(STREAMS)).into_iter().next();
+    first.is_some_and(|id| is_muted(&ask(&format!("wpctl get-volume {id}"))))
 }
 
 impl Air {
@@ -78,6 +88,10 @@ impl Air {
                 true => None,
                 false => unseen(&printed, &ask(&list_command())),
             };
+            let on = on.map(|(player, line)| {
+                let muted = muted(&player);
+                (player, OnAir { muted, ..line })
+            });
             let every = match on {
                 Some(_) => WHILE_ON,
                 None => ELSE,

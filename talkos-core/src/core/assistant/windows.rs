@@ -67,11 +67,18 @@ pub(super) struct Window {
     pub(super) app: String,
     pub(super) title: String,
     hidden: bool,
+    /// On another desktop than the one they look at.
+    elsewhere: bool,
 }
 
 impl Window {
     pub(super) fn is_showing(&self) -> bool {
         !self.hidden
+    }
+
+    /// Before their eyes, as far as other windows let it.
+    pub(super) fn is_in_sight(&self) -> bool {
+        !self.hidden && !self.elsewhere
     }
 
     /// "Files: Home", without saying the app twice.
@@ -489,6 +496,7 @@ pub(super) fn read_windows(text: &str) -> Vec<Window> {
                 app: four[1].strip_prefix('=')?.to_string(),
                 title: four[2].strip_prefix('=')?.to_string(),
                 hidden: four[3] == "=hidden",
+                elsewhere: four[3] == "=elsewhere",
             })
         })
         .collect()

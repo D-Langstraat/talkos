@@ -33,6 +33,43 @@ pub struct OnAir {
     pub plays: bool,
     /// It lets others close it.
     pub can_quit: bool,
+    /// Nobody hears it, although it plays.
+    #[serde(default)]
+    pub muted: bool,
+}
+
+/// Everything that makes a sound, with the numbers to reach it by.
+pub const STREAMS: &str = "wpctl status 2>/dev/null";
+
+/// The numbers of what this player sends to the speakers. `wpctl status` has
+/// them under "Streams:", each program with its channels one step further in.
+pub fn streams_of(player: &Player, status: &str) -> Vec<u32> {
+    let sound = status.split("\nVideo").next().unwrap_or_default();
+    let Some((_, streams)) = sound.split_once("Streams:") else {
+        return Vec::new();
+    };
+    let mut all = Vec::new();
+    let mut last: Option<u32> = None;
+    for line in streams.lines() {
+        let line = line.trim_start_matches(|c: char| !c.is_ascii_digit());
+        let Some((id, name)) = line.split_once(". ") else {
+            continue;
+        };
+        // Its channels come after it. One that listens has inputs only.
+        let channel =
+            name.contains(['>', '<']) || name.contains("output_") || name.contains("input_");
+        match channel {
+            true if name.contains("output_") => all.extend(last.take()),
+            true => {}
+            false => last = id.parse().ok().filter(|_| player.owns(name.trim())),
+        }
+    }
+    all
+}
+
+/// "Volume: 0.40 [MUTED]"
+pub fn is_muted(printed: &str) -> bool {
+    printed.contains("[MUTED]")
 }
 
 /// Asks all of them at once. Only reads.
@@ -136,6 +173,14 @@ impl Player {
         format!("playerctl -p {} next", self.bus)
     }
 
+    /// Only its own sound, with the numbers from [`streams_of`].
+    pub fn mute(&self, streams: &[u32], on: bool) -> String {
+        let each = streams
+            .iter()
+            .map(|id| format!("wpctl set-mute {id} {}", u8::from(on)));
+        each.collect::<Vec<_>>().join("; ")
+    }
+
     /// Asked to leave, which it may answer with a question of its own.
     pub fn quit(&self) -> String {
         self.call("Quit")
@@ -165,6 +210,33 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_what_it_plays_is_muted() {
+        let status = "PipeWire 'pipewire-0' [1.6.2, ines@boat]\n\nAudio\n ├─ Devices:\n │      44. Built-in Audio [alsa]\n\
+                      ├─ Sinks:\n │  *   50. Built-in Audio Analog Stereo [vol: 0.40]\n │\n └─ Streams:\n        \
+                      70. Rhythmbox\n             71. output_FL       > Built-in Audio:playback_FL\t[active]\n             \
+                      72. output_FR       > Built-in Audio:playback_FR\t[active]\n        80. Firefox\n             \
+                      81. input_FL        < Built-in Audio:capture_FL\n        90. Firefox\n             \
+                      91. output_FL       > Built-in Audio:playback_FL\n\nVideo\n └─ Streams:\n        99. Rhythmbox\n";
+        let named = |name: &str| Player {
+            name: name.into(),
+            ..Player::default()
+        };
+        let rhythmbox = named("Rhythmbox");
+        assert_eq!(streams_of(&rhythmbox, status), [70]);
+        assert_eq!(
+            streams_of(&named("Firefox"), status),
+            [90],
+            "not what listens"
+        );
+        assert!(streams_of(&named("VLC"), status).is_empty());
+        assert_eq!(
+            rhythmbox.mute(&[70, 90], true),
+            "wpctl set-mute 70 1; wpctl set-mute 90 1"
+        );
+        assert!(is_muted("Volume: 0.40 [MUTED]") && !is_muted("Volume: 0.40"));
+    }
 
     #[test]
     fn every_player_tells_about_itself() {

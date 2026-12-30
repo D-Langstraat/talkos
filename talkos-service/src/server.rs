@@ -19,7 +19,7 @@ use talkos_core::core::assistant::matches::Matcher;
 use talkos_core::core::assistant::schedule::notification;
 use talkos_core::core::assistant::self_test;
 use talkos_core::core::assistant::setups::Setups;
-use talkos_core::core::assistant::while_it_runs;
+use talkos_core::core::assistant::{menu, while_it_runs};
 use talkos_core::core::assistant::{Assistant, Session};
 use talkos_core::core::day_by_day::{watch::Watch, Area};
 use talkos_core::core::desktop::apps;
@@ -589,9 +589,13 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
             // Without waiting either: it is about what runs right now, which is
             // no use once that is over.
             ToService::Aside(text) => {
-                let answer = while_it_runs::answer(&text).map(Box::new);
+                let page = || is_ours.then(|| menu::opens_meanwhile(&text)).flatten();
+                let answer = while_it_runs::answer(&text).or_else(page).map(Box::new);
                 if let (Some(reply), Ok(mut asides)) = (&answer, shared.asides.lock()) {
-                    asides.push((text, (**reply).clone()));
+                    // A page that opened is no part of the chat.
+                    if reply.menu.is_none() {
+                        asides.push((text, (**reply).clone()));
+                    }
                 }
                 send(&FromService::Aside(answer))?;
             }

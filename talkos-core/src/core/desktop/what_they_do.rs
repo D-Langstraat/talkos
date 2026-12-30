@@ -89,11 +89,7 @@ const ABOUT: &[(&str, &str)] = &[
     ("same bar on every desktop", "each desktop has the same bar"),
     (
         "what the time opens",
-        "a click on the time opens the calendar or the settings",
-    ),
-    (
-        "double click on the time",
-        "two quick clicks on the time open the other one",
+        "a left click on the time opens the calendar or the settings, a right click the other one",
     ),
     (
         "look of the desktop buttons",

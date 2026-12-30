@@ -409,16 +409,6 @@ const SETTINGS: &[Setting] = &[
         ]),
     },
     Setting {
-        name: "double click on the time",
-        said: &[
-            "double click on the time",
-            "double clicking the time",
-            "double click on the clock",
-        ],
-        places: &[(OURS, "time-twice")],
-        kind: Kind::Switch("true", "false"),
-    },
-    Setting {
         name: "look of the desktop buttons",
         said: &[
             "look of the desktop buttons",
@@ -3233,8 +3223,6 @@ fn say(setting: &Setting, value: &str) -> String {
             t!("preferences.the_time_opens_the_calendar").into()
         }
         ("what the time opens", _) => t!("preferences.the_time_opens_my_settings").into(),
-        ("double click on the time", "on") => t!("preferences.two_clicks_open_the_other").into(),
-        ("double click on the time", _) => t!("preferences.two_clicks_are_one_again").into(),
         ("window buttons", side) => t!("preferences.the_window_buttons_are_on_the", side = side),
         ("automatic sleep", "off") => t!("preferences.the_computer_stays_awake_now_also").into(),
         ("automatic sleep", _) => t!("preferences.the_computer_goes_to_sleep_by").into(),

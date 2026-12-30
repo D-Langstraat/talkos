@@ -16,6 +16,13 @@ pub enum Which {
     /// A sheet with a corner folded over.
     Paper,
     Folder,
+    /// The signs that every player has.
+    Play,
+    Pause,
+    Next,
+    /// Out of the way, and it goes on.
+    Dash,
+    Cross,
 }
 
 struct Drawn(Which, Color);
@@ -36,6 +43,7 @@ struct Sheet {
     frame: Frame,
     one: f32,
     color: Color,
+    bold: bool,
 }
 
 impl Sheet {
@@ -46,7 +54,7 @@ impl Sheet {
     fn stroke(&mut self, path: &Path) {
         let line = Stroke::default()
             .with_color(self.color)
-            .with_width(1.9 * self.one)
+            .with_width(if self.bold { 4.2 } else { 1.9 } * self.one)
             .with_line_cap(LineCap::Round)
             .with_line_join(LineJoin::Round);
         self.frame.stroke(path, line);
@@ -83,6 +91,18 @@ impl Sheet {
         let size = Size::new(wide * self.one, high * self.one);
         let block = Path::rounded_rectangle(self.at(x, y), size, self.one.into());
         self.filled(&block);
+    }
+
+    /// One that points to the right, from here on.
+    fn triangle(&mut self, x: f32) {
+        let triangle = Path::new(|path| {
+            path.move_to(self.at(x, 5.0));
+            path.line_to(self.at(x + 12.0, 12.0));
+            path.line_to(self.at(x, 19.0));
+            path.close();
+        });
+        self.filled(&triangle);
+        self.stroke(&triangle);
     }
 
     fn cable(&mut self) {
@@ -160,6 +180,7 @@ impl<Message> canvas::Program<Message> for Drawn {
             frame: Frame::new(renderer, bounds.size()),
             one: bounds.width / 24.0,
             color: self.1,
+            bold: false,
         };
         // What is drawn again is found by the shapes, and a straight line is
         // none. This one covers all of it.
@@ -189,6 +210,21 @@ impl<Message> canvas::Program<Message> for Drawn {
                     (21.5, 19.5),
                     (2.5, 19.5),
                 ]);
+            }
+            Which::Play => sheet.triangle(6.5),
+            Which::Pause => {
+                sheet.block(5.5, 4.0, 4.5, 16.0);
+                sheet.block(14.0, 4.0, 4.5, 16.0);
+            }
+            Which::Next => {
+                sheet.triangle(3.5);
+                sheet.block(17.5, 4.5, 3.5, 15.0);
+            }
+            Which::Dash => sheet.block(4.0, 14.5, 16.0, 3.2),
+            Which::Cross => {
+                sheet.bold = true;
+                sheet.lines(&[(5.0, 5.0), (19.0, 19.0)]);
+                sheet.lines(&[(19.0, 5.0), (5.0, 19.0)]);
             }
             Which::Menu(Picture::Cable) => sheet.cable(),
             Which::Menu(Picture::Wireless) => sheet.wireless(),
