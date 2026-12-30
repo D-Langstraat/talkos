@@ -1,27 +1,56 @@
-//! The notes of the trash. Beside each thing in there lies a small file that
-//! says where it came from. Once the thing is out of the trash, its note is
-//! about nothing, and taking it away loses nobody anything.
+// ============================================================================
+// File: talkos-core/src/core/assistant/trash_notes.rs
+// Module: Trash Notes (left out of a safety question)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// The notes of the trash. Beside each thing in there lies a small file that
+// says where it came from. Once the thing is out of the trash, its note is
+// about nothing, and taking it away loses nobody anything.
+//
+//   - How it fits in: before Paco asks whether a command may delete
+//     something, work/nothing_lost.rs drops the steps that lose nothing. The
+//     steps that only delete such notes are found here.
+//   - Nothing is run and nothing is changed here. The command is only read,
+//     and the trash is looked at.
+//   - When in doubt the answer is None, and the whole command counts.
+// ============================================================================
 
 use crate::core::exec::copies::with_target;
 use crate::core::exec::lexer::{self, After, Command, Word};
 use crate::core::exec::safety::{assess, Risk};
 use std::path::{Path, PathBuf};
 
+/// The trash folder of the desktop, seen from the home folder. It has two
+/// folders inside: "files" with the things, and "info" with a note for each.
 const TRASH: &str = ".local/share/Trash";
+/// The ending of a note: `a.txt` in "files" has the note `a.txt.trashinfo` in
+/// "info".
 const NOTE: &str = ".trashinfo";
 /// These take away one file each, and never a folder.
 const PLAIN: &[&str] = &["-f", "-v", "-fv", "-vf", "--force", "--verbose", "--"];
 
-/// The command without the steps that only take away such notes. `None` when it
-/// has no such step, or when it does something else that could bring the same
-/// name into the trash again.
+// ============================================================================
+// Public API
+// ============================================================================
+
+/// Returns the command without the steps that only take away such notes.
+///
+/// `cwd` is the folder that the command starts in, `home` the home folder of
+/// the user. If nothing else is left, the answer is "true", the command that
+/// does nothing. `None` when it has no such step, or when it does something
+/// else that could bring the same name into the trash again.
 pub(super) fn without_spent_notes(command: &str, cwd: &Path, home: &Path) -> Option<String> {
     let script = lexer::parse(command).ok()?;
     if script.defines_function || !script.substitutions.is_empty() {
         return None;
     }
+    // `canonicalize` follows links to the real folder, so that two ways to
+    // write the same place compare as equal.
     let trash = home.join(TRASH).canonicalize().ok()?;
     let letters: Vec<char> = command.chars().collect();
+    // `here` follows each `cd`. `left` holds the names that the steps so far
+    // moved out of the trash, and `rest` the text of the steps that stay.
     let mut here = cwd.to_path_buf();
     let mut left: Vec<String> = Vec::new();
     let mut rest = String::new();
@@ -40,6 +69,8 @@ pub(super) fn without_spent_notes(command: &str, cwd: &Path, home: &Path) -> Opt
             .map_or(letters.len(), |next| next.starts);
         let part: String = letters.get(one.starts..ends)?.iter().collect();
         if let Some(notes) = notes_taken(one, &here, home, &trash) {
+            // A note is spent when its thing was moved out by an earlier step,
+            // or when no such thing is in the trash to begin with.
             let spent = |name: &String| {
                 left.contains(name) || trash.join("files").join(name).symlink_metadata().is_err()
             };
@@ -71,18 +102,28 @@ pub(super) fn without_spent_notes(command: &str, cwd: &Path, home: &Path) -> Opt
     found.then(|| if is_half { whole } else { rest.to_string() })
 }
 
-/// `gio trash --restore trash:///a.txt`
+// ============================================================================
+// Internal Helpers
+// ============================================================================
+
+/// Whether this step is `gio trash --restore ...`, which puts something from
+/// the trash back to where it was.
 fn puts_back(one: &Command) -> bool {
     let words: Vec<&str> = one.words.iter().map(|word| word.text.as_str()).collect();
     matches!(words[..], ["gio", "trash", "--restore", ..])
 }
 
+/// Returns one step without the sign that joins it to the next, because
 /// "a && " is no whole line.
 fn without_its_end(part: &str) -> &str {
     part.trim_end_matches(|c: char| c.is_whitespace() || "&|;".contains(c))
 }
 
-/// The one file that a word means, by its real place.
+/// Returns the one file that a word means, by its real place.
+///
+/// `here` is the folder that the step runs in. `None` when Bash would make
+/// something else of the word (a pattern or a variable other than the home
+/// folder), or when its folder does not exist.
 fn place(word: &Word, here: &Path, home: &Path) -> Option<PathBuf> {
     let at_home = ["~", "$HOME", "${HOME}"].iter().find_map(|start| {
         let rest = word.text.strip_prefix(start).filter(|_| word.expands)?;
@@ -99,17 +140,22 @@ fn place(word: &Word, here: &Path, home: &Path) -> Option<PathBuf> {
     {
         return None;
     }
+    // Only the folder is resolved. The last part stays as it was written, so a
+    // link is not mistaken for the file that it points to.
     let folder = path.parent()?.canonicalize().ok()?;
     Some(folder.join(path.file_name()?))
 }
 
-/// The name of what lies in this part of the trash.
+/// Returns the file name of `path` when it lies directly in `folder`, which is
+/// one of the two parts of the trash. `None` when it lies anywhere else.
 fn name_in(folder: &Path, path: &Path) -> Option<String> {
     let name = path.file_name()?.to_str()?;
     (path.parent() == Some(folder)).then(|| name.to_string())
 }
 
-/// Whose notes this takes away, when it does nothing else.
+/// Returns the names of the things whose notes this step takes away.
+///
+/// `None` unless it is a plain `rm` that names nothing but notes in the trash.
 fn notes_taken(one: &Command, here: &Path, home: &Path, trash: &Path) -> Option<Vec<String>> {
     let (first, args) = one.words.split_first()?;
     if first.text != "rm" || first.expands || !does_only_this(one) {
@@ -130,11 +176,15 @@ fn notes_taken(one: &Command, here: &Path, home: &Path, trash: &Path) -> Option<
             .filter(|name| !name.is_empty())
             .map(str::to_string)
     };
+    // Collecting into an `Option` gives `None` as soon as one of the files is
+    // no note.
     files.into_iter().map(note).collect()
 }
 
-/// What this moves out of the trash, to where nothing is in the way: one that
-/// is left where it was keeps its note.
+/// Returns the names of the things that this step moves out of the trash.
+///
+/// `None` unless it is a plain `mv` of things in the trash to a place outside
+/// where nothing is in the way: one that is left where it was keeps its note.
 fn taken_out(one: &Command, here: &Path, home: &Path, trash: &Path) -> Option<Vec<String>> {
     let (first, args) = one.words.split_first()?;
     if first.text != "mv" || first.expands || !does_only_this(one) {
@@ -157,6 +207,8 @@ fn taken_out(one: &Command, here: &Path, home: &Path, trash: &Path) -> Option<Ve
     from.iter().map(name).collect()
 }
 
+/// Whether the step is a bare command: no variables set, no redirects, no pipe,
+/// not in the background. Only then its words say all that it does.
 fn does_only_this(one: &Command) -> bool {
     one.assignments.is_empty()
         && one.redirects.is_empty()
@@ -165,10 +217,16 @@ fn does_only_this(one: &Command) -> bool {
         && !one.piped_into
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Makes a home folder for a test, with a trash that has two things, their
+    /// two notes, and the note "gone.txt" that is about nothing.
     fn a_home() -> tempfile::TempDir {
         let home = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
         for folder in ["files", "info"] {
@@ -188,6 +246,8 @@ mod tests {
         home
     }
 
+    /// Steps that take away spent notes are left out, and the other steps stay
+    /// as they were typed.
     #[test]
     fn a_note_about_nothing_may_go() {
         let home = a_home();
@@ -225,6 +285,8 @@ mod tests {
         }
     }
 
+    /// Anything that could lose a file, or a note that is still needed, gives
+    /// None.
     #[test]
     fn nothing_else_in_the_trash_goes_with_it() {
         let home = a_home();
@@ -263,3 +325,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

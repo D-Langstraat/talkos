@@ -1,6 +1,20 @@
-//! "Ask me again before updates", "stop asking me before you update": whether
-//! a question comes first, for one kind of work. Such a sentence names the
-//! work and never asks for it.
+// ============================================================================
+// File: talkos-core/src/core/assistant/asked_first.rs
+// Module: Asked First (a question before some work)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Understands "ask me again before updates" and "stop asking me before you
+// update": whether a question comes first, for one kind of work. Such a
+// sentence names the work and never asks for it.
+//
+//   - How it fits in: the engine calls understand() and then asked_first().
+//     What may go without a question is kept in core/exec/always.rs.
+//   - Asking again works for every kind of work on that list.
+//   - Not asking can be turned on by words for updates only. For anything
+//     else the button beside the commands does it.
+//   - Limit: a kind of work that always needs a question is not read here.
+// ============================================================================
 
 use super::engine::Assistant;
 use super::everyday;
@@ -10,18 +24,26 @@ use crate::core::exec::always::{self, Allowed};
 use crate::t;
 use std::collections::BTreeSet;
 
+/// What they want: a question first, or none, and for which work.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Wish {
     /// The beginnings of the words for the work. None means all of it.
     about: Vec<String>,
+    /// True to be asked first, false to go ahead without a question.
     asks: bool,
     /// Exactly the one with this name, from the list in the menu.
+    ///
+    /// Then `about` is empty.
     named: Option<String>,
 }
 
+// What stem() makes of "update".
 const UPDATES: &str = "updat";
 
 /// "Updates", "updating" and "updated" are one thing here.
+///
+/// A short beginning is enough to compare words. Words for the same work get
+/// the same one: an upgrade is an update, and a backup is a snapshot.
 fn stem(word: &str) -> String {
     let same = match word {
         "upgrade" | "upgrades" | "upgrading" | "upgraded" => "update",
@@ -35,6 +57,8 @@ fn stem(word: &str) -> String {
     short.unwrap_or(same).to_string()
 }
 
+/// Returns the words of a text in small letters, without apostrophes, so
+/// "don't" is "dont".
 fn words_of(text: &str) -> Vec<String> {
     text.to_lowercase()
         .replace(['\u{2019}', '\''], "")
@@ -44,6 +68,12 @@ fn words_of(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Reads such a wish from a message, or returns None when it is about something
+/// else.
+///
+/// Two forms are known: "ask me before ..." and "... without asking". Every
+/// word around the work has to fit, so that "ask me something about updates" is
+/// not one.
 pub(super) fn understand(text: &str) -> Option<Wish> {
     if let Some(name) = permissions::named(text) {
         return Some(Wish {
@@ -77,6 +107,8 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     let named: Vec<&str> = match before.iter().all(|w| POLITE.contains(w)) {
         // "Ask me [again] before you update anything".
         true => {
+            // `how` is what stands between "ask" and the word for "before", and
+            // `what` starts with that word.
             let (how, what) =
                 after.split_at(after.iter().position(|w| {
                     ["before", "about", "when", "whenever", "for", "if"].contains(w)
@@ -104,6 +136,8 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
             let rest = [
                 "me", "first", "again", "from", "now", "on", "anymore", "every", "time",
             ];
+            // Without a word like "always", it is about this one time, and so a
+            // request to do the work.
             if !lasts || !after.iter().all(|w| rest.contains(w)) {
                 return None;
             }
@@ -129,6 +163,7 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     if named.is_empty() || about.is_empty() {
         return None;
     }
+    // For all work there is only the way to more questions, and none to fewer.
     if about.iter().all(|word| all.contains(&word.as_str())) {
         return asks.then_some(Wish {
             about: Vec::new(),
@@ -146,11 +181,17 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     })
 }
 
+/// Whether a kind of work has this stem among its words.
 fn is_about(one: &Allowed, word: &str) -> bool {
     words_of(&one.in_words()).iter().any(|w| stem(w) == word)
 }
 
 impl Assistant {
+    /// Carries out the wish and returns the answer.
+    ///
+    /// To ask again, the kinds of work that fit are taken off the list. To stop
+    /// asking, updates are put on it, but only when the user said so in this
+    /// message and not in a private chat.
     pub(super) fn asked_first(&mut self, wish: &Wish) -> Reply {
         if wish.about.is_empty() && wish.named.is_none() {
             return self.ask_again();
@@ -198,10 +239,16 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Checks both directions, and that a request to do the work is not a wish
+    /// about questions.
     #[test]
     fn a_question_before_the_work_is_not_the_work() {
         let wish = |about: &str, asks| {
@@ -240,3 +287,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

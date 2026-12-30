@@ -1,6 +1,21 @@
-//! Several asks in one sentence: "update the screen lock to 2 hours, then undo
-//! that". They are done in order, each with a line of its own, and one that
-//! needs a yes waits for it before the rest goes on.
+// ============================================================================
+// File: talkos-core/src/core/assistant/asks.rs
+// Module: Several Asks in One Sentence
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Takes a sentence like "update the screen lock to 2 hours, then undo that"
+// apart, and does the asks in order. Each gets a line of its own in the
+// answer.
+//
+//   - A question in between: an ask that needs a yes waits for it, and the
+//     rest goes on afterwards. See the_rest().
+//   - Careful with "and": a sentence is only split when each part is something
+//     that TalkOS can read by itself. "Cats and dogs" stay together.
+//   - How it fits in: the engine calls split() before it reads a message as
+//     one request.
+//   - Limit: 2 to 8 asks, in one line of up to 400 bytes.
+// ============================================================================
 
 use super::engine::{is_built_in, pick, Assistant, OnProgress, Session};
 use super::intent::Intent;
@@ -12,7 +27,14 @@ use super::{browser, everyday, make, schedule, setups};
 use crate::core::desktop::apps::App;
 use crate::t;
 
+// ============================================================================
+// Internal Helpers: Taking It Apart
+// ============================================================================
+
 /// The asks in it, when there are more than one and each is one by itself.
+///
+/// Returns None when it is one ask, and then the message is read as a whole.
+/// `apps` are the installed programs, whose names may hold an "and".
 pub(super) fn split(text: &str, apps: &[App]) -> Option<Vec<String>> {
     if text.contains('\n') || text.len() > 400 {
         return None;
@@ -60,6 +82,12 @@ pub(super) fn split(text: &str, apps: &[App]) -> Option<Vec<String>> {
     parts(text, false)
 }
 
+/// Cuts a sentence at the words and signs that join asks, and returns the
+/// parts.
+///
+/// With `only_then` just "then", "afterwards" and the end of a sentence count,
+/// and else also "and", "also" and commas. None when the parts are not each an
+/// ask of their own.
 fn parts(text: &str, only_then: bool) -> Option<Vec<String>> {
     let mut parts: Vec<Vec<&str>> = vec![Vec::new()];
     for word in text.split_whitespace() {
@@ -119,8 +147,15 @@ fn parts(text: &str, only_then: bool) -> Option<Vec<String>> {
     (several && !together && parts.iter().all(own)).then_some(parts)
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 impl Assistant {
-    /// Do them one after the other.
+    /// Does them one after the other, and returns one answer for all.
+    ///
+    /// It stops at the first one that fails, and says what was left. At one that
+    /// asks something it stops too, and the rest waits in `session.later`.
     pub(super) fn one_by_one(
         &mut self,
         session: &mut Session,
@@ -169,6 +204,10 @@ impl Assistant {
     }
 
     /// What was to come after a question, now that it is answered.
+    ///
+    /// `later` holds the asks that wait, `answer` is what the user said, and
+    /// `reply` is what came of it. After a no, or when it went wrong, the rest
+    /// is left out and the answer says so.
     pub(super) fn the_rest(
         &mut self,
         session: &mut Session,
@@ -206,10 +245,15 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Checks where sentences with several asks are cut.
     #[test]
     fn each_ask_is_one_by_itself() {
         for (text, parts) in [
@@ -246,6 +290,7 @@ mod tests {
         }
     }
 
+    /// Checks that one ask with an "and" or a "then" in it is not cut.
     #[test]
     fn one_ask_stays_whole() {
         for text in [
@@ -264,3 +309,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

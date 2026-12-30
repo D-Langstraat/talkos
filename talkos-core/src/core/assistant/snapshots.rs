@@ -1,14 +1,25 @@
-//! Snapshots of the system: one before every update when someone wants that,
-//! one whenever they ask, and "go back to before the update".
-//!
-//! Timeshift makes them, so they are plain folders that also other programs
-//! can read, and an Ubuntu stick can put one back when a computer no longer
-//! starts. Going back happens at a start, before anyone can sign in, because
-//! then nothing is in use. What is in the home folders is in none of them and
-//! stays as it is.
-//!
-//! No model gets near them. A command that it came up with and that names
-//! them is refused, whatever else it does.
+// ============================================================================
+// File: talkos-core/src/core/assistant/snapshots.rs
+// Module: Snapshots of the System (before updates, and going back)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Makes, lists and deletes snapshots of the system, and goes back to one: one
+// before every update when someone wants that, one whenever they ask, and "go
+// back to before the update".
+//
+//   - Who makes them: Timeshift. So they are plain folders that other programs
+//     can read too, and an Ubuntu stick can put one back when a computer no
+//     longer starts.
+//   - Who does the work: /usr/lib/talkos/snapshot, a script that runs as
+//     administrator (packaging/snapshot.sh). This file understands the wish,
+//     builds the plan and says how it went.
+//   - Going back happens at a start, before anyone can sign in, because then
+//     nothing is in use.
+//   - Home folders: what is in them is in no snapshot, and stays as it is.
+//   - No model gets near them. A command that a model came up with and that
+//     names them is refused, whatever else it does (see `are_touched_by`).
+// ============================================================================
 
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
 use std::path::Path;
@@ -25,19 +36,29 @@ use crate::core::files::find::human_size;
 use crate::core::settings::Housekeeping;
 use crate::t;
 
+// ============================================================================
+// Commands and Wishes
+// ============================================================================
+
+/// The script that does the work as administrator.
 const TOOL: &str = "/usr/lib/talkos/snapshot";
+/// Gets Timeshift, when it isn't there yet.
 const INSTALL: &str = "sudo apt-get install -y timeshift";
-/// Said by the buttons.
+/// Said by the button that switches on a snapshot before every update.
 pub(super) const BEFORE_UPDATES: &str = "back up the system before every update";
+/// Said by the button that is offered when a snapshot could not be made.
 const UPDATE_WITHOUT: &str = "update everything without a snapshot";
-/// On the shelf from the yes until the hello after it.
+/// The name under which the chosen snapshot is remembered. It is written when
+/// the question about going back is asked, and emptied by the hello after it.
 const GOING_BACK: &str = "going back to a snapshot";
 
-/// Before an update, and one that is an hour old will do.
+/// Returns the command that makes a snapshot before an update. The 1 at the
+/// end means that one of the last hour will do.
 pub(super) fn before_updates() -> String {
     format!("sudo {TOOL} make updates 1")
 }
 
+/// Which snapshot is meant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Which {
     /// From before the last update.
@@ -52,17 +73,28 @@ pub(super) enum Which {
     All,
 }
 
+/// What someone wants with the snapshots.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Wish {
+    /// "Back up the system": make one now.
     Make,
+    /// One before every update from now on, or no more of that.
     BeforeUpdates(bool),
+    /// Go back to this one.
     Back(Which),
     List,
     Forget(Which),
+    /// "What is a snapshot?"
     What,
+    /// Update this time without making one.
     UpdateWithout,
 }
 
+// ============================================================================
+// Understanding What Is Said
+// ============================================================================
+
+/// Words for the computer as a whole.
 const SYSTEM: &[&str] = &[
     "system",
     "computer",
@@ -82,7 +114,8 @@ const UPDATE: &[&str] = &[
     "upgrades",
     "upgrading",
 ];
-/// A part of the computer that has its own way back.
+/// Parts of the computer that have their own way back. "Put the wallpaper
+/// back" must not end up here.
 const A_PART: &[&str] = &[
     "sound",
     "volume",
@@ -124,8 +157,11 @@ const A_PART: &[&str] = &[
     "workspace",
 ];
 
-/// "A backup of the system", "the last system backup": what people call a
-/// snapshot, all with the one word that the rest here goes by.
+/// Returns the sentence with one word for all that people call a snapshot:
+/// "a backup of the system" and "restore point" become "snapshot".
+///
+/// `low` has to be in small letters. The other checks here only look for that
+/// one word.
 pub(super) fn by_one_name(low: &str) -> String {
     let mut low = low
         .replace("snap shot", "snapshot")
@@ -140,6 +176,8 @@ pub(super) fn by_one_name(low: &str) -> String {
         for system in ["operating system", "system", "os", "ubuntu"] {
             for whose in ["the ", "my ", "this ", "our ", ""] {
                 let system = [whose, whole, system].concat();
+                // Finds the words, but only where they end as a whole word. So
+                // "backup of os" is not found in "backup of oslo".
                 let named = |low: &str, said: &str| -> Option<usize> {
                     let at = low.find(said)?;
                     let next = low[at + said.len()..].chars().next();
@@ -160,7 +198,14 @@ pub(super) fn by_one_name(low: &str) -> String {
     low
 }
 
+/// Reads what someone wants with the snapshots, or returns None when the
+/// sentence is about something else.
+///
+/// The order of the checks matters. Sentences with a word for a snapshot in
+/// them are sorted out first, and only then those that must be about the whole
+/// system for another reason.
 pub(super) fn understand(text: &str) -> Option<Wish> {
+    // The exact words of a button, with the name of a snapshot at the end.
     if let Some(name) = text.strip_prefix("go back to the snapshot ") {
         if time_of(name).is_some() {
             return Some(Wish::Back(Which::Named(name.to_string())));
@@ -190,6 +235,8 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     let updates = has(UPDATE);
     let named = has(&["snapshot", "snapshots", "timeshift"]);
     let pictured = system && has(&["picture", "image", "state"]) && !has(&["screen", "webcam"]);
+    // A question must never start anything, so it is known early whether this
+    // is one.
     let asks = [
         "what", "whats", "which", "how", "when", "is", "are", "do", "does", "did", "was", "were",
         "why", "who", "have", "has",
@@ -259,6 +306,7 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         if each || turns || only_that {
             return Some(Wish::BeforeUpdates(true));
         }
+        // Everything that is no order to go back has been dealt with above.
         if has(BACK) || has(&["use"]) {
             return Some(Wish::Back(which(&words, &low)));
         }
@@ -283,14 +331,21 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     (returns && whole).then(|| Wish::Back(which(&words, &low)))
 }
 
+/// Words for making one.
 const MAKES: &[&str] = &[
     "make", "take", "create", "do", "set", "save", "back", "get", "need", "want", "grab", "add",
     "snapshot",
 ];
+/// Words for going back.
 const BACK: &[&str] = &[
     "back", "rollback", "restore", "revert", "return", "undo", "rewind", "reset", "reverse",
 ];
 
+/// Returns which snapshot the words mean: the one of a day, the one before the
+/// last update, or simply the last.
+///
+/// `words` are the words of `low`. A day together with "before the update"
+/// means the update.
 fn which(words: &[&str], low: &str) -> Which {
     let updates = words.iter().any(|w| UPDATE.contains(w));
     match times_in(low) {
@@ -300,21 +355,29 @@ fn which(words: &[&str], low: &str) -> Which {
     }
 }
 
-/// "2026-12-25_04-12-17", the way Timeshift calls them.
+/// Reads the time out of the name of a snapshot. Timeshift calls them like
+/// "2026-12-25_04-12-17". Returns None for any other text.
 fn time_of(name: &str) -> Option<DateTime<Local>> {
     let time = NaiveDateTime::parse_from_str(name, "%Y-%m-%d_%H-%M-%S").ok()?;
     Local.from_local_datetime(&time).earliest()
 }
 
+// ============================================================================
+// What Is There
+// ============================================================================
+
+/// One snapshot that is on this computer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Snapshot {
+    /// The name that Timeshift gave it, which is the time.
     name: String,
     at: DateTime<Local>,
-    /// TalkOS made it, and this is what for.
+    /// What TalkOS made it for, or None when TalkOS did not make it.
     why: Option<String>,
 }
 
 impl Snapshot {
+    /// Returns the time it was made, in words, and what for when TalkOS knows.
     fn in_words(&self) -> String {
         let when = on_day_and_time(self.at);
         match self.why.as_deref() {
@@ -327,7 +390,9 @@ impl Snapshot {
     }
 }
 
-/// What the computer says about them, each line as "name=value".
+/// The script that says what is there, each line as "name=value". It is read
+/// by `State::read`. It needs no password: where the folder can not be read,
+/// it uses the list that the administrator's part wrote down.
 const LOOK: &str = r#"s=/var/lib/talkos/snapshots; t=/timeshift/snapshots # the snapshots
 command -v timeshift >/dev/null && echo tool=yes
 [ -x /usr/lib/talkos/snapshot ] && echo helper=yes
@@ -338,27 +403,38 @@ if ls -d $t/*/ >/dev/null 2>&1; then for i in $t/*/info.json; do [ -s "$i" ] && 
 else sed 's/^\([^ ]*\) /one=\1 TalkOS: /' $s/list 2>/dev/null; fi
 df -Pk / | awk 'NR == 2 { print "free=" $4 }'"#;
 
-/// Which disk they are on, and what they take there. Only the part that runs
-/// as administrator can count all of it, so it writes that down.
+/// The script that says which disk they are on, and how much they take there.
+/// Only the part that runs as administrator can count all of it, so it writes
+/// that down, and this reads it.
 const WHERE: &str = r#"s=/var/lib/talkos/snapshots; t=/timeshift # where the snapshots are
 u=$(sed -nE 's/.*"backup_device_uuid" *: *"([^"]+)".*/\1/p' /etc/timeshift/timeshift.json 2>/dev/null)
 [ -n "$u" ] && [ "$u" != "$(findmnt -nro UUID /)" ] && echo "other=$(lsblk -nro LABEL,SIZE "/dev/disk/by-uuid/$u" 2>/dev/null | head -n 1)"
 k=$(cat $s/size 2>/dev/null); [ -n "$k" ] || k=$(timeout 8 du -skx $t 2>/dev/null | cut -f1)
 [ -n "$k" ] && echo "size=$k""#;
 
+/// What the computer said about its snapshots.
 #[derive(Debug, Default)]
 pub(super) struct State {
+    /// Timeshift is installed.
     tool: bool,
+    /// The script of TalkOS that does the work is installed.
     pub helper: bool,
+    /// One is made before every update.
     pub on: bool,
+    /// Why the last try before an update failed, if it did.
     pub problem: Option<String>,
+    /// The name of the snapshot that the last going back was about, and how
+    /// that ended.
     went: Option<String>,
     /// The oldest first.
     all: Vec<Snapshot>,
+    /// How many bytes are free on the disk of the system.
     free: u64,
 }
 
 impl State {
+    /// Reads the lines that LOOK printed. Names of snapshots that hold no time
+    /// are skipped.
     fn read(said: &str) -> Self {
         let mut state = Self::default();
         for (name, value) in said.lines().filter_map(|line| line.split_once('=')) {
@@ -382,15 +458,22 @@ impl State {
                 _ => {}
             }
         }
+        // The names are times written with the year first, so sorting them as
+        // text sorts them by time.
         state.all.sort_by(|a, b| a.name.cmp(&b.name));
         state
     }
 
-    /// The program that makes them is here.
+    /// Returns true if Timeshift, the program that makes them, is here.
     pub fn can(&self) -> bool {
         self.tool
     }
 
+    /// Returns the snapshot that is meant, or None when there is no such one.
+    ///
+    /// `updated` is when packages last got newer, if that is known. It finds
+    /// the last one from before that time. Without it, the last one that was
+    /// made before updates has to do.
     fn pick(&self, which: &Which, updated: Option<DateTime<Local>>) -> Option<&Snapshot> {
         let last_before = |time: DateTime<Local>| self.all.iter().rfind(|s| s.at <= time);
         let made = |why: &str| self.all.iter().rfind(|s| s.why.as_deref() == Some(why));
@@ -411,8 +494,15 @@ impl State {
     }
 }
 
-/// Whether a command would do something to the snapshots, or get ready to go
-/// back to one. Only a person may.
+// ============================================================================
+// Keeping Models Away
+// ============================================================================
+
+/// Returns true if a command would do something to the snapshots, or get ready
+/// to go back to one. Only a person may do that.
+///
+/// `reach` is what the commands start and which places they touch, as far as
+/// that was read from them. The text of each command is searched as well.
 pub(super) fn are_touched_by(commands: &[String], reach: &Reach) -> bool {
     const PLACES: &[&str] = &[
         "/timeshift",
@@ -440,7 +530,8 @@ pub(super) fn are_touched_by(commands: &[String], reach: &Reach) -> bool {
     })
 }
 
-/// What TalkOS itself does with them, once a person asked for it.
+/// Returns true if this is exactly one of the commands that TalkOS runs itself
+/// once a person asked for it. Deleting one and going back are not among them.
 pub(super) fn is_own(command: &str) -> bool {
     command == INSTALL
         || command
@@ -458,7 +549,8 @@ pub(super) fn is_own(command: &str) -> bool {
             })
 }
 
-/// "/time*" is the same folder.
+/// Returns true if a word with a pattern in it could stand for the folder of
+/// the snapshots: "/time*" is the same folder.
 fn could_mean_them(word: &str) -> bool {
     let word = word.trim_matches(['"', '\'']);
     let Some(rest) = word.strip_prefix('/') else {
@@ -469,12 +561,14 @@ fn could_mean_them(word: &str) -> bool {
         .is_some_and(|at| "timeshift".starts_with(&top[..at]))
 }
 
-/// A plan of Paco's own that updates the system.
+/// Returns true if this plan updates the system and is Paco's own. A command
+/// that the user typed doesn't count.
 pub(super) fn is_an_update(plan: &Plan) -> bool {
     !plan.typed && plan.commands.iter().any(|c| c.contains("apt-get upgrade"))
 }
 
-/// What Paco changes in the files that run the system, and has no way back.
+/// Returns true if one of the commands changes the files that run the system,
+/// or the programs. There is no other way back from that.
 fn changes_the_core(commands: &[String]) -> bool {
     let read = |command: &String| command.replace(['\'', '"', '\\'], "");
     const TOP: &[&str] = &["/etc/", "/boot", "/usr/", "/lib", "/opt/", "/var/lib/"];
@@ -490,7 +584,7 @@ fn changes_the_core(commands: &[String]) -> bool {
         "dist-upgrade",
         "do-release-upgrade",
     ];
-    // Updates and what they leave behind have their own rule.
+    // Updates have their own rule, and so has cleaning up after them.
     commands.iter().any(|said| {
         let command = read(said);
         said != upkeep::CLEAN_UP
@@ -502,12 +596,18 @@ fn changes_the_core(commands: &[String]) -> bool {
     })
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 impl Assistant {
+    /// Asks the computer about its snapshots, and returns the answer.
     pub(super) fn snapshot_state(&self) -> State {
         State::read(&self.look_up(LOOK).stdout)
     }
 
-    /// Where they are, what they take there, and what isn't in them.
+    /// Returns the sentence that says where they are and how much they take
+    /// there. The size is left out when it isn't known.
     fn where_the_system_goes(&self) -> String {
         let said = self.look_up(WHERE).stdout;
         let of = |name: &str| said.lines().find_map(|line| line.strip_prefix(name));
@@ -516,7 +616,7 @@ impl Assistant {
             Some("") => t!("snapshots.they_are_on", disk = t!("snapshots.another_disk")),
             Some(disk) => t!("snapshots.they_are_on", disk = disk.replace("\\x20", " ")),
         };
-        // Less than that is a folder with nothing in it yet.
+        // Less than 1 MB is a folder with nothing in it yet.
         let kib = of("size=").and_then(|kib| kib.trim().parse::<u64>().ok());
         if let Some(kib) = kib.filter(|kib| *kib > 1024) {
             text.push_str(&t!("snapshots.they_take", size = human_size(kib * 1024)));
@@ -524,7 +624,9 @@ impl Assistant {
         text
     }
 
-    /// Switched on, a plan of Paco's that changes the system starts with one.
+    /// Puts a snapshot in front of a plan of Paco's that changes the system,
+    /// when "before every update" is switched on. One of the last 24 hours
+    /// will do. Any other plan stays as it is.
     pub(super) fn with_a_snapshot_first(&self, plan: &mut Plan) {
         if plan.typed || plan.undo.is_some() || !changes_the_core(&plan.commands) {
             return;
@@ -536,8 +638,9 @@ impl Assistant {
             .insert(0, format!("sudo {TOOL} make change 24"));
     }
 
-    /// The commands of an update. Switched on, a snapshot is made as soon as
-    /// it's known that something is new, and before any of it is there.
+    /// Returns the commands of an update. With "before every update" switched
+    /// on, a snapshot is made after looking for updates and before getting
+    /// them.
     pub(super) fn update_commands(&self) -> Vec<String> {
         let one = self.snapshot_state().on.then(before_updates);
         let all = [
@@ -548,12 +651,15 @@ impl Assistant {
         all.into_iter().flatten().collect()
     }
 
-    /// Offered beside an update, until there is an answer.
+    /// Returns true if an update should come with the offer of snapshots. It
+    /// comes with each one until there is an answer.
     pub(super) fn offers_snapshots(&self) -> bool {
         let state = self.snapshot_state();
         state.helper && !state.on && !self.was_offered(BEFORE_UPDATES)
     }
 
+    /// Does what `wish` says, and returns the reply. Without the script of
+    /// TalkOS nothing is possible but the explanation.
     pub(super) fn snapshots(
         &mut self,
         session: &mut Session,
@@ -585,7 +691,9 @@ impl Assistant {
         }
     }
 
-    /// Said yes to the update, with this along the way: one job.
+    /// Someone said "back up before every update" while an update waited for a
+    /// yes. So it is switched on, and the update runs with a snapshot in it, as
+    /// one job.
     pub(super) fn on_and_then_update(
         &mut self,
         session: &mut Session,
@@ -618,6 +726,8 @@ impl Assistant {
         self.run_plan(session, &plan, progress)
     }
 
+    /// Says what a snapshot is, with a button that fits: switch them on, or
+    /// show those that are there.
     fn about_snapshots(&self, state: &State) -> Reply {
         let reply = Reply::say(t!("snapshots.what_it_is"));
         match (state.all.is_empty(), state.on) {
@@ -629,7 +739,8 @@ impl Assistant {
         }
     }
 
-    /// What the first one takes, without asking for a password to know it.
+    /// Returns about how many bytes the first snapshot takes. It asks for no
+    /// password, so folders that only the administrator reads are missing.
     fn size_of_the_system(&self) -> u64 {
         // Counting takes long on a slow disk. All that is used is a bit more.
         let sizes = self.look_up(
@@ -640,7 +751,9 @@ impl Assistant {
         kib.and_then(|n| n.parse::<u64>().ok()).unwrap_or(0) * 1024
     }
 
-    /// `Err` says that there is no room.
+    /// Returns the sentence that says how much the first snapshot takes. It is
+    /// empty when there are some already, because each further one only takes
+    /// what is new. `Err` holds the reply that says that there is no room.
     fn what_it_takes(&self, state: &State) -> Result<String, Box<Reply>> {
         const SPARE: u64 = 2 << 30;
         if !state.all.is_empty() {
@@ -668,6 +781,8 @@ impl Assistant {
         Ok(text)
     }
 
+    /// Returns `then` as a list of commands, with getting Timeshift in front
+    /// when it isn't there yet.
     fn ready_first(state: &State, then: String) -> Vec<String> {
         match state.tool {
             true => vec![then],
@@ -675,6 +790,7 @@ impl Assistant {
         }
     }
 
+    /// Offers to make one now.
     fn make_a_snapshot(
         &mut self,
         session: &mut Session,
@@ -691,8 +807,10 @@ impl Assistant {
         Self::with_what_it_takes(reply, &takes)
     }
 
-    /// Nothing is lost by it, so there is nothing to warn about, and it is a
-    /// yes for this one only.
+    /// Puts what it takes above the question of a reply, and returns that.
+    ///
+    /// Nothing is lost by a snapshot, so the warning about undo goes. It is a
+    /// yes for this one only, so the button "always" goes too.
     fn with_what_it_takes(mut reply: Reply, takes: &str) -> Reply {
         if !reply.asks {
             return reply;
@@ -706,6 +824,8 @@ impl Assistant {
         reply
     }
 
+    /// Switches the snapshots before updates on or off, after a yes where one
+    /// is needed. Nothing happens when it is that way already.
     fn snapshots_before_updates(
         &mut self,
         session: &mut Session,
@@ -735,6 +855,8 @@ impl Assistant {
         Self::with_what_it_takes(reply, takes.trim_end())
     }
 
+    /// Lists what is there, the newest first, with a button to go back to the
+    /// last.
     fn list_snapshots(&self, state: &State) -> Reply {
         let Some(last) = state.all.last() else {
             return Reply::say(t!("snapshots.none"))
@@ -762,6 +884,10 @@ impl Assistant {
         )
     }
 
+    /// Asks before deleting the snapshots that are meant.
+    ///
+    /// Only those that TalkOS made can be deleted here. When it isn't clear
+    /// which one is meant, the reply is the list.
     fn forget_snapshots(&mut self, session: &mut Session, state: &State, which: &Which) -> Reply {
         let own: Vec<&Snapshot> = state.all.iter().filter(|s| s.why.is_some()).collect();
         if own.is_empty() {
@@ -793,7 +919,9 @@ impl Assistant {
         reply
     }
 
-    /// "The one from Monday" is no other one.
+    /// Returns true if `one` is from the day that was named, when a day was.
+    /// "The one from Monday" is no other one, so for deleting the nearest one
+    /// isn't good enough.
     fn is_the_one(one: &Snapshot, which: &Which) -> bool {
         match which {
             Which::At(day) => one.at.date_naive() == day.date_naive(),
@@ -801,13 +929,18 @@ impl Assistant {
         }
     }
 
-    /// When a package last got newer, and not because of going back.
+    /// Returns when packages last got newer, or None when that isn't known.
     fn last_updated(&self) -> Option<DateTime<Local>> {
         let runs = self.package_runs();
         let last = runs.iter().rfind(|run| run.count(Act::Newer) > 0)?;
         last.when()
     }
 
+    /// Asks before going back, and says what will be different: updates and
+    /// programs that go or come back, and an older password.
+    ///
+    /// Nothing has changed until there is a yes. Then the computer restarts,
+    /// and the work is done during that start.
     fn go_back(&mut self, session: &mut Session, state: &State, which: &Which) -> Reply {
         if state.all.is_empty() {
             return Reply::sorry(t!("snapshots.nothing_to_go_back_to"))
@@ -823,7 +956,7 @@ impl Assistant {
             reply.text = [t!("snapshots.none_that_old"), " ", &reply.text].concat();
             return reply;
         };
-        // What will be different, from Ubuntu's own log.
+        // What will be different, from Ubuntu's own log of installed packages.
         let runs: Vec<_> = self
             .package_runs()
             .into_iter()
@@ -868,7 +1001,8 @@ impl Assistant {
         reply
     }
 
-    /// The day it was set last. Ubuntu tells no more than that.
+    /// Returns true if the password was set on the day of `time` or later.
+    /// Ubuntu tells only the day and not the hour, so the same day counts.
     fn password_is_newer_than(&self, time: DateTime<Local>) -> bool {
         let said = self.look_up("LC_ALL=C passwd -S").stdout;
         let set = said.split_whitespace().nth(2);
@@ -876,11 +1010,14 @@ impl Assistant {
             .is_some_and(|day| day >= time.date_naive())
     }
 
-    /// For the hello after a start that went back.
+    /// Returns what the hello after going back says: that it worked, or that it
+    /// didn't. None when there is nothing to tell. It is said once.
     pub(super) fn went_back(&self) -> Option<String> {
         let name = self.parts.memory.get_value(GOING_BACK).ok()??;
         let when = on_day_and_time(time_of(&name)?);
         let state = self.snapshot_state();
+        // The script wrote the name of the snapshot and then "done", or what
+        // went wrong. Another name means that this start didn't go back to it.
         let how = state.went.as_deref()?.strip_prefix(name.as_str())?.trim();
         self.parts.memory.set(GOING_BACK, "").ok()?;
         if how != "done" {
@@ -890,8 +1027,10 @@ impl Assistant {
         Some(t!("snapshots.you_are_back", when = when))
     }
 
-    /// Switched on and not working means that there are no updates, so it is
-    /// said, once for each reason.
+    /// Returns a sentence when the snapshots before updates don't work. Then
+    /// there are no updates either, so it is said, once for each reason.
+    ///
+    /// It is only for those whose updates run by themselves every day.
     pub(super) fn snapshots_that_failed(&self) -> Option<String> {
         const SAID: &str = "said that a snapshot failed";
         if self.settings.paco.housekeeping != Housekeeping::EveryDay || self.is_private() {
@@ -905,7 +1044,8 @@ impl Assistant {
         Some(t!("snapshots.no_updates_because", problem = problem))
     }
 
-    /// What to say after a snapshot was made or not. `None` for anything else.
+    /// Returns what to say after a plan with a snapshot in it, or None when the
+    /// usual words fit. `failed` holds the command that failed and why.
     pub(super) fn after_a_snapshot(
         &self,
         plan: &Plan,
@@ -920,6 +1060,8 @@ impl Assistant {
                 return None;
             }
             let why = why.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("");
+            // A last command of another kind was to come after the snapshot,
+            // and it did not run.
             let more = plan.commands.last().is_some_and(|c| !c.contains(TOOL));
             let reply = Reply::sorry(match more {
                 true => t!("snapshots.so_nothing_was_done", why = why.trim()),
@@ -950,10 +1092,16 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Reads a table of sentences and what each should be read as. Returns how
+    /// many there are, and a line for each one that is wrong.
     fn right_of(all: &str) -> (usize, Vec<String>) {
         let mut wrong = Vec::new();
         for line in all.lines() {
@@ -976,13 +1124,15 @@ mod tests {
         (all.lines().count(), wrong)
     }
 
+    /// All the sentences in the table are read right.
     #[test]
     fn it_is_asked_for_in_many_ways() {
         let (_, wrong) = right_of(include_str!("../../../tests/people/snapshots.tsv"));
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
-    /// Written before the code had seen them, and never looked at one by one.
+    /// At least three quarters of these are read right. They were written
+    /// before the code had seen them, and never looked at one by one.
     #[test]
     fn ways_to_say_it_that_nobody_looked_at() {
         let all = include_str!("../../../tests/people/snapshots_unseen.tsv");
@@ -991,6 +1141,8 @@ mod tests {
         assert!(wrong.len() * 4 <= many, "only {} right", many - wrong.len());
     }
 
+    /// The state is read from its lines, and each way to name a snapshot picks
+    /// the right one.
     #[test]
     fn the_right_one_is_picked() {
         let state = State::read(
@@ -1025,6 +1177,7 @@ mod tests {
         assert_eq!(state.all[0].why, None);
     }
 
+    /// Returns true if a model's command would be refused.
     fn touched(command: &str) -> bool {
         let mut commands = vec![command.to_string()];
         commands.retain(|command| !is_own(command));
@@ -1032,6 +1185,8 @@ mod tests {
         are_touched_by(&commands, &Reach::of(&commands, home, home))
     }
 
+    /// Every way to reach the snapshots that is listed here is refused, and
+    /// TalkOS's own commands and harmless ones are not.
     #[test]
     fn no_model_gets_near_them() {
         for command in [
@@ -1069,6 +1224,8 @@ mod tests {
         }
     }
 
+    /// Commands that change system files or packages count, and starting a
+    /// service again or only reading doesn't.
     #[test]
     fn only_what_changes_the_system_waits_for_one() {
         let core = |command: &str| changes_the_core(&[command.to_string()]);
@@ -1080,3 +1237,5 @@ mod tests {
         assert!(!core("rm -r ~/etc/old"));
     }
 }
+
+// END OF FILE

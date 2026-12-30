@@ -1,4 +1,18 @@
-//! Sticks and drives, taken out safely: "eject the usb".
+// ============================================================================
+// File: talkos-core/src/core/assistant/sticks.rs
+// Module: Sticks and Drives (taking them out)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Takes sticks and drives out safely: "eject the usb".
+//
+//   - How: `gio mount -e` writes what is still on its way and lets go of the
+//     drive, like the button in the file manager.
+//   - Which one: with no name said, any drive that is connected fits. When
+//     several fit, the reply asks.
+//   - Folders of the network and of a virtual machine's host are no sticks,
+//     and are left out.
+// ============================================================================
 
 use super::engine::Assistant;
 use super::reply::Reply;
@@ -6,7 +20,8 @@ use crate::core::exec::plan::quote;
 use crate::t;
 use std::path::PathBuf;
 
-/// The name of the drive, or nothing when only "the stick" was said.
+/// Returns the name of the drive that should come out. The name is empty when
+/// only "the stick" was said. Returns None when it is about something else.
 pub(super) fn understand(text: &str) -> Option<String> {
     let low = text.trim().trim_end_matches(['.', '!', '?']).to_lowercase();
     let low = low.trim_end_matches(" please").trim_end_matches(" safely");
@@ -25,6 +40,8 @@ pub(super) fn understand(text: &str) -> Option<String> {
     ];
     let rest = START.iter().find_map(|start| low.strip_prefix(start))?;
     let words: Vec<&str> = rest.split_whitespace().collect();
+    // "Remove" and "disconnect" are said of many things, so with those a word
+    // for a drive has to follow.
     let certain =
         low.starts_with("eject ") || low.starts_with("unmount ") || low.starts_with("safely ");
     let names_a_drive = words.iter().any(|w| DRIVE.contains(w));
@@ -40,6 +57,8 @@ pub(super) fn understand(text: &str) -> Option<String> {
 }
 
 impl Assistant {
+    /// Takes out the drive whose name has `said` in it, and says whether that
+    /// worked. An empty `said` fits every drive.
     pub(super) fn take_out(&mut self, said: &str) -> Reply {
         let there: Vec<PathBuf> = (self.parts.drives)()
             .into_iter()
@@ -87,6 +106,8 @@ impl Assistant {
 mod tests {
     use super::*;
 
+    /// Drives are understood with and without a name, and removing other things
+    /// is not taken for this.
     #[test]
     fn a_stick_is_taken_out_and_nothing_else() {
         for (said, name) in [
@@ -106,3 +127,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

@@ -1,8 +1,22 @@
-//! Known values, and where they stand in a text.
-//!
-//! A value is kept as salted numbers of its words, never as itself. Only the
-//! letters and digits count, so it is also found where a program put slashes
-//! in front of its signs.
+// ============================================================================
+// File: talkos-core/src/core/assistant/stays_here/blank.rs
+// Module: Known Values (finding and blanking)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Known passwords and keys, and where they stand in a text.
+//
+//   - What is kept: a value is kept as salted numbers of its words, never as
+//     itself. The salt is new each time TalkOS starts.
+//   - What is compared: letters and digits, so a value is also found where a
+//     program put slashes in front of its signs. For values made of ordinary
+//     words the signs count as well.
+//   - How it fits in: values.rs decides what is a password, and find.rs
+//     collects them. mod.rs calls `blanked` on the texts that go to a model or
+//     to the cloud voice.
+//   - Speed: only the first word of a value is looked up at each place, so a
+//     long text and thousands of values take little time.
+// ============================================================================
 
 use super::values::How;
 use std::collections::hash_map::RandomState;
@@ -15,10 +29,13 @@ const MOST_WORDS: usize = 64;
 /// More than anybody has. It keeps a strange file from filling the memory.
 const MOST: usize = 200_000;
 
+/// One known value, as far as it is kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Entry {
     /// So many words of letters and digits.
     words: usize,
+    /// The salted number made of its words, or of the whole value for
+    /// `How::Exactly`.
     sum: u64,
     how: How,
     /// Signs in front of the first word and after the last.
@@ -26,6 +43,7 @@ struct Entry {
     after: usize,
 }
 
+/// All known values, each under the number of its first word.
 #[derive(Default)]
 pub(super) struct Known {
     salt: RandomState,
@@ -33,7 +51,14 @@ pub(super) struct Known {
     count: usize,
 }
 
+// ============================================================================
+// Public API
+// ============================================================================
+
 impl Known {
+    /// Adds a value. `how` says where it is taken for what it is. A value
+    /// without a letter or digit is not added, and one that is known already
+    /// changes nothing.
     pub(super) fn learn(&mut self, value: &str, how: How) {
         let mut words = words_in(value);
         words.truncate(MOST_WORDS);
@@ -61,9 +86,12 @@ impl Known {
         }
     }
 
-    /// The text without what is known, and whether there was something.
-    /// `printed` is what a program or a file gave: there a line that is
-    /// nothing but one of them is one, also where it is an ordinary word.
+    /// Returns the text with `instead` in every place of a known value, or None
+    /// when there was none.
+    ///
+    /// `printed` is true for what a program or a file gave. There a line that
+    /// is nothing but one of the values is one, also where it is an ordinary
+    /// word.
     pub(super) fn blanked(&self, text: &str, printed: bool, instead: &str) -> Option<String> {
         if self.by_first.is_empty() {
             return None;
@@ -77,6 +105,8 @@ impl Known {
             let here = all
                 .iter()
                 .filter_map(|one| self.stands_at(one, text, &words[at..], printed));
+            // Several values can begin at the same word. The longest one covers
+            // the others.
             if let Some(range) = here.max_by_key(|range| range.end) {
                 add(&mut found, range, text);
             }
@@ -95,6 +125,8 @@ impl Known {
         Some(out)
     }
 
+    /// Returns the place of `one` in the text if it stands at the first of
+    /// these words, with its own signs around it. None if it doesn't.
     fn stands_at(
         &self,
         one: &Entry,
@@ -113,6 +145,8 @@ impl Known {
         there.then_some(with_signs)
     }
 
+    /// Returns the salted number of these words. Capitals and what stands
+    /// between the words don't count.
     fn sum_of(&self, text: &str, words: &[Range<usize>]) -> u64 {
         let mut sum = self.salt.build_hasher();
         for word in words {
@@ -120,18 +154,26 @@ impl Known {
             for byte in text[word.clone()].bytes() {
                 sum.write_u8(byte.to_ascii_lowercase());
             }
+            // No text has this byte, so it marks where a word ends. Else "ab c"
+            // and "a bc" would be the same.
             sum.write_u8(0xff);
         }
         sum.finish()
     }
 
+    /// Returns the salted number of a text exactly as it is.
     pub(super) fn sum_as_is(&self, text: &str) -> u64 {
         self.salt.hash_one(text)
     }
 }
 
-/// The words of letters and digits. "\n" that a program wrote out is a break,
-/// and no "n" that belongs to the next word.
+// ============================================================================
+// Internal Helpers
+// ============================================================================
+
+/// Returns where the words of letters and digits stand. In "\n" that a program
+/// wrote out as two signs, the "n" is part of a line break and doesn't belong
+/// to the next word.
 fn words_in(text: &str) -> Vec<Range<usize>> {
     let mut all = Vec::with_capacity(text.len() / 6);
     let mut start = None;
@@ -155,7 +197,8 @@ fn words_in(text: &str) -> Vec<Range<usize>> {
     all
 }
 
-/// With its own signs at both ends, where they stand there too.
+/// Returns the place from `start` to `end` made wider by the value's own signs
+/// at both ends, where as many signs stand there too.
 fn around(text: &str, start: usize, end: usize, one: &Entry) -> Range<usize> {
     let signs = |piece: &str| !piece.contains(|c: char| c.is_alphanumeric() || c.is_whitespace());
     let from = start.checked_sub(one.before);
@@ -164,8 +207,8 @@ fn around(text: &str, start: usize, end: usize, one: &Entry) -> Range<usize> {
     from.unwrap_or(start)..to.unwrap_or(end)
 }
 
-/// Nothing else on the line but the name of a file or a number in front of it,
-/// the way `grep -r` and `cat -n` print it.
+/// Returns true if there is nothing else on the line but the name of a file or
+/// a number in front, the way `grep -r` and `cat -n` print it.
 fn is_its_own_line(text: &str, start: usize, end: usize) -> bool {
     let from = text[..start].rfind('\n').map_or(0, |at| at + 1);
     let to = text[end..].find('\n').map_or(text.len(), |at| end + at);
@@ -177,7 +220,8 @@ fn is_its_own_line(text: &str, start: usize, end: usize) -> bool {
     signs(after) && (signs(before) || file || number)
 }
 
-/// Those that stand side by side are one: a key has twenty lines.
+/// Adds a place to those that were found. Places that stand side by side
+/// become one, because a key has twenty lines and needs only one gap.
 fn add(found: &mut Vec<Range<usize>>, new: Range<usize>, text: &str) {
     match found.last_mut() {
         Some(last)
@@ -192,10 +236,15 @@ fn add(found: &mut Vec<Range<usize>>, new: Range<usize>, text: &str) {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Returns a `Known` that has learned these values.
     fn known(all: &[(&str, How)]) -> Known {
         let mut known = Known::default();
         for (value, how) in all {
@@ -204,10 +253,13 @@ mod tests {
         known
     }
 
+    /// Returns what is left of a printed text, with "#" in place of the values.
     fn left(known: &Known, text: &str) -> String {
         known.blanked(text, true, "#").unwrap_or(text.into())
     }
 
+    /// Values go in many surroundings, words that only look alike stay, and an
+    /// ordinary word goes only where it has the line to itself.
     #[test]
     fn a_value_goes_and_the_rest_stays() {
         let all = known(&[
@@ -235,6 +287,8 @@ mod tests {
         assert!(all.blanked("sunshine", false, "#").is_none());
     }
 
+    /// A long text and thousands of values work together. The time is printed,
+    /// and not checked.
     #[test]
     fn a_long_text_takes_no_time() {
         let all: Vec<String> = (0..5000).map(|n| format!("k{n}ey{}", n * 7)).collect();
@@ -249,3 +303,5 @@ mod tests {
         assert!(!out.contains("k7ey49") && out.contains("harbour"));
     }
 }
+
+// END OF FILE

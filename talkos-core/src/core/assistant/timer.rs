@@ -1,6 +1,22 @@
-//! "Set a pasta timer for 8 minutes", "pause it", "two more minutes", "how long
-//! is left?", "start a stopwatch". Alarms are planned with the reminders, and
-//! ring like a timer.
+// ============================================================================
+// File: talkos-core/src/core/assistant/timer.rs
+// Module: Timers, Stopwatches and Alarms (wishes and answers)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Reads what people say about timers and does it: "set a pasta timer for 8
+// minutes", "pause it", "two more minutes", "how long is left?", "start a
+// stopwatch", "wake me at 7".
+//
+//   - Where they are kept: core/timers.rs keeps the timers and knows when
+//     they end. This file understands the sentences and says how it stands.
+//   - Alarms are planned with the reminders in schedule.rs, and ring like a
+//     timer.
+//   - What runs changes what is understood: "stop" means the timer while one
+//     rings, and nothing here when none does. So `understand` gets the list of
+//     those that are there.
+//   - Limit: the sentences it understands are English.
+// ============================================================================
 
 use super::engine::{Assistant, Session};
 use super::reply::Reply;
@@ -10,19 +26,27 @@ use crate::core::timers::{Kind, State, Timer, Timers};
 use crate::t;
 use chrono::{DateTime, Duration, Local};
 
-/// Which one is meant.
+// ============================================================================
+// Wishes
+// ============================================================================
+
+/// Which timer is meant.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Which {
     /// The one there is, or the one they just talked about.
     It,
     All,
+    /// The one with this number. The buttons use it.
     Number(i64),
+    /// The one with this name.
     Named(String),
     /// "The 5 minute timer"
     Length(i64),
+    /// Any of this kind, for example "the stopwatch".
     Kind(Kind),
 }
 
+/// What someone wants with a timer, a stopwatch or an alarm.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Wish {
     Start {
@@ -42,9 +66,16 @@ pub(super) enum Wish {
     /// An alarm for a time of day.
     Alarm(Draft),
     ShowAlarms,
+    /// Alarms whose words hold this text. An empty text means all of them.
     CancelAlarms(String),
 }
 
+// ============================================================================
+// Understanding Lengths of Time
+// ============================================================================
+
+/// Returns the number that a word stands for, in letters or in digits, or None
+/// when it is no number.
 fn number(word: &str) -> Option<f64> {
     const WORDS: &[(&str, f64)] = &[
         ("a", 1.0),
@@ -84,6 +115,8 @@ fn number(word: &str) -> Option<f64> {
     })
 }
 
+/// Returns how many seconds one of this unit has, or None when the word is no
+/// unit.
 fn unit(word: &str) -> Option<f64> {
     match word.trim_end_matches('s') {
         "" if word == "s" => Some(1.0),
@@ -95,7 +128,8 @@ fn unit(word: &str) -> Option<f64> {
     }
 }
 
-/// "1h30m", "90s", "5min", "5:30"
+/// Returns the seconds in a length that is written as one word: "1h30m", "90s",
+/// "5min" or "5:30". None for any other word.
 fn joined(word: &str) -> Option<f64> {
     if !word.starts_with(|c: char| c.is_ascii_digit()) {
         return None;
@@ -128,18 +162,26 @@ fn joined(word: &str) -> Option<f64> {
     Some(all)
 }
 
-/// The length in these words, in seconds, and the words that aren't about it.
+/// Returns the length in these words, in seconds, and the words that aren't
+/// about it.
+///
+/// `words` have to be in small letters. The parts are added up, so "1 hour and
+/// 20 minutes" is one length. Anything under a second or over 30 days gives no
+/// length.
 pub(super) fn length_in(words: &[String]) -> (Option<i64>, Vec<String>) {
     let at = |i: usize| words.get(i).map_or("", String::as_str);
     let (mut all, mut rest) = (None::<f64>, Vec::new());
     let mut i = 0;
     while i < words.len() {
+        // Reads "and a half" or "and a quarter" at place `i`: how much it adds,
+        // and how many words it takes.
         let half = |i: usize| match (at(i), at(i + 1), at(i + 2)) {
             ("and", "a", "half") => Some((0.5, 3)),
             ("and", "a", "quarter") => Some((0.25, 3)),
             _ => None,
         };
         // "half an hour", "a quarter of an hour", "half a minute"
+        // One word more when an "a" stands in front: "a quarter".
         let start = usize::from(at(i) == "a" && ["half", "quarter"].contains(&at(i + 1)));
         let part = match at(i + start) {
             "half" => Some(0.5),
@@ -191,7 +233,8 @@ pub(super) fn length_in(words: &[String]) -> (Option<i64>, Vec<String>) {
                     next += took;
                 }
                 all = Some(all.unwrap_or(0.0) + count * each);
-                // "1 hour 20", "an hour and fifteen"
+                // "1 hour 20" and "an hour and fifteen" leave out "minutes".
+                // It counts only after hours, and only when no unit follows.
                 let skip = usize::from(at(next) == "and");
                 let bare = number(at(next + skip)).filter(|n| *n >= 2.0);
                 if let Some(minutes) =
@@ -218,6 +261,10 @@ pub(super) fn length_in(words: &[String]) -> (Option<i64>, Vec<String>) {
     let all = all.map(|s| s.round() as i64);
     (all.filter(|s| (1..=30 * 86_400).contains(s)), rest)
 }
+
+// ============================================================================
+// Understanding What Is Said
+// ============================================================================
 
 /// Words around a request that name nothing.
 const AROUND: &[&str] = &[
@@ -353,13 +400,17 @@ const AROUND: &[&str] = &[
     "please",
 ];
 
-/// And around a timer that has a name.
+/// More words that name nothing, for a sentence that says the timer's name but
+/// not the word "timer".
 const MORE_AROUND: &[&str] = &[
     "how's", "hows", "doing", "coming", "along", "longer", "shorter", "extra", "keep", "let",
     "many", "needs", "gets", "get", "ready", "finished", "freeze", "forget", "never", "mind",
     "all", "should", "be", "getting", "look", "looking", "far", "knock", "shave",
 ];
 
+/// Returns the name for a timer in the words that are left after the length. It
+/// is empty when there is none, and None when the words hold another request or
+/// are too many for a name.
 fn name_in(rest: &[String]) -> Option<String> {
     // "25 min timer, call it break": they say what its name is.
     let calls = |two: &[String]| {
@@ -392,8 +443,15 @@ fn name_in(rest: &[String]) -> Option<String> {
     (words.len() <= 4 && !words.iter().any(|w| more.contains(w))).then(|| words.join(" "))
 }
 
-/// `there` is what runs or rings now. `talked` when the last thing said was
-/// about that.
+/// Reads a wish about timers, or returns None when the sentence is about
+/// something else.
+///
+/// `there` holds what runs or rings now. `talked` is true when the last thing
+/// said was about that, so that "pause it" is clear.
+///
+/// The order of the checks matters. What rings comes first, because then short
+/// words like "ok" are about that. Questions come before orders, and starting a
+/// new one comes last.
 pub(super) fn understand(text: &str, there: &[Timer], talked: bool) -> Option<Wish> {
     let low = text.trim().to_lowercase().replace('\u{2019}', "'");
     let words: Vec<String> = low
@@ -453,6 +511,8 @@ pub(super) fn understand(text: &str, there: &[Timer], talked: bool) -> Option<Wi
     let (length, rest) = length_in(&words);
     // "Put 12 minutes on the clock"
     let named = named || length.is_some() && has(&["clock"]) && has(&["put", "set", "start"]);
+    // A timer whose whole name was said. That is enough to know what the
+    // sentence is about, also without the word "timer".
     let one_there = there.iter().find(|t| {
         !t.name.is_empty()
             && t.name
@@ -514,6 +574,8 @@ pub(super) fn understand(text: &str, there: &[Timer], talked: bool) -> Option<Wi
         let at = words.iter().position(|w| w == word)?;
         words.get(at + 1)?.parse::<i64>().ok()
     };
+    // Finds which one is meant: all, a number, a name, a length, a kind, and
+    // else simply "it".
     let which = |length: Option<i64>| {
         if has(&["all", "every", "both"]) || has(&["timers", "stopwatches"]) && !asks {
             return Which::All;
@@ -612,7 +674,11 @@ pub(super) fn understand(text: &str, there: &[Timer], talked: bool) -> Option<Wi
     })
 }
 
-/// "Set an alarm for 6:30 every weekday", "wake me at 7"
+/// Reads a wish about alarms: "set an alarm for 6:30 every weekday", "wake me
+/// at 7". Returns None when nothing is to be done.
+///
+/// `wakes` is true when it was said with "wake". `there` holds what runs or
+/// rings now, because "turn off the alarm" means the one that rings.
 fn about_alarms(words: &[String], there: &[Timer], wakes: bool) -> Option<Wish> {
     let has = |any: &[&str]| words.iter().any(|w| any.contains(&w.as_str()));
     let first = words.first()?.as_str();
@@ -661,6 +727,8 @@ fn about_alarms(words: &[String], there: &[Timer], wakes: bool) -> Option<Wish> 
         "you", "i", "need", "to", "be", "want", "woken", "make", "new", "add", "create", "i'd",
         "like", "get", "for", "at", "waking",
     ];
+    // schedule.rs reads the time, and wants an "at" in front of it. So the
+    // words around it go, and each time gets one.
     let mut plain: Vec<String> = Vec::new();
     let said = schedule::with_digits(&words.join(" "));
     let words: Vec<String> = said.split(' ').map(str::to_string).collect();
@@ -685,7 +753,12 @@ fn about_alarms(words: &[String], there: &[Timer], wakes: bool) -> Option<Wish> 
     Some(Wish::Alarm(draft))
 }
 
-/// "1 hour 5 minutes", "4 minutes 32 seconds"
+// ============================================================================
+// Public API
+// ============================================================================
+
+/// Returns a length in words: "1 hour 5 minutes", "4 minutes 32 seconds". It is
+/// rounded to whole seconds.
 pub(super) fn in_words(length: Duration) -> String {
     let all = (length.num_milliseconds() + 500) / 1000;
     let (days, hours, minutes, seconds) = (all / 86_400, all / 3600 % 24, all / 60 % 60, all % 60);
@@ -706,7 +779,8 @@ pub(super) fn in_words(length: Duration) -> String {
     said.join(" ")
 }
 
-/// "The pasta timer", "your timer", "the stopwatch"
+/// Returns what a timer is called in a sentence: "the pasta timer", "your
+/// timer", "the stopwatch".
 pub(super) fn called(timer: &Timer) -> String {
     match (timer.kind, timer.name.as_str()) {
         (Kind::Timer, "") => t!("timer.your_timer").to_string(),
@@ -718,7 +792,8 @@ pub(super) fn called(timer: &Timer) -> String {
     }
 }
 
-/// What a message on the desktop says when it rings.
+/// Returns the text of the message on the desktop when a timer or an alarm
+/// rings.
 pub fn says_it_is_over(timer: &Timer) -> String {
     let after = in_words(Duration::milliseconds(timer.length_ms));
     match (timer.kind, timer.name.as_str()) {
@@ -729,10 +804,13 @@ pub fn says_it_is_over(timer: &Timer) -> String {
     }
 }
 
+/// Returns the text of the message about one that rang while nobody could hear
+/// it. `counts_to_24` says how the user reads the clock.
 pub fn says_it_was_missed(timer: &Timer, counts_to_24: bool) -> String {
     let at = timer.ends().unwrap_or_else(Local::now);
     let at = at.format(if counts_to_24 { "%H:%M" } else { "%-I:%M %p" });
     let start = called(timer);
+    // The name of the timer stands in front, so its first letter has to be big.
     let mut letters = start.chars();
     let start: String = letters
         .next()
@@ -741,12 +819,19 @@ pub fn says_it_was_missed(timer: &Timer, counts_to_24: bool) -> String {
     t!("timer.was_missed", timer = start, at = at)
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 impl Assistant {
-    /// The same ones, for whoever makes them ring.
+    /// Returns the timers for the part of the program that makes them ring. It
+    /// is a second handle on the same list, and no copy of it.
     pub fn kept_timers(&self) -> Timers {
         self.parts.timers.clone()
     }
 
+    /// Reads a wish about timers with what is there now in mind. "Pause it"
+    /// counts for one message after the last one about timers.
     pub(super) fn timer_wish(&self, text: &str) -> Option<Wish> {
         let there = self.parts.timers.all();
         let talked = self
@@ -755,6 +840,12 @@ impl Assistant {
         understand(text, &there, talked)
     }
 
+    /// Returns the timers that are meant, or the sentence that says that there
+    /// is none.
+    ///
+    /// With "it" and several timers, the one that rings or the last one spoken
+    /// of is returned. When neither is there, all of them come back and the
+    /// caller has to ask.
     fn the_one(&self, which: &Which) -> Result<Vec<Timer>, String> {
         let all = self.parts.timers.all();
         let fits = |t: &Timer| match which {
@@ -790,7 +881,8 @@ impl Assistant {
         Ok(found)
     }
 
-    /// Several fit, and only one can be meant.
+    /// Asks which one is meant, because several fit and only one can be. Each
+    /// button says `doing` with the number of a timer: "pause timer 3".
     fn which_timer(&self, all: &[Timer], doing: &str) -> Reply {
         let ask = Reply::ask_back(t!("timer.which_one"));
         all.iter().fold(ask, |ask, timer| {
@@ -802,6 +894,8 @@ impl Assistant {
         })
     }
 
+    /// Does what `wish` says, and returns the reply. It also notes that timers
+    /// were spoken of just now.
     pub(super) fn timers(&mut self, session: &mut Session, wish: Wish) -> Reply {
         self.about_timers = Some(self.asked_so_far);
         let now = Local::now();
@@ -822,6 +916,7 @@ impl Assistant {
                 self.change_timer(&which, &doing, |t| t.add(more, now), now)
             }
             Wish::Again(which) => match self.the_one(&which) {
+                // Nothing runs, so "again" means the one that was over last.
                 Err(_) => match self.parts.timers.last_over() {
                     Some(last) => {
                         let length = (last.length_ms > 0).then_some(last.length_ms / 1000);
@@ -835,6 +930,8 @@ impl Assistant {
         }
     }
 
+    /// Starts a timer or a stopwatch, with buttons for what is often said next.
+    /// Without a length for a timer it asks how long.
     fn start_timer(&mut self, kind: Kind, length: Option<i64>, name: &str) -> Reply {
         if kind == Kind::Timer && length.is_none() {
             let of = |minutes: i64| match name {
@@ -878,6 +975,9 @@ impl Assistant {
         .choice(t!("timer.stop"), format!("stop timer {id}"))
     }
 
+    /// Does `change` to each timer that is meant, and says how they stand after
+    /// it. `doing` is the same in words, for the buttons when it has to ask
+    /// which one.
     fn change_timer(
         &mut self,
         which: &Which,
@@ -903,6 +1003,7 @@ impl Assistant {
         Reply::say(says.join(" "))
     }
 
+    /// Stops what is meant. For a stopwatch the reply says how long it ran.
     fn stop_timer(&mut self, which: &Which, now: DateTime<Local>) -> Reply {
         let found = match self.the_one(which) {
             Ok(found) => found,
@@ -929,6 +1030,8 @@ impl Assistant {
         }
     }
 
+    /// Says how the timers that are meant stand. A single one becomes the one
+    /// that "it" means.
     fn what_is_left(&mut self, which: &Which, now: DateTime<Local>) -> Reply {
         match self.the_one(which) {
             Ok(found) => {
@@ -942,6 +1045,7 @@ impl Assistant {
         }
     }
 
+    /// Lists the alarms, with a button to cancel each of the first six.
     fn show_alarms(&self) -> Reply {
         let all = self.alarms();
         if all.is_empty() {
@@ -962,6 +1066,8 @@ impl Assistant {
             })
     }
 
+    /// Cancels the alarm whose words hold `name`. When several fit, it lists
+    /// the alarms and cancels none.
     fn cancel_alarms(&mut self, name: &str) -> Reply {
         let mut all = self.alarms();
         if !name.is_empty() {
@@ -975,7 +1081,8 @@ impl Assistant {
     }
 }
 
-/// How one is doing right now.
+/// Returns a sentence about how one is doing right now: what is left, how long
+/// it ran, or that it is paused or over.
 fn standing(timer: &Timer, now: DateTime<Local>) -> String {
     let shown = in_words(timer.shows(now));
     let named = match timer.name.is_empty() {
@@ -991,15 +1098,22 @@ fn standing(timer: &Timer, now: DateTime<Local>) -> String {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Returns the seconds that `length_in` reads in a text.
     fn seconds(text: &str) -> Option<i64> {
         let words: Vec<String> = text.split(' ').map(str::to_string).collect();
         length_in(&words).0
     }
 
+    /// Lengths in digits, in letters and in short forms give the right number
+    /// of seconds.
     #[test]
     fn lengths_the_way_people_say_them() {
         for (text, length) in [
@@ -1025,6 +1139,7 @@ mod tests {
         assert_eq!(seconds("the pasta"), None);
     }
 
+    /// Returns the wish that starts a timer like this.
     fn start(length: Option<i64>, name: &str) -> Option<Wish> {
         Some(Wish::Start {
             kind: Kind::Timer,
@@ -1033,6 +1148,8 @@ mod tests {
         })
     }
 
+    /// A timer is started with and without a length or a name. Sentences about
+    /// apps, code or meetings start none.
     #[test]
     fn a_timer_is_started_with_or_without_a_name() {
         for (text, wish) in [
@@ -1061,6 +1178,8 @@ mod tests {
         }
     }
 
+    /// With a timer there, short sentences are about it. How short depends on
+    /// whether it was spoken of or rings.
     #[test]
     fn what_runs_is_spoken_of_in_short() {
         let mut pasta = Timer::new(Kind::Timer, "pasta", Duration::minutes(8));
@@ -1113,6 +1232,8 @@ mod tests {
         }
     }
 
+    /// A time of day makes an alarm. One that leaves open which half of the
+    /// day, or has no time, says what is missing.
     #[test]
     fn an_alarm_is_for_a_time_of_day() {
         let draft = |text: &str| match understand(text, &[], false) {
@@ -1140,6 +1261,7 @@ mod tests {
         );
     }
 
+    /// Returns a wish in the short form that the tables of sentences use.
     fn in_short(wish: Option<Wish>) -> String {
         match wish {
             None => "none".to_string(),
@@ -1162,13 +1284,15 @@ mod tests {
         }
     }
 
+    /// At least 95 of 100 sentences in the table are read right.
     #[test]
     fn ways_to_say_it() {
         let (many, wrong) = right_of(include_str!("../../../tests/people/timers.tsv"));
         assert!(wrong.len() * 20 <= many, "{}", wrong.join("\n"));
     }
 
-    /// Written before the code had seen them, and never looked at one by one.
+    /// At least 80 of 100 of these are read right. They were written before the
+    /// code had seen them, and never looked at one by one.
     #[test]
     fn ways_to_say_it_that_nobody_looked_at() {
         let (many, wrong) = right_of(include_str!("../../../tests/people/timers_unseen.tsv"));
@@ -1176,6 +1300,9 @@ mod tests {
         assert!(wrong.len() * 5 <= many, "only {} right", many - wrong.len());
     }
 
+    /// Reads a table with what is there ("-" nothing, "!" a ringing timer, or
+    /// else a running one), a sentence, and what it should be read as. Returns
+    /// how many there are, and a line for each one that is wrong.
     fn right_of(all: &str) -> (usize, Vec<String>) {
         let mut pasta = Timer::new(Kind::Timer, "pasta", Duration::minutes(8));
         let mut wrong = Vec::new();
@@ -1201,6 +1328,7 @@ mod tests {
         (many, wrong)
     }
 
+    /// Lengths are said in words, and the seconds are left out from an hour on.
     #[test]
     fn a_length_in_words() {
         for (seconds, words) in [
@@ -1213,3 +1341,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

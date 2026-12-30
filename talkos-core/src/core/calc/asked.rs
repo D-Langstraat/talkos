@@ -1,6 +1,20 @@
-//! What is wanted, in the few plain words that a model or a person writes it
-//! in: "sure 12 14 11 at 99%", "differ 12 14 | 15 17", "above 110 mean 100 sd
-//! 15". Nobody has to name a test. Which one fits is found in `stats.rs`.
+// ============================================================================
+// File: talkos-core/src/core/calc/asked.rs
+// Module: Statistics in Words (calculator)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Reads what is wanted from the few plain words that a model or a person writes
+// it in: "sure 12 14 11 at 99%", "differ 12 14 | 15 17", "above 110 mean 100 sd
+// 15".
+//
+//   - Nobody has to name a test. Which one fits is found in stats.rs.
+//   - The result is an `Ask`. typed.rs builds the same one from a tool call,
+//     and steps.rs and typed.rs work it out.
+//   - What is missing is named, so that it can be asked for.
+//   - Status: at the moment only tests call `read`. The model of TalkOS goes
+//     through typed.rs.
+// ============================================================================
 
 use super::stats::{Sample, Share, Side};
 
@@ -21,6 +35,8 @@ pub enum Of {
     Lowest,
 }
 
+/// Everything that the calculator can be asked for, with its numbers. An
+/// `Option` is None where nobody said it, like how sure one wants to be.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ask {
     Describe(Vec<f64>, Of),
@@ -69,9 +85,12 @@ pub enum Ask {
     Pick(u64, u64),
 }
 
+// ============================================================================
+// Public API: What Was Asked For
+// ============================================================================
+
 impl Ask {
-    /// Every value that somebody measured or counted. A chance isn't one of
-    /// them: "one in five" is 20% too.
+    /// Returns which way a comparison looks, or None if it isn't one.
     pub fn side(&self) -> Option<Side> {
         match self {
             Self::Against(_, _, side)
@@ -83,6 +102,10 @@ impl Ask {
         }
     }
 
+    /// Returns every value that somebody measured or counted.
+    ///
+    /// A chance isn't one of them: "one in five" is 20% too. The same goes for
+    /// numbers that only say how exact something should be.
     pub fn rows(&self) -> Vec<f64> {
         let of = |sample: &Sample| match sample {
             Sample::Values(values) => values.clone(),
@@ -117,12 +140,17 @@ impl Ask {
     }
 }
 
+/// The numbers as words. The position in the list is the value.
 const IN_WORDS: &[&str] = &[
     "none", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
     "eleven", "twelve",
 ];
 
-/// Every number in a text, however it's written there. "None of them" is a 0.
+/// Returns every number in a text, however it's written there. "None of them"
+/// is a 0.
+///
+/// The text is read twice, the second time without its commas. So "1,200" gives
+/// 1200 and also 1 and 200, and the list can hold a number more than once.
 pub fn figures(text: &str) -> Vec<f64> {
     let both = [pieces(text), pieces(&text.replace(',', " "))].concat();
     both.iter()
@@ -139,6 +167,7 @@ pub fn figures(text: &str) -> Vec<f64> {
         .collect()
 }
 
+/// How many times something happens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Times {
     Exactly(u64),
@@ -147,12 +176,14 @@ pub enum Times {
 }
 
 impl Times {
+    /// Returns the number without the "at least" or "at most".
     fn count(self) -> f64 {
         let (Self::Exactly(k) | Self::AtLeast(k) | Self::AtMost(k)) = self;
         k as f64
     }
 }
 
+/// Which part of a bell curve is meant.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Within {
     Below(f64),
@@ -173,6 +204,7 @@ pub enum Missing {
     HowFarOff,
 }
 
+/// One part of a line, after it was cut up.
 #[derive(Debug, Clone, PartialEq)]
 enum Piece {
     Number {
@@ -184,7 +216,15 @@ enum Piece {
     Bar,
 }
 
-/// "1,200" is one number, and "4,8,12" are three.
+// ============================================================================
+// Internal Helpers: Cutting Up a Line
+// ============================================================================
+
+/// Cuts a text into numbers, words and bars.
+///
+/// "1,200" is one number, and "4,8,12" are three. Bars stand between two rows:
+/// "|", ";", "/", a new line or "vs". The signs ">" and "<" become "above" and
+/// "below".
 fn pieces(text: &str) -> Vec<Piece> {
     let text = text.to_lowercase().replace('\u{2212}', "-");
     let spaced = text.contains(", ");
@@ -196,6 +236,7 @@ fn pieces(text: &str) -> Vec<Piece> {
     while at < letters.len() {
         let c = letters[at];
         let before = at.checked_sub(1).and_then(|at| letters.get(at));
+        // A minus is a sign only at the start of a number, not in "5-3".
         let signed = c == '-'
             && (digit(at + 1) || letters.get(at + 1) == Some(&'.'))
             && before.is_none_or(|b| !b.is_alphanumeric());
@@ -203,11 +244,17 @@ fn pieces(text: &str) -> Vec<Piece> {
             let mut figure = String::from(c);
             at += 1;
             while let Some(&c) = letters.get(at) {
+                // A comma belongs to the number when it is the only one in the
+                // text, or when the text also has ", " to part the numbers.
+                // Then exactly three digits have to follow it, and at most
+                // three stand before it.
                 let thousands = c == ','
                     && (spaced || commas == 1)
                     && (1..=3).all(|i| digit(at + i))
                     && !digit(at + 4)
                     && figure.trim_start_matches('-').len() <= 3;
+                // "1e5" or "1e-5". The letter and what follows it are taken
+                // together.
                 let exponent = c == 'e' && (digit(at + 1) || digit(at + 2));
                 match c {
                     _ if thousands => {}
@@ -260,12 +307,15 @@ struct Line {
 }
 
 impl Line {
+    /// Returns whether one of these words is in the line.
     fn has(&self, any: &[&str]) -> bool {
         let is = |p: &Piece| matches!(p, Piece::Word(w) if any.contains(&w.as_str()));
         self.pieces.iter().any(is)
     }
 
-    /// The number after one of these words, or right before it, and both go.
+    /// Takes the number after one of these words out of the line, together with
+    /// the word, and returns it. One other word may stand between the two. None
+    /// if there is no such word or number.
     fn after(&mut self, any: &[&str]) -> Option<f64> {
         let is = |p: &Piece| matches!(p, Piece::Word(w) if any.contains(&w.as_str()));
         let at = self.pieces.iter().position(is)?;
@@ -279,7 +329,8 @@ impl Line {
         Some(value)
     }
 
-    /// The same for a part of a whole: "at 99%", "chance 0.5".
+    /// The same for a part of a whole: "at 99%", "chance 0.5". The number has to
+    /// follow at once. Returns it as a part of 1, so both 99% and 99 are 0.99.
     fn part_after(&mut self, any: &[&str]) -> Option<f64> {
         let is = |p: &Piece| matches!(p, Piece::Word(w) if any.contains(&w.as_str()));
         let at = self.pieces.iter().position(is)?;
@@ -295,7 +346,7 @@ impl Line {
         })
     }
 
-    /// The rows of numbers between the bars.
+    /// Returns the rows of numbers between the bars. Empty rows are left out.
     fn rows(&self) -> Vec<Vec<f64>> {
         let rows = self.pieces.split(|p| *p == Piece::Bar);
         let numbers = rows.map(|row| {
@@ -308,7 +359,8 @@ impl Line {
         numbers.filter(|row| !row.is_empty()).collect()
     }
 
-    /// "45 of 60" and "45 out of 60", once for each side of a bar.
+    /// Returns every "45 of 60" and "45 out of 60" in the line. "75% of 60"
+    /// becomes 45 of 60.
     fn shares(&self) -> Vec<Share> {
         let mut all = Vec::new();
         for (at, piece) in self.pieces.iter().enumerate() {
@@ -335,6 +387,8 @@ impl Line {
         all
     }
 
+    /// Returns which way the comparison looks: `More` or `Less` when only words
+    /// for the one are there, otherwise `Either`.
     fn side(&self) -> Side {
         match (self.has(MORE), self.has(LESS)) {
             (true, false) => Side::More,
@@ -343,7 +397,11 @@ impl Line {
         }
     }
 
-    /// "mean 50 sd 8 n 30", which stands for values that nobody wrote down.
+    /// Reads "mean 50 sd 8 n 30", which stands for values that nobody wrote down,
+    /// and takes it out of the line.
+    ///
+    /// None if no mean is named. If it is, the spread and the number of values
+    /// have to be there too, and what is missing is the error.
     fn known(&mut self) -> Result<Option<Sample>, Missing> {
         const MEAN: &[&str] = &["mean", "average", "avg"];
         if !self.has(MEAN) {
@@ -364,17 +422,28 @@ impl Line {
     }
 }
 
+/// Words that ask whether something is more.
 const MORE: &[&str] = &[
     "more", "higher", "above", "greater", "better", "longer", "over", "taller", "bigger", "heavier",
 ];
+/// Words that ask whether something is less.
 const LESS: &[&str] = &[
     "less", "lower", "below", "fewer", "smaller", "shorter", "under", "lighter",
 ];
+/// Words for the standard deviation.
 const SPREAD: &[&str] = &["sd", "stdev", "std", "sigma", "deviation", "spread"];
+/// Words that stand before how sure somebody wants to be.
 const SURE: &[&str] = &["at", "confidence", "conf", "level", "sure"];
 
-/// Says what is wanted, or what is missing. `None` when it's no statistics at
-/// all, only a sum.
+// ============================================================================
+// Public API: Reading a Line
+// ============================================================================
+
+/// Reads a line and says what is wanted, or what is missing. None when it's
+/// no statistics at all, only a sum.
+///
+/// The first word decides what it is. What stands behind it is read by a small
+/// function for each kind.
 pub fn read(text: &str) -> Option<Result<Ask, Missing>> {
     let mut line = Line {
         pieces: pieces(text),
@@ -441,11 +510,17 @@ pub fn read(text: &str) -> Option<Result<Ask, Missing>> {
     })
 }
 
+// ============================================================================
+// Internal Helpers: One Function for Each Kind
+// ============================================================================
+
+/// Rounds to the nearest whole number. What is below zero becomes 0.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn whole(value: f64) -> u64 {
     value.max(0.0).round() as u64
 }
 
+/// Returns all the numbers of the line in one row, or that they are missing.
 fn numbers(line: &Line) -> Result<Vec<f64>, Missing> {
     let all: Vec<f64> = line.rows().concat();
     if all.is_empty() {
@@ -455,11 +530,14 @@ fn numbers(line: &Line) -> Result<Vec<f64>, Missing> {
     }
 }
 
+/// Reads a description of all numbers in the line. `of` is what was asked about
+/// them.
 fn describe(line: &Line, of: Of) -> Result<Ask, Missing> {
     Ok(Ask::Describe(numbers(line)?, of))
 }
 
-/// "percentile 90 of 4 8 15 16 23".
+/// Reads "percentile 90 of 4 8 15 16 23": the first number is the part, the
+/// others are the values.
 fn percentile(line: &mut Line) -> Result<Ask, Missing> {
     let mut all = numbers(line)?;
     if all.len() < 2 {
@@ -472,6 +550,7 @@ fn percentile(line: &mut Line) -> Result<Ask, Missing> {
     ))
 }
 
+/// Reads "sure 12 14 11 at 99%": how exact an average or a share is known.
 fn sure(line: &mut Line) -> Result<Ask, Missing> {
     let sure = line.part_after(SURE);
     if let Some(share) = line.shares().first() {
@@ -483,12 +562,19 @@ fn sure(line: &mut Line) -> Result<Ask, Missing> {
     })
 }
 
+/// Reads a comparison: two groups, one group against a number, several groups,
+/// or shares.
+///
+/// Which one it is follows from what is there: "45 of 60" makes it shares,
+/// "from 5" a claimed value, and the number of rows does the rest.
 fn differ(line: &mut Line) -> Result<Ask, Missing> {
     let side = line.side();
     let from = line.pieces.iter().find_map(|p| match p {
         Piece::Word(w) if w == "from" || w == "than" => Some(()),
         _ => None,
     });
+    // Whether the line ends in a percent has to be seen before the number is
+    // taken out by `after`.
     let from = from.and_then(|()| {
         let percent = |p: &Piece| matches!(p, Piece::Number { percent: true, .. });
         let last = line.pieces.last().is_some_and(percent);
@@ -532,6 +618,9 @@ fn differ(line: &mut Line) -> Result<Ask, Missing> {
                 ([_], [_]) => {}
                 (_, [claimed]) => return Ok(Ask::Against(Sample::Values(one), *claimed, side)),
                 ([claimed], _) => {
+                    // The claim was written first, so the question is turned
+                    // around: "5 is more than these" means that these are less
+                    // than 5.
                     let turned = match side {
                         Side::More => Side::Less,
                         Side::Less => Side::More,
@@ -550,6 +639,8 @@ fn differ(line: &mut Line) -> Result<Ask, Missing> {
     }
 }
 
+/// Reads "related 1 2 3 | 2 4 7 at 5": two rows that were measured together,
+/// and maybe a value to foresee the other one for.
 fn related(line: &mut Line) -> Result<Ask, Missing> {
     let at = line.after(&["at"]);
     match <[Vec<f64>; 2]>::try_from(line.rows()) {
@@ -559,7 +650,8 @@ fn related(line: &mut Line) -> Result<Ask, Missing> {
     }
 }
 
-/// "at least 3", "3 or more", "exactly 3".
+/// Returns `count` with the way it is meant: "at least 3", "3 or more",
+/// "exactly 3".
 fn times(line: &Line, count: u64) -> Times {
     let low = |any: &[&str]| line.has(any);
     match (low(&["least", "more"]), low(&["most", "fewer", "less"])) {
@@ -569,8 +661,12 @@ fn times(line: &Line, count: u64) -> Times {
     }
 }
 
+/// Reads "odds at least 3 of 10 at 50%": the chance for so many hits in so many
+/// tries.
 fn odds(line: &mut Line) -> Result<Ask, Missing> {
-    // "At least" is no chance.
+    // "At least" is no chance, so the last "at" of the line is the one to read.
+    // The line is cut there, the chance taken out of the end, and the rest put
+    // back.
     let at = line
         .pieces
         .iter()
@@ -595,6 +691,8 @@ fn odds(line: &mut Line) -> Result<Ask, Missing> {
     ))
 }
 
+/// Reads "events 2 or more rate 3": the chance for so many when it is `rate` on
+/// average.
 fn events(line: &mut Line) -> Result<Ask, Missing> {
     let rate = line
         .after(&["rate", "average", "mean", "per"])
@@ -603,6 +701,8 @@ fn events(line: &mut Line) -> Result<Ask, Missing> {
     Ok(Ask::Events(times(line, whole(count)), rate))
 }
 
+/// Reads a question about the bell curve: "above 110 mean 100 sd 15", or "top
+/// 5%" for the value where that part begins.
 fn bell(line: &mut Line) -> Result<Ask, Missing> {
     let mean = line.after(&["mean", "average", "avg"]);
     let spread = line.after(SPREAD);
@@ -632,7 +732,8 @@ fn bell(line: &mut Line) -> Result<Ask, Missing> {
     })
 }
 
-/// "needed off 3%", "needed off 2 sd 15 sure 99%".
+/// Reads how many have to be asked or measured: "needed off 3%" for a share,
+/// "needed off 2 sd 15 sure 99%" for an average.
 fn needed(line: &mut Line) -> Result<Ask, Missing> {
     let sure = line.part_after(SURE);
     let spread = line.after(SPREAD);
@@ -652,20 +753,29 @@ fn needed(line: &mut Line) -> Result<Ask, Missing> {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Reads a line that has to be right, and panics with what is missing if it
+    /// isn't.
     fn is(text: &str) -> Ask {
         read(text)
             .unwrap()
             .unwrap_or_else(|m| panic!("{text}: {m:?}"))
     }
 
+    /// Reads a line that something is missing in, and returns what.
     fn lacks(text: &str) -> Missing {
         read(text).unwrap().unwrap_err()
     }
 
+    /// "At most 2 of 50 at 3%" is read like the same line with "odds" before
+    /// it.
     #[test]
     fn odds_without_the_word() {
         assert_eq!(
@@ -678,6 +788,8 @@ mod tests {
         );
     }
 
+    /// Returns a sample of which only the average, the spread and the number
+    /// are known.
     fn known(mean: f64, spread: f64, n: f64) -> Sample {
         Sample::Known {
             n,
@@ -687,6 +799,8 @@ mod tests {
         }
     }
 
+    /// Numbers are read with commas and without, and what is no statistics
+    /// gives None.
     #[test]
     fn rows_of_numbers() {
         let four = vec![4.0, 8.0, 12.0];
@@ -713,6 +827,7 @@ mod tests {
         assert_eq!(lacks("describe"), Missing::Numbers);
     }
 
+    /// Intervals are read for values, for a known average and for a share.
     #[test]
     fn how_sure_somebody_can_be() {
         let some = Sample::Values(vec![4.0, 8.0, 12.0]);
@@ -732,6 +847,7 @@ mod tests {
         assert_eq!(lacks("sure mean 50 n 30"), Missing::Spread);
     }
 
+    /// The right comparison is found from the shape of the line.
     #[test]
     fn whether_it_differs() {
         let (one, other) = (vec![1.0, 2.0], vec![3.0, 4.0]);
@@ -766,6 +882,7 @@ mod tests {
         assert_eq!(lacks("differ 1 2 3"), Missing::Other);
     }
 
+    /// Chances of hits, of events and on the bell curve are read.
     #[test]
     fn chances() {
         assert_eq!(
@@ -814,6 +931,7 @@ mod tests {
         assert_eq!(lacks("above 110 mean 100"), Missing::Spread);
     }
 
+    /// Lines, sample sizes, tables and fits are read.
     #[test]
     fn together_and_needed() {
         let (x, y) = (vec![1.0, 2.0, 3.0], vec![2.0, 4.0, 7.0]);
@@ -837,3 +955,5 @@ mod tests {
         assert!(matches!(is("fits 5 8 9 8 10 20"), Ask::Fits(_, even) if even == [1.0; 6]));
     }
 }
+
+// END OF FILE

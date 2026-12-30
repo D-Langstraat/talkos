@@ -1,5 +1,21 @@
-//! A sentence the way it is said and not the way it is written. On the screen
-//! a path is exact, and read out sign by sign it is noise.
+// ============================================================================
+// File: talkos-core/src/core/assistant/aloud.rs
+// Module: Read Aloud (words for the voice)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Turns a sentence from the way it is written into the way it is said. On the
+// screen a path is exact, and read out sign by sign it is noise. So
+// "Moved ~/Desktop/plan.txt to ~/plan.txt." becomes "Moved plan from your
+// desktop to your home folder."
+//
+//   - How it fits in: speech.rs sends each answer through aloud() before the
+//     voice gets it. The text on the screen does not change.
+//   - What it covers: paths, web addresses, commands, sizes, versions and
+//     key names.
+//   - Limit: a path with spaces in it is found by looking at the disk, or by
+//     its shape when it is gone. See paths_whole().
+// ============================================================================
 
 use crate::core::paths;
 use crate::t;
@@ -14,7 +30,14 @@ const PLACES: &[(&str, &str)] = &[
     ("Videos", "aloud.videos"),
 ];
 
+// ============================================================================
+// Internal Helpers: Paths
+// ============================================================================
+
+/// Returns what people call one of the PLACES, in the language that is set, or
+/// None for any other folder name.
 fn place_called(name: &str) -> Option<&'static str> {
+    // t! needs the key as a fixed text, so each one is written out here.
     Some(match PLACES.iter().find(|(own, _)| *own == name)?.1 {
         "aloud.desktop" => t!("aloud.desktop"),
         "aloud.documents" => t!("aloud.documents"),
@@ -26,6 +49,9 @@ fn place_called(name: &str) -> Option<&'static str> {
 }
 
 /// A name as people say it: without its ending, and with spaces.
+///
+/// An ending counts as one when it has 1 to 5 letters or digits and at least
+/// one letter, so "2.5" keeps its number.
 fn name(own: &str) -> String {
     let own = own.trim_start_matches('.');
     let bare = match own.rsplit_once('.') {
@@ -45,12 +71,18 @@ fn name(own: &str) -> String {
         .to_string()
 }
 
+/// A path in two parts, ready to be put into a sentence.
 struct Spot {
     /// None for a place that has a name of its own.
     what: Option<String>,
+    /// What people call the folder that it is in, or the place itself.
     place: String,
 }
 
+/// Splits a path into its name and the place where it lies.
+///
+/// `path` may begin with "~" or be a full one. Only the last folder is named,
+/// because a voice that reads all of them helps nobody.
 fn spot(path: &str) -> Spot {
     let path = path.trim_end_matches('/');
     let home = paths::home_dir().to_string_lossy().into_owned();
@@ -58,6 +90,8 @@ fn spot(path: &str) -> Spot {
         .strip_prefix("~")
         .or_else(|| path.strip_prefix(home.as_str()))
     {
+        // "/home/sam2" begins like "/home/sam" too. Only a slash, or the end,
+        // makes it a path below the home folder.
         Some(rest) if rest.is_empty() || rest.starts_with('/') => Some(rest),
         _ => None,
     };
@@ -101,6 +135,7 @@ fn at(place: &str) -> String {
     }
 }
 
+/// Returns one path in words: "plan on your desktop", or just the place.
 fn whole(path: &str) -> String {
     let spot = spot(path);
     match spot.what {
@@ -143,15 +178,21 @@ fn bare(word: &str) -> (&str, &str, &str) {
     (&word[..front], inner, &rest[inner.len()..])
 }
 
+/// Whether a word is a path from the home folder or from the top of the disk.
 fn is_path(word: &str) -> bool {
     word == "~"
         || word.starts_with("~/")
         || word.len() > 1 && word.starts_with('/') && !word.starts_with("//")
 }
 
+/// Whether a word is a web address.
 fn is_address(word: &str) -> bool {
     word.contains("://") || word.starts_with("www.")
 }
+
+// ============================================================================
+// Internal Helpers: Commands and Words
+// ============================================================================
 
 /// Whether what stands in quotes or marks is Bash.
 fn is_bash(text: &str) -> bool {
@@ -206,6 +247,7 @@ fn without_bash(text: &str) -> String {
     said
 }
 
+/// Returns the full word for a short unit such as "MB", or None.
 fn unit(word: &str) -> Option<&'static str> {
     Some(match word {
         "KB" | "kB" | "KiB" => t!("aloud.kilobytes"),
@@ -219,6 +261,9 @@ fn unit(word: &str) -> Option<&'static str> {
 }
 
 /// One word that is no path.
+///
+/// Returns it the way it is said. A word that needs no change comes back as it
+/// is.
 fn word_aloud(word: &str) -> String {
     let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
     if is_address(word) {
@@ -259,7 +304,14 @@ fn word_aloud(word: &str) -> String {
     word.to_string()
 }
 
+// ============================================================================
+// Public API
+// ============================================================================
+
 /// Any answer, ready to be spoken.
+///
+/// `text` is an answer as it stands on the screen. Commands go first, then each
+/// line word by word, and at the end the signs that nobody says.
 pub(super) fn aloud(text: &str) -> String {
     let text = without_bash(text).replace(['*', '#', '`'], "");
     let text = text
@@ -274,6 +326,8 @@ pub(super) fn aloud(text: &str) -> String {
         while i < words.len() {
             let (front, inner, end) = bare(&words[i]);
             if is_path(inner) {
+                // "a to b" with two paths is said as one move, so the word
+                // after next is looked at too.
                 let next = (words.get(i + 1).map(String::as_str) == Some("to"))
                     .then(|| words.get(i + 2))
                     .flatten()
@@ -322,8 +376,15 @@ pub(super) fn aloud(text: &str) -> String {
         .to_string()
 }
 
+// ============================================================================
+// Internal Helpers: Finding Paths
+// ============================================================================
+
 /// The words of a line, with a path that has spaces in it as one. What is
 /// really there says where it ends.
+///
+/// Up to 8 words are tried together. The longest that exists, or that looks
+/// like one name, wins.
 fn paths_whole(line: &str) -> Vec<String> {
     let words: Vec<&str> = line.split_whitespace().collect();
     let mut all = Vec::new();
@@ -353,10 +414,15 @@ fn paths_whole(line: &str) -> Vec<String> {
     all
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Checks whole sentences, as written and as said.
     #[test]
     fn said_as_a_person_would() {
         for (written, said) in [
@@ -444,3 +510,5 @@ mod tests {
         );
     }
 }
+
+// END OF FILE

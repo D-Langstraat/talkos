@@ -1,8 +1,19 @@
-//! What came out, in one sentence, and how, step by step: a formula in words,
-//! the same with the numbers in it, and what that makes.
-//!
-//! The sentences are in the language file. Every number in them was worked out
-//! in `stats.rs`, so what is shown and what was done can't drift apart.
+// ============================================================================
+// File: talkos-core/src/core/calc/steps.rs
+// Module: Steps in Words (calculator)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Says what came out in one sentence, and how, step by step: a formula in words,
+// the same with the numbers in it, and what that makes.
+//
+//   - The sentences are in the language files.
+//   - Every number in them was worked out in stats.rs or curves.rs, so what is
+//     shown and what was done can't drift apart.
+//   - Numbers are rounded for reading here. The exact figures are in typed.rs.
+//   - What was taken for granted is said: 95% where nobody said how sure, or
+//     that there are too few values for the curve.
+// ============================================================================
 
 use super::asked::{Ask, Of, Times, Within};
 use super::curves;
@@ -11,12 +22,14 @@ use super::stats::{
 };
 use crate::t;
 
-/// What nobody said and he took: he says so.
+/// How sure an interval is when nobody said it. Then Paco says that he took it.
 const SURE: f64 = 0.95;
+/// Below this chance a difference is taken as real.
 const UNLIKELY: f64 = 0.05;
 /// So many values are written out. After that it goes on with "...".
 const WRITTEN_OUT: usize = 8;
 
+/// A finished calculation, ready to be shown.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Worked {
     /// The answer, for anybody.
@@ -28,7 +41,12 @@ pub struct Worked {
     pub short: String,
 }
 
-/// A number the way people write it: 12, 3.5, 1,204.75, 0.00031.
+// ============================================================================
+// Internal Helpers: Writing Numbers
+// ============================================================================
+
+/// Writes a number the way people do: 12, 3.5, 1,204.75, 0.00031. Zeros at the
+/// end are left out, and small numbers get more places.
 pub fn figure(value: f64) -> String {
     if !value.is_finite() {
         return if value > 0.0 { "∞" } else { "-∞" }.to_string();
@@ -46,6 +64,7 @@ pub fn figure(value: f64) -> String {
     let rest = rest.trim_end_matches('0');
     let mut grouped = String::new();
     for (at, digit) in whole.chars().enumerate() {
+        // A comma goes where the digits that are left make groups of three.
         if at > 0 && (whole.len() - at) % 3 == 0 {
             grouped.push(',');
         }
@@ -60,7 +79,8 @@ pub fn figure(value: f64) -> String {
     [sign, &grouped, dot, rest].concat()
 }
 
-/// For what is only read: two places are enough.
+/// Writes a number that is only read and not worked with: two places are
+/// enough, unless it is very small.
 fn two(value: f64) -> String {
     match value.abs() {
         size if size >= 0.1 || size == 0.0 => figure((value * 100.0).round() / 100.0),
@@ -68,7 +88,8 @@ fn two(value: f64) -> String {
     }
 }
 
-/// 0.0514 is "5.1%". What is tiny or nearly all doesn't become 0% or 100%.
+/// Writes a part of 1 as a percentage, 0.0514 is "5.1%". What is tiny or nearly
+/// all doesn't become 0% or 100%.
 pub fn percent(part: f64) -> String {
     let hundred = part * 100.0;
     match hundred {
@@ -80,6 +101,8 @@ pub fn percent(part: f64) -> String {
     }
 }
 
+/// Rounds to the first two digits that count, so 0.01234 is 0.012. Zero or less
+/// gives 0.
 fn two_digits(value: f64) -> f64 {
     if value <= 0.0 {
         return 0.0;
@@ -88,6 +111,8 @@ fn two_digits(value: f64) -> f64 {
     (value / step).round() * step
 }
 
+/// Writes values with commas between them. After WRITTEN_OUT of them it ends
+/// with "...".
 fn listed(values: &[f64]) -> String {
     let all: Vec<String> = values
         .iter()
@@ -102,7 +127,8 @@ fn listed(values: &[f64]) -> String {
     all.join(", ") + more
 }
 
-/// "(4 - 8)² + (8 - 8)² + ...".
+/// Writes a sum with a part for each value, like "(4 - 8) squared + (8 - 8)
+/// squared + ...". `one` writes the part for a value.
 fn written_out(values: &[f64], one: impl Fn(&str) -> String) -> String {
     let all: Vec<String> = values
         .iter()
@@ -117,11 +143,18 @@ fn written_out(values: &[f64], one: impl Fn(&str) -> String) -> String {
     all.join(" + ") + more
 }
 
+// ============================================================================
+// Public API
+// ============================================================================
+
+/// Works out what was asked and returns it in words. `like` is the way to count
+/// where Excel and textbooks differ. The error says why it can't be worked out.
 pub fn work(ask: &Ask, like: Like) -> Result<Worked, Cant> {
     work_with(ask, like, None)
 }
 
-/// The same, with the names that they gave their two groups.
+/// The same as `work`, with the names that somebody gave their two groups.
+/// Without `names` they are called group 1 and group 2.
 pub fn work_with(ask: &Ask, like: Like, names: Option<&[String; 2]>) -> Result<Worked, Cant> {
     match ask {
         Ask::Describe(values, of) => described(values, *of, like),
@@ -151,7 +184,12 @@ pub fn work_with(ask: &Ask, like: Like, names: Option<&[String; 2]>) -> Result<W
     }
 }
 
-/// How the average comes about. Everything else starts with it.
+// ============================================================================
+// Internal Helpers: Describing Numbers
+// ============================================================================
+
+/// Returns the steps from the values to their average. Everything else starts
+/// with it.
 fn mean_step(values: &[f64], sum: f64, mean: f64) -> Vec<String> {
     let n = values.len();
     vec![
@@ -160,6 +198,8 @@ fn mean_step(values: &[f64], sum: f64, mean: f64) -> Vec<String> {
     ]
 }
 
+/// Returns the steps to the variance and the standard deviation, or none if
+/// there is only one value.
 fn spread_steps(values: &[f64], is: &Described) -> Vec<String> {
     let (Some(variance), Some(spread)) = (is.variance, is.spread) else {
         return Vec::new();
@@ -185,6 +225,8 @@ fn spread_steps(values: &[f64], is: &Described) -> Vec<String> {
     ]
 }
 
+/// Returns the step to the median: the value in the middle, or halfway between
+/// the two in the middle.
 fn middle_step(is: &Described) -> String {
     let half = is.sorted.len() / 2;
     match is.sorted.len() % 2 {
@@ -204,6 +246,7 @@ fn middle_step(is: &Described) -> String {
     }
 }
 
+/// Returns the steps to the quarters and to what lies far out.
 fn quarter_steps(is: &Described, like: Like) -> Vec<String> {
     let (low, high) = is.quarters;
     let far = match is.far_out.is_empty() {
@@ -235,6 +278,8 @@ fn quarter_steps(is: &Described, like: Like) -> Vec<String> {
     ]
 }
 
+/// Returns the step about the shape, whether the values lean to one side and
+/// how heavy the ends are. None if there are too few values for it.
 fn shape_step(is: &Described, like: Like) -> Option<String> {
     let lean = is.lean?;
     let leans = match lean {
@@ -268,6 +313,8 @@ fn shape_step(is: &Described, like: Like) -> Option<String> {
     Some(lean + &tails.unwrap_or_default())
 }
 
+/// Returns the sentence about what is there most often, for no value, one or
+/// several.
 fn often_says(is: &Described) -> String {
     match is.most_often.0.as_slice() {
         [] => t!("calc.nothing_twice").to_string(),
@@ -284,6 +331,8 @@ fn often_says(is: &Described) -> String {
     }
 }
 
+/// Works out the description. `of` is the one thing that was asked about, and
+/// only the steps that lead to it are shown.
 fn described(values: &[f64], of: Of, like: Like) -> Result<Worked, Cant> {
     let is = stats::describe(values, like)?;
     let needs_two = matches!(of, Of::Spread | Of::Variance);
@@ -391,6 +440,7 @@ fn described(values: &[f64], of: Of, like: Like) -> Result<Worked, Cant> {
     Ok(Worked { says, steps, short })
 }
 
+/// Works out the value below which this part of the values lies.
 fn percentile(values: &[f64], part: f64, like: Like) -> Result<Worked, Cant> {
     let mut sorted = values.to_vec();
     sorted.sort_by(f64::total_cmp);
@@ -434,6 +484,7 @@ fn percentile(values: &[f64], part: f64, like: Like) -> Result<Worked, Cant> {
     })
 }
 
+/// Returns the name of this way to count a percentile.
 fn percentile_like(like: Like) -> &'static str {
     match like {
         Like::Excel => t!("calc.percentile_inc"),
@@ -441,6 +492,7 @@ fn percentile_like(like: Like) -> &'static str {
     }
 }
 
+/// Returns the name of this way to count quarters.
 fn quarters_like(like: Like) -> &'static str {
     match like {
         Like::Excel => t!("calc.quartile_inc"),
@@ -448,6 +500,7 @@ fn quarters_like(like: Like) -> &'static str {
     }
 }
 
+/// Returns the name of this way to measure how values lean to one side.
 fn lean_like(like: Like) -> &'static str {
     match like {
         Like::Excel => t!("calc.like_skew"),
@@ -455,6 +508,7 @@ fn lean_like(like: Like) -> &'static str {
     }
 }
 
+/// Returns the name of this way to measure the ends.
 fn tails_like(like: Like) -> &'static str {
     match like {
         Like::Excel => t!("calc.like_kurt"),
@@ -462,8 +516,15 @@ fn tails_like(like: Like) -> &'static str {
     }
 }
 
-/// What other programs and books get for the same numbers, and why. "Excel
-/// says something else" is no mistake then, and it can be told.
+// ============================================================================
+// Public API: Other Ways to Count
+// ============================================================================
+
+/// Returns what other programs and books get for the same numbers, and why, one
+/// sentence for each. Empty when there is no other way.
+///
+/// "Excel says something else" is no mistake then, and it can be told. At the
+/// moment nothing calls this.
 pub fn other_ways(ask: &Ask, like: Like) -> Vec<String> {
     let other = match like {
         Like::Excel => Like::Book,
@@ -575,8 +636,8 @@ pub fn other_ways(ask: &Ask, like: Like) -> Vec<String> {
     all.into_iter().flatten().collect()
 }
 
-/// Looking one way only, where it was both, and the other way about. Which one
-/// way that is shows in the numbers.
+/// Turns a test from both ways into one way, and the other way about. One way
+/// is always `More` here. Which way it really is shows in the numbers.
 fn counted_from(side: Side) -> Side {
     match side {
         Side::Either => Side::More,
@@ -584,15 +645,24 @@ fn counted_from(side: Side) -> Side {
     }
 }
 
+/// Returns the sentence with the chance for the other kind of test. `was` is
+/// the side that was asked for, `chance` the one of the turned test.
 fn other_side(was: Side, chance: f64) -> String {
     match was {
         // One way only is the half of both.
+        // The test looked for `More`. If the numbers point to less, the chance
+        // on that side is what is left to 1.
         Side::Either => t!("calc.other_one_way", p = figure(chance.min(1.0 - chance))),
         Side::Less | Side::More => t!("calc.other_both_ways", p = figure(chance)),
     }
 }
 
-/// "I took 95%, you didn't say how sure."
+// ============================================================================
+// Internal Helpers: Tests and Intervals
+// ============================================================================
+
+/// Returns how sure to be, and what to say about it: nothing if somebody chose
+/// it, otherwise "I took 95%, you didn't say how sure."
 fn took(sure: Option<f64>) -> (f64, String) {
     match sure {
         Some(sure) => (sure, String::new()),
@@ -600,6 +670,8 @@ fn took(sure: Option<f64>) -> (f64, String) {
     }
 }
 
+/// Returns the steps that name the average and the spread, and the standard
+/// error from them.
 fn known_steps(is: &Summed) -> Vec<String> {
     let spread = figure(is.spread);
     vec![
@@ -626,6 +698,7 @@ fn known_steps(is: &Summed) -> Vec<String> {
     ]
 }
 
+/// Returns the step that says how many errors the interval goes to each side.
 fn curve_step(is: &Interval, sure: f64) -> String {
     match is.curve {
         Curve::Normal => t!(
@@ -642,7 +715,8 @@ fn curve_step(is: &Interval, sure: f64) -> String {
     }
 }
 
-/// Margin and both ends. In percent when it's about shares.
+/// Returns the steps to the margin and both ends. `show` writes the numbers, in
+/// percent when it's about shares.
 fn interval_steps(is: &Interval, sure: f64, show: impl Fn(f64) -> String) -> Vec<String> {
     vec![
         curve_step(is, sure),
@@ -662,6 +736,7 @@ fn interval_steps(is: &Interval, sure: f64, show: impl Fn(f64) -> String) -> Vec
     ]
 }
 
+/// Works out where the true average lies.
 fn sure_of_mean(sample: &Sample, sure: Option<f64>) -> Result<Worked, Cant> {
     let (sure, took) = took(sure);
     let summed = sample.summed()?;
@@ -691,6 +766,8 @@ fn sure_of_mean(sample: &Sample, sure: Option<f64>) -> Result<Worked, Cant> {
     })
 }
 
+/// Returns the step from a count to a share. The error is for a count that is
+/// more than the whole.
 fn share_step(share: Share) -> Result<String, Cant> {
     let part = share.part()?;
     Ok(t!(
@@ -701,7 +778,8 @@ fn share_step(share: Share) -> Result<String, Cant> {
     ))
 }
 
-/// Too few for the curve: it's said, and not held back.
+/// Returns a warning if a share has too few for the normal curve, or an empty
+/// text. The result is still given, and only the doubt is said with it.
 fn few(shares: &[Share]) -> String {
     match shares.iter().all(|share| share.is_enough()) {
         true => String::new(),
@@ -709,6 +787,7 @@ fn few(shares: &[Share]) -> String {
     }
 }
 
+/// Works out where a true share lies.
 fn sure_of_share(share: Share, sure: Option<f64>) -> Result<Worked, Cant> {
     let (sure, took) = took(sure);
     let is = stats::how_sure_of_share(share, sure)?;
@@ -746,6 +825,7 @@ fn sure_of_share(share: Share, sure: Option<f64>) -> Result<Worked, Cant> {
     })
 }
 
+/// Returns the sign for what is being tested, for the short line.
 fn sign(side: Side) -> &'static str {
     match side {
         Side::Either => "≠",
@@ -754,6 +834,7 @@ fn sign(side: Side) -> &'static str {
     }
 }
 
+/// Returns the text with its first letter in capitals.
 fn upper_first(text: &str) -> String {
     let mut letters = text.chars();
     match letters.next() {
@@ -762,7 +843,8 @@ fn upper_first(text: &str) -> String {
     }
 }
 
-/// Some fonts have no "≠", and draw a line beside the "=".
+/// Returns the same sign for people. "Is not equal to" is written in words,
+/// because some fonts have no sign for it and draw a line beside the "=".
 fn sign_in_words(side: Side) -> &'static str {
     match side {
         Side::Either => t!("calc.is_not_equal_to"),
@@ -771,7 +853,8 @@ fn sign_in_words(side: Side) -> &'static str {
     }
 }
 
-/// From how far off it is to what that means. The same for every test.
+/// Returns the steps from how far off it is to what that means. They are the
+/// same for every test.
 fn test_steps(is: &Tested, side: Side) -> Vec<String> {
     let name = match is.curve {
         Curve::Normal => "z",
@@ -814,6 +897,8 @@ fn test_steps(is: &Tested, side: Side) -> Vec<String> {
     ]
 }
 
+/// Returns the step that holds the chance against UNLIKELY, in the words of a
+/// textbook.
 fn decision(chance: f64) -> String {
     let (p, alpha) = (figure(chance), figure(UNLIKELY));
     match chance < UNLIKELY {
@@ -822,7 +907,7 @@ fn decision(chance: f64) -> String {
     }
 }
 
-/// What a chance means for somebody who never heard of one.
+/// Returns what a chance means, for somebody who never heard of one.
 fn means(chance: f64) -> String {
     match chance < UNLIKELY {
         true => t!("calc.means_yes", chance = percent(chance)),
@@ -830,6 +915,7 @@ fn means(chance: f64) -> String {
     }
 }
 
+/// Returns the test in one line of numbers, for `Worked::short`.
 fn short_test(is: &Tested, side: Side) -> String {
     let df = match is.curve {
         Curve::Normal => "z".to_string(),
@@ -846,6 +932,7 @@ fn short_test(is: &Tested, side: Side) -> String {
     )
 }
 
+/// Works out whether an average is another one than was claimed.
 fn against(sample: &Sample, claimed: f64, side: Side) -> Result<Worked, Cant> {
     let summed = sample.summed()?;
     let is = stats::against(sample, claimed, side)?;
@@ -875,6 +962,8 @@ fn against(sample: &Sample, claimed: f64, side: Side) -> Result<Worked, Cant> {
     })
 }
 
+/// Works out whether two groups differ, and by how much. `names` are what
+/// somebody calls the two.
 fn two_groups(
     one: &Sample,
     other: &Sample,
@@ -946,6 +1035,7 @@ fn two_groups(
     })
 }
 
+/// Works out whether something changed for the same ones measured twice.
 fn changes(before: &[f64], after: &[f64], side: Side) -> Result<Worked, Cant> {
     let changed = stats::changes(before, after)?;
     let summed = changed.summed()?;
@@ -974,6 +1064,7 @@ fn changes(before: &[f64], after: &[f64], side: Side) -> Result<Worked, Cant> {
     })
 }
 
+/// Works out whether the averages of several groups differ.
 fn groups(all: &[Vec<f64>]) -> Result<Worked, Cant> {
     let is = stats::groups(all)?;
     let means_of: Vec<String> = all
@@ -1022,6 +1113,7 @@ fn groups(all: &[Vec<f64>]) -> Result<Worked, Cant> {
     })
 }
 
+/// Works out whether a share is another one than was claimed.
 fn share_against(share: Share, claimed: f64, side: Side) -> Result<Worked, Cant> {
     let is = stats::share_against(share, claimed, side)?;
     let mut steps = vec![
@@ -1053,6 +1145,7 @@ fn share_against(share: Share, claimed: f64, side: Side) -> Result<Worked, Cant>
     })
 }
 
+/// Works out whether two shares differ, and by how much.
 fn two_shares(one: Share, other: Share, side: Side) -> Result<Worked, Cant> {
     let (is, both) = stats::two_shares(one, other, side)?;
     let gap = stats::gap_between_shares(one, other, SURE)?;
@@ -1090,7 +1183,12 @@ fn two_shares(one: Share, other: Share, side: Side) -> Result<Worked, Cant> {
     })
 }
 
-/// 0.996 is no 1: only a perfect line gets that.
+// ============================================================================
+// Internal Helpers: Lines and Tables
+// ============================================================================
+
+/// Writes a correlation. 0.996 is not rounded up to 1, because only a perfect
+/// line gets that.
 fn nearly(together: f64) -> String {
     match together.abs() {
         r if (0.995..1.0 - 1e-12).contains(&r) => {
@@ -1101,6 +1199,8 @@ fn nearly(together: f64) -> String {
     }
 }
 
+/// Returns a word for how strong a correlation is: weak below 0.3, strong from
+/// 0.7 on.
 fn strength(together: f64) -> &'static str {
     match together.abs() {
         r if r < 0.3 => t!("calc.weak"),
@@ -1109,6 +1209,8 @@ fn strength(together: f64) -> &'static str {
     }
 }
 
+/// Works out how two things go together and the line through them. With `at` it
+/// also says what the line foresees there.
 fn related(x: &[f64], y: &[f64], at: Option<f64>) -> Result<Worked, Cant> {
     let is = stats::line(x, y)?;
     let mut steps = vec![
@@ -1199,6 +1301,8 @@ fn related(x: &[f64], y: &[f64], at: Option<f64>) -> Result<Worked, Cant> {
             low = two(single.low),
             high = two(single.high)
         );
+        // A line says little about values beyond the ones that were measured,
+        // so that is said too.
         let within =
             |values: &[f64]| values.iter().any(|x| *x <= at) && values.iter().any(|x| *x >= at);
         if !within(x) {
@@ -1218,6 +1322,8 @@ fn related(x: &[f64], y: &[f64], at: Option<f64>) -> Result<Worked, Cant> {
     Ok(Worked { says, steps, short })
 }
 
+/// Returns the steps of a chi-square test: the sum, its chance and what it
+/// means.
 fn square_steps(is: &Counts, seen: &[Vec<f64>]) -> Vec<String> {
     let each: Vec<String> = seen
         .iter()
@@ -1246,7 +1352,8 @@ fn square_steps(is: &Counts, seen: &[Vec<f64>]) -> Vec<String> {
     ]
 }
 
-/// The usual rule for when the curve holds: 5 or more expected in each.
+/// Returns a warning if too little is expected somewhere, or an empty text. The
+/// usual rule for when the curve holds is 5 or more in each.
 fn few_expected(is: &Counts) -> String {
     match is.expected.iter().flatten().all(|e| *e >= 5.0) {
         true => String::new(),
@@ -1254,6 +1361,8 @@ fn few_expected(is: &Counts) -> String {
     }
 }
 
+/// Says whether the rows and columns of a table have to do with each other.
+/// `is` is the finished test, `seen` the counts.
 fn table(is: &Counts, seen: &[Vec<f64>]) -> Worked {
     let rows: Vec<String> = is
         .expected
@@ -1286,6 +1395,7 @@ fn table(is: &Counts, seen: &[Vec<f64>]) -> Worked {
     }
 }
 
+/// Works out whether counts are what they should be.
 fn fits(seen: &[f64], shares: &[f64]) -> Result<Worked, Cant> {
     let is = stats::fits(seen, shares)?;
     let expected = is.expected.concat();
@@ -1306,6 +1416,12 @@ fn fits(seen: &[f64], shares: &[f64]) -> Result<Worked, Cant> {
     })
 }
 
+// ============================================================================
+// Internal Helpers: Chances
+// ============================================================================
+
+/// Returns "exactly 3", "at least 3" or "at most 3" in the language of the
+/// person.
 fn times_say(times: Times) -> String {
     match times {
         Times::Exactly(k) => t!("calc.exactly", k = k),
@@ -1314,6 +1430,7 @@ fn times_say(times: Times) -> String {
     }
 }
 
+/// Works out the chance for so many hits in `of` tries.
 fn odds(times: Times, of: u64, chance: f64) -> Result<Worked, Cant> {
     let (Times::Exactly(k) | Times::AtLeast(k) | Times::AtMost(k)) = times;
     if !(0.0..=1.0).contains(&chance) || k > of {
@@ -1323,7 +1440,8 @@ fn odds(times: Times, of: u64, chance: f64) -> Result<Worked, Cant> {
     let is = match times {
         Times::Exactly(k) => curves::binomial(of, chance, k),
         Times::AtMost(k) => up_to(Some(k)),
-        // The other side by itself, so that a tiny one isn't lost.
+        // The other side by itself, so that a tiny one isn't lost: at least 3 hits
+        // in 10 tries are at most 7 misses.
         Times::AtLeast(0) => 1.0,
         Times::AtLeast(k) => curves::binomial_up_to(of, 1.0 - chance, of - k),
     };
@@ -1368,6 +1486,7 @@ fn odds(times: Times, of: u64, chance: f64) -> Result<Worked, Cant> {
     })
 }
 
+/// Works out the chance for so many events when there are `rate` on average.
 fn events(times: Times, rate: f64) -> Result<Worked, Cant> {
     if rate < 0.0 {
         return Err(Cant::OutOfRange);
@@ -1410,6 +1529,8 @@ fn events(times: Times, rate: f64) -> Result<Worked, Cant> {
     })
 }
 
+/// Returns the step that turns a value into its distance from the average,
+/// counted in spreads.
 fn z_step(value: f64, mean: f64, spread: f64) -> String {
     t!(
         "calc.z",
@@ -1420,6 +1541,7 @@ fn z_step(value: f64, mean: f64, spread: f64) -> String {
     )
 }
 
+/// Works out which part of a bell curve lies below, above or between values.
 fn bell(within: Within, mean: f64, spread: f64) -> Result<Worked, Cant> {
     if spread <= 0.0 {
         return Err(Cant::NoSpread);
@@ -1473,6 +1595,7 @@ fn bell(within: Within, mean: f64, spread: f64) -> Result<Worked, Cant> {
     })
 }
 
+/// Works out the value on a bell curve that has this part below it.
 fn bell_at(part: f64, mean: f64, spread: f64) -> Result<Worked, Cant> {
     if spread <= 0.0 {
         return Err(Cant::NoSpread);
@@ -1505,6 +1628,8 @@ fn bell_at(part: f64, mean: f64, spread: f64) -> Result<Worked, Cant> {
     })
 }
 
+/// Works out how many values are needed so that an average is off by no more
+/// than `off`.
 fn needed_for_mean(off: f64, spread: f64, sure: Option<f64>) -> Result<Worked, Cant> {
     let (sure, took) = took(sure);
     let n = stats::needed_for_mean(off, spread, sure)?;
@@ -1533,6 +1658,8 @@ fn needed_for_mean(off: f64, spread: f64, sure: Option<f64>) -> Result<Worked, C
     })
 }
 
+/// The same for a share. If nobody said which share to expect, a half is taken,
+/// because that needs the most.
 fn needed_for_share(off: f64, part: Option<f64>, sure: Option<f64>) -> Result<Worked, Cant> {
     let (sure, took) = took(sure);
     let expected = part.unwrap_or(0.5);
@@ -1564,6 +1691,7 @@ fn needed_for_share(off: f64, part: Option<f64>, sure: Option<f64>) -> Result<Wo
     })
 }
 
+/// Says how many ways there are to pick `pick` of `of`.
 fn ways(of: u64, pick: u64) -> Worked {
     let ways = figure(curves::ways_to_pick(of, pick));
     let says = t!("calc.says_ways", ways = ways, pick = pick, of = of);
@@ -1579,3 +1707,5 @@ fn ways(of: u64, pick: u64) -> Worked {
         says,
     }
 }
+
+// END OF FILE

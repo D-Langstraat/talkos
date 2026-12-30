@@ -1,10 +1,19 @@
-//! One bar for a whole job, and one that keeps its promise.
-//!
-//! A bar that stands at the end while somebody still waits is worse than one
-//! that finishes early. So a job of several commands has one bar and not one
-//! for each, every command leaves room for what comes after its last number,
-//! and the bar is a little behind on purpose. It never goes back. How far a
-//! command really is stays with [`super::runner::Live::share`].
+// ============================================================================
+// File: talkos-core/src/core/exec/one_bar.rs
+// Module: One Bar (progress of a job)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Works out how full the bar is that people see while a job runs.
+//
+//   - A bar that stands at the end while somebody still waits is worse than
+//     one that finishes early. So a job of several commands has one bar and
+//     not one for each, every command leaves room for what comes after its
+//     last number, and the bar is a little behind on purpose.
+//   - The bar of a job never goes back.
+//   - How far a command really is stays with `runner::Live::share`.
+//   - Limit: there is one job at a time in this program, and one bar.
+// ============================================================================
 
 use super::journal::Journal;
 use std::sync::Mutex;
@@ -31,27 +40,38 @@ const USUALLY: &[(&str, f32)] = &[
     ("snap refresh", 20.0),
     ("flatpak update", 20.0),
 ];
+/// The same for a command that isn't in that list.
 const ANYTHING_ELSE: f32 = 4.0;
 
+/// The job that runs now.
 #[derive(Debug, Clone)]
 struct Job {
     /// What each step takes, in seconds, and whether this computer showed it.
     steps: Vec<(f32, bool)>,
+    /// The step that runs, counted from 0.
     at: usize,
+    /// When that step began.
     since: Instant,
+    /// The most that the bar has shown. It never shows less than that again.
     shown: f32,
 }
 
+/// The one job there can be, or None. The runner and the windows ask from other
+/// threads, so it is behind a lock.
 static JOB: Mutex<Option<Job>> = Mutex::new(None);
 
+/// Locks the job. If another thread ended badly while it had the lock, the job
+/// is still good enough for a bar.
 fn job() -> std::sync::MutexGuard<'static, Option<Job>> {
     JOB.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// As long as this is there, the job runs.
+/// As long as this is there, the job runs. The bool is false for one that has
+/// no bar.
 pub(super) struct Runs(bool);
 
 impl Drop for Runs {
+    /// Ends the job, however its work ended.
     fn drop(&mut self) {
         if self.0 {
             *job() = None;
@@ -59,7 +79,8 @@ impl Drop for Runs {
     }
 }
 
-/// Quiet work that nobody waits for has none.
+/// Begins the bar for a job of these commands. `journal` knows how long they
+/// took before. Quiet work that nobody waits for gets no bar.
 pub(super) fn starts(commands: &[String], journal: &Journal) -> Runs {
     if !super::runner::someone_waits() {
         return Runs(false);
@@ -78,6 +99,7 @@ pub(super) fn starts(commands: &[String], journal: &Journal) -> Runs {
 }
 
 impl Runs {
+    /// Says that step `at` begins now, counted from 0.
     pub(super) fn step(&self, at: usize) {
         if let (true, Some(job)) = (self.0, job().as_mut()) {
             job.at = at;
@@ -86,8 +108,10 @@ impl Runs {
     }
 }
 
-/// What the bar shows, from how far the command that runs says it is. `None`
-/// when nothing is known about any of it.
+/// Returns how full the bar is, from 0 to 1. None when nothing is known about
+/// any of it.
+///
+/// `share` is how far the command that runs says it is.
 pub(super) fn shows(share: Option<f32>) -> Option<f32> {
     let mut job = job();
     let Some(job) = job.as_mut() else {
@@ -99,27 +123,41 @@ pub(super) fn shows(share: Option<f32>) -> Option<f32> {
 }
 
 impl Job {
+    /// Returns how full the bar would be now, without looking at what it showed
+    /// before. `since` is how long the step has been running.
     fn now(&self, share: Option<f32>, since: Duration) -> Option<f32> {
         let (takes, seen) = *self.steps.get(self.at)?;
+        // One command alone gets a guess only if this computer has seen it
+        // before. In a job of several steps the bar moves with each step
+        // anyway.
         let guessed = self.steps.len() > 1 || seen && takes >= WORTH_A_GUESS;
         let inside = match share {
             Some(share) => share.clamp(0.0, 1.0),
+            // An e-function that comes ever closer to 1. After the usual time
+            // it is at about 70 percent.
             // Ever slower, so that it never gets there before the command.
             None if guessed => 1.0 - (-1.2 * since.as_secs_f32() / takes).exp(),
             None => return None,
         };
+        // Each step gets as much of the bar as it has of the whole time.
         let all: f32 = self.steps.iter().map(|(takes, _)| takes).sum();
         let done: f32 = self.steps[..self.at].iter().map(|(takes, _)| takes).sum();
         Some(behind((done + takes * inside * ROOM) / all))
     }
 }
 
-/// A little less than it is, and most of all at the start. For a download as
-/// well, which is looked through once it's all there.
+/// Returns a little less than `share`, and never more than MOST. It is most
+/// behind at the start. This is also for a download, which is looked through
+/// once it's all there.
 pub fn behind(share: f32) -> f32 {
     MOST * share.clamp(0.0, 1.0).powf(1.2)
 }
 
+/// Returns how long a command will take, in seconds, and whether this computer
+/// showed it.
+///
+/// `before` holds how long it took the last few times. Without any, the list of
+/// usual times counts.
 fn takes(command: &str, before: &[Duration]) -> (f32, bool) {
     let longest = before.iter().max().map(Duration::as_secs_f32);
     if let Some(longest) = longest {
@@ -129,10 +167,15 @@ fn takes(command: &str, before: &[Duration]) -> (f32, bool) {
     (usual.map_or(ANYTHING_ELSE, |(_, takes)| *takes), false)
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Makes a job that updates the computer, with no times from before.
     fn update() -> Job {
         let commands = [
             "sudo apt-get update",
@@ -148,6 +191,8 @@ mod tests {
         }
     }
 
+    /// Checks that the bar only grows over all steps and stops just before the
+    /// end.
     #[test]
     fn a_job_has_one_bar_that_only_goes_on() {
         let mut job = update();
@@ -164,6 +209,7 @@ mod tests {
         assert!(last > 0.85 && last <= MOST, "{last}");
     }
 
+    /// Checks that the bar is never ahead of the real share of the time.
     #[test]
     fn it_never_promises_more_than_there_is() {
         let mut job = update();
@@ -182,6 +228,8 @@ mod tests {
         }
     }
 
+    /// Checks the guess for a step without numbers, and that an unknown command
+    /// alone has none.
     #[test]
     fn a_step_without_numbers_moves_and_never_arrives() {
         let mut job = update();
@@ -204,3 +252,5 @@ mod tests {
         assert!(alone(takes("make all", &seen)).now(None, wait).unwrap() < 0.12);
     }
 }
+
+// END OF FILE

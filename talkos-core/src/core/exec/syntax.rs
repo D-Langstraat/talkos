@@ -1,13 +1,26 @@
-//! Whether Bash can read a script at all, before any of it runs.
-//!
-//! Bash itself is asked, with `-n`: it reads and runs nothing. What it says
-//! about a mistake is put in plain words, and the smallest repair that it
-//! accepts is offered.
+// ============================================================================
+// File: talkos-core/src/core/exec/syntax.rs
+// Module: Bash Syntax Check
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Finds out whether Bash can read a script at all, before any of it runs.
+//
+//   - How: Bash itself is asked, with `-n`. With that option it reads the
+//     script and runs nothing.
+//   - What for: the assistant uses it for lines that people type or paste.
+//     What Bash says about a mistake is put in plain words, and the smallest
+//     repair that Bash accepts is offered.
+//   - Limit: a repair is a guess. It only has to be readable for Bash, so
+//     the user is always shown it and asked first.
+// ============================================================================
 
 use crate::t;
 use std::process::{Command, Stdio};
 
 /// A script that Bash can't read.
+///
+/// `meaning` says what is wrong, in plain words for the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unreadable {
     pub meaning: String,
@@ -15,7 +28,9 @@ pub struct Unreadable {
     pub repaired: Option<String>,
 }
 
-/// `None` when it reads fine, or when there is no Bash to ask.
+/// Checks a script and says what is wrong with it.
+///
+/// Returns `None` when Bash can read it, or when there is no Bash to ask.
 pub fn check(script: &str) -> Option<Unreadable> {
     let said = complaint(script)?;
     Some(Unreadable {
@@ -27,6 +42,9 @@ pub fn check(script: &str) -> Option<Unreadable> {
 /// Whether the end of it is likely missing: half of something that was copied
 /// is easily pasted, and half of a script may do harm. The last line comes
 /// back, to see where it stops.
+///
+/// Returns `None` when nothing looks cut off. The script may still have another
+/// mistake: that is what `check` is for.
 pub fn stops_early(script: &str) -> Option<String> {
     let script = script.trim_end();
     let last = script.lines().last()?.trim();
@@ -46,19 +64,28 @@ pub fn stops_early(script: &str) -> Option<String> {
     (hangs || several && at_the_end).then(|| last.to_string())
 }
 
+/// Returns true if Bash has no complaint about `script`. Used to try out a
+/// repair.
 fn reads(script: &str) -> bool {
     complaint(script).is_none()
 }
 
+/// Returns the complaint of Bash about `script`, or `None` if it can read it.
 fn complaint(script: &str) -> Option<String> {
     let (said, fine) = asked(script)?;
     (!fine && !said.trim().is_empty()).then_some(said)
 }
 
-/// What Bash says about it, and whether it would run it.
+/// Asks Bash to read `script` without running it.
+///
+/// Returns what it wrote to its error output, and whether it accepts the
+/// script. Both matter: Bash can accept a script and still warn about it, for
+/// example when a here-document has no end. `None` means there is no Bash.
 fn asked(script: &str) -> Option<(String, bool)> {
     let done = Command::new("bash")
         .args(["-n", "-c", script])
+        // The answer is searched for English words below, so it has to be
+        // English, whatever language the user has set.
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .output()
@@ -67,8 +94,13 @@ fn asked(script: &str) -> Option<(String, bool)> {
     Some((said, done.status.success()))
 }
 
+/// Turns the complaint of Bash into one sentence for the user. `said` is the
+/// text from Bash, and `script` is needed to name the line and the open block.
 fn in_words(said: &str, script: &str) -> String {
     let first = said.lines().next().unwrap_or_default();
+    // Returns what stands behind `after` in the first line, without the quote
+    // marks that Bash puts around it. A quoted `'` loses all its marks and
+    // becomes "", which is why "" counts as a quote sign further down.
     let quoted = |after: &str| {
         let rest = first.split_once(after)?.1;
         let rest = rest.trim_start_matches(['`', '\'']);
@@ -119,11 +151,17 @@ const PAIRS: &[(&str, &str)] = &[
 ];
 
 /// The last block that was opened and not closed.
+///
+/// Returns the word that opened it and the word that would close it, like
+/// ("for", "done"). It only looks at words, so an "if" inside a quoted text can
+/// fool it. That is harmless, because Bash checks every repair.
 fn unfinished(script: &str) -> Option<(&'static str, &'static str)> {
     let mut open = Vec::new();
     let mut starts = true;
     let spaced = script.replace([';', '\n'], " ; ");
     for word in spaced.split_whitespace() {
+        // A word like "for" only opens a block where a command can start. In
+        // `echo for` it is plain text.
         if starts || word == "{" {
             if let Some(pair) = PAIRS.iter().find(|(start, _)| *start == word) {
                 open.push(*pair);
@@ -137,6 +175,9 @@ fn unfinished(script: &str) -> Option<(&'static str, &'static str)> {
 }
 
 /// The script with one thing added, most likely first.
+///
+/// None of them is checked here. The caller takes the first one that Bash can
+/// read, so the order decides what is offered.
 fn repairs(script: &str) -> Vec<String> {
     let script = script.trim_end();
     let next = match script.contains('\n') {
@@ -148,6 +189,8 @@ fn repairs(script: &str) -> Vec<String> {
         let body = script.trim_end_matches(';').trim_end();
         all.push(format!("{body}{next}{end}"));
         // "for x in a b; echo $x; done"
+        // Here the closing word was not the only thing missing: try "do" or
+        // "then" behind each separator.
         let missing = if start == "if" { "then" } else { "do" };
         for (at, _) in script.match_indices([';', '\n']) {
             all.push(format!(
@@ -174,6 +217,7 @@ fn repairs(script: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
+    /// A script that was cut off is noticed, and a whole one is not.
     #[test]
     fn half_of_a_paste_is_noticed() {
         for script in [
@@ -198,6 +242,7 @@ mod tests {
         }
     }
 
+    /// Scripts that Bash can read give no complaint.
     #[test]
     fn a_script_that_reads_is_left_alone() {
         for script in ["ls -la", "for i in 1 2; do echo $i; done", "cat <<E\nhi\nE"] {
@@ -205,6 +250,8 @@ mod tests {
         }
     }
 
+    /// Each mistake gets its sentence and its repair, and one that has no
+    /// simple repair gets none.
     #[test]
     fn says_what_is_wrong_and_puts_it_right() {
         for (script, meaning, repaired) in [
@@ -236,3 +283,5 @@ mod tests {
         assert_eq!(check("ls | | wc").unwrap().repaired, None);
     }
 }
+
+// END OF FILE

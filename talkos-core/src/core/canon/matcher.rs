@@ -21,7 +21,7 @@
 // Examples:
 //   "Tell me who invented TalkOS?" -> "who invented talkos"
 //   "What's TalkOS?"               -> "what is talkos"
-//   "Can you tell me about talk os" -> "tell me about talkos"
+//   "Can you tell me about talk os" -> "about talkos"
 // ============================================================================
 
 use std::collections::HashMap;
@@ -36,12 +36,14 @@ use std::collections::HashMap;
 ///   1. Convert to lowercase
 ///   2. Expand contractions (what's -> what is)
 ///   3. Normalize "talk os" -> "talkos"
-///   4. Remove common punctuation
-///   5. Strip leading conversational filler (tell me, can you, etc.)
-///   6. Strip trailing filler (right, please, etc.)
-///   7. Collapse multiple spaces to single space
+///   4. Replace punctuation with spaces
+///   5. Collapse multiple spaces to single space
+///   6. Strip leading conversational filler (tell me, can you, etc.)
+///   7. Strip trailing filler (right, please, etc.)
 ///
-/// This creates a canonical form for matching.
+/// This creates a canonical form for matching. Questions of the canon and the
+/// text of the user both go through it, so an expansion that is odd English
+/// does no harm: it is just as odd on both sides.
 pub fn normalize(text: &str) -> String {
     // Step 1: Convert to lowercase
     let mut normalized = text.to_lowercase();
@@ -78,6 +80,8 @@ pub fn normalize(text: &str) -> String {
 }
 
 /// Expand common contractions to their full forms
+///
+/// Only whole words are replaced, and the text has to be in lower case.
 fn expand_contractions(text: &str) -> String {
     let mut result = text.to_string();
 
@@ -199,6 +203,9 @@ fn expand_contractions(text: &str) -> String {
 }
 
 /// Strip leading conversational filler phrases
+///
+/// They are taken off again and again until none is left, so "okay so tell me
+/// who made this" becomes "who made this".
 fn strip_leading_filler(text: &str) -> String {
     let filler_phrases = [
         // Polite/conversational openers
@@ -258,6 +265,8 @@ fn strip_leading_filler(text: &str) -> String {
 }
 
 /// Strip trailing conversational filler
+///
+/// Each phrase is tried once, in the order of the list.
 fn strip_trailing_filler(text: &str) -> String {
     let filler_phrases = [" right", " please", " thanks", " thank you"];
 
@@ -292,6 +301,8 @@ pub struct AliasMatcher {
 
 impl AliasMatcher {
     /// Create a new alias matcher with no aliases
+    ///
+    /// It returns every text only normalized until aliases are added.
     pub fn new() -> Self {
         Self {
             aliases: HashMap::new(),
@@ -301,6 +312,9 @@ impl AliasMatcher {
     /// Add an alias mapping
     ///
     /// Both alias and canonical are normalized before storage.
+    ///
+    /// `alias` is another way to ask, `canonical` the question that it stands
+    /// for.
     pub fn add_alias(&mut self, alias: &str, canonical: &str) {
         let alias_norm = normalize(alias);
         let canonical_norm = normalize(canonical);
@@ -319,7 +333,8 @@ impl AliasMatcher {
         }
     }
 
-    /// The other phrasings of a question.
+    /// Returns the other phrasings of a question. `canonical` has to be
+    /// normalized already.
     pub fn leading_to(&self, canonical: &str) -> Vec<&str> {
         self.aliases
             .iter()
@@ -330,6 +345,7 @@ impl AliasMatcher {
 }
 
 impl Default for AliasMatcher {
+    /// The same as `new`, for code that asks for a default value.
     fn default() -> Self {
         Self::new()
     }
@@ -343,12 +359,14 @@ impl Default for AliasMatcher {
 mod tests {
     use super::*;
 
+    /// Capitals and extra spaces are gone.
     #[test]
     fn test_normalize_basic() {
         assert_eq!(normalize("TalkOS"), "talkos");
         assert_eq!(normalize("  extra   spaces  "), "extra spaces");
     }
 
+    /// Question marks, commas and an apostrophe in a contraction are gone.
     #[test]
     fn test_normalize_punctuation() {
         assert_eq!(normalize("Who invented TalkOS?"), "who invented talkos");
@@ -359,6 +377,7 @@ mod tests {
         );
     }
 
+    /// Contractions become whole words, with and without the apostrophe.
     #[test]
     fn test_normalize_contractions() {
         assert_eq!(normalize("what's talkos"), "what is talkos");
@@ -367,12 +386,14 @@ mod tests {
         assert_eq!(normalize("don't know"), "do not know");
     }
 
+    /// "Talk os" in two words is the same as "talkos".
     #[test]
     fn test_normalize_talk_os_spacing() {
         assert_eq!(normalize("what is talk os"), "what is talkos");
         assert_eq!(normalize("who invented talk os"), "who invented talkos");
     }
 
+    /// Polite words before a question are taken off.
     #[test]
     fn test_normalize_leading_filler() {
         assert_eq!(
@@ -388,6 +409,7 @@ mod tests {
         assert_eq!(normalize("hey what's talkos"), "what is talkos");
     }
 
+    /// Polite words behind a question are taken off.
     #[test]
     fn test_normalize_trailing_filler() {
         assert_eq!(
@@ -397,6 +419,7 @@ mod tests {
         assert_eq!(normalize("what is talkos please"), "what is talkos");
     }
 
+    /// Several of them are taken off together, on both sides.
     #[test]
     fn test_normalize_multiple_fillers() {
         assert_eq!(
@@ -406,6 +429,8 @@ mod tests {
         assert_eq!(normalize("okay so tell me who made this"), "who made this");
     }
 
+    /// An alias leads to its question, and any other text comes back
+    /// normalized.
     #[test]
     fn test_alias_matcher() {
         let mut matcher = AliasMatcher::new();
@@ -428,6 +453,7 @@ mod tests {
         assert_eq!(matcher.resolve("something else"), "something else");
     }
 
+    /// An alias is found with polite words around it.
     #[test]
     fn test_alias_with_filler() {
         let mut matcher = AliasMatcher::new();
@@ -445,6 +471,7 @@ mod tests {
         );
     }
 
+    /// Texts as people speak them, with several things to clean up at once.
     #[test]
     fn test_comprehensive_normalization() {
         // Real voice input examples
@@ -461,6 +488,4 @@ mod tests {
     }
 }
 
-// ============================================================================
 // END OF FILE
-// ============================================================================

@@ -1,9 +1,23 @@
-//! Reads common errors without a model.
-//!
-//! Most failures at a command line are one of a few dozen, and their messages
-//! are precise. Recognising them is instant, works offline and is never made
-//! up, so it comes before any model. Where the remedy is clear, the diagnosis
-//! carries a plan the user can approve on the spot.
+// ============================================================================
+// File: talkos-core/src/core/assistant/diagnose.rs
+// Module: Diagnose (reading errors)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Reads common errors without a model.
+//
+//   - Why: most failures at a command line are one of a few dozen, and their
+//     messages are precise. Recognising them is instant, works offline and
+//     is never made up, so it comes before any model.
+//   - Fixes: where the remedy is clear, the diagnosis carries a plan the
+//     user can approve on the spot.
+//   - Safe: text from an error message can come from anywhere. A word of it
+//     goes into a command only after a check or in quotes.
+//   - How it fits in: the assistant calls `diagnose` with the record of a
+//     command that failed. `None` means that something else has to explain
+//     it, or that `plain_facts` says what there is.
+//   - Limits: it reads the English messages of programs.
+// ============================================================================
 
 use super::bash_or_talk;
 use super::mistyped;
@@ -22,6 +36,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+// ============================================================================
+// Public API: Diagnosis
+// ============================================================================
+
+/// What went wrong with a command, and what may put it right.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Diagnosis {
     /// What went wrong, in plain words.
@@ -32,6 +51,7 @@ pub struct Diagnosis {
 }
 
 impl Diagnosis {
+    /// Returns the same diagnosis, marked as a slip of the finger.
     fn a_slip(self) -> Self {
         Self {
             is_a_slip: true,
@@ -39,10 +59,13 @@ impl Diagnosis {
         }
     }
 
+    /// Returns a diagnosis with an explanation and no fix, for other files of
+    /// the assistant.
     pub(super) fn unfixed(meaning: String) -> Self {
         Self::new(meaning)
     }
 
+    /// Returns a diagnosis that only has an explanation.
     fn new(meaning: impl Into<String>) -> Self {
         Self {
             meaning: meaning.into(),
@@ -51,6 +74,8 @@ impl Diagnosis {
         }
     }
 
+    /// Adds a plan that puts it right. `summary` says what the plan does, and
+    /// `commands` run one after the other.
     fn with_fix(mut self, summary: &str, commands: Vec<String>) -> Self {
         self.fix = Some(Plan::new(summary, commands));
         self
@@ -60,10 +85,19 @@ impl Diagnosis {
 /// The folders with programs, and when something last came or went there.
 type Places = Vec<(PathBuf, Option<std::time::SystemTime>)>;
 
+/// What was found in those folders, the user's own short names, and all names
+/// together.
 type All = (Places, Arc<Theirs>, Arc<BTreeSet<String>>);
 
-/// Every program that can be started by name. One sentence asks for them many
-/// times, so the folders are only read again when something in them changed.
+// ============================================================================
+// Public API: Known Programs
+// ============================================================================
+
+/// Returns the name of every program that can be started by name.
+///
+/// One sentence asks for them many times, so the folders are only read again
+/// when something in them changed. An Arc is a shared pointer, so callers get
+/// the same list without a copy of it.
 pub fn programs() -> Arc<BTreeSet<String>> {
     static LAST: Mutex<Option<All>> = Mutex::new(None);
     let theirs = their_shell::theirs();
@@ -74,6 +108,8 @@ pub fn programs() -> Arc<BTreeSet<String>> {
             (folder, changed)
         })
         .collect();
+    // If another thread failed while it held the lock, the list is used all the
+    // same. At worst it is read again.
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     let same = |(before, names, _): &&All| *before == places && Arc::ptr_eq(names, &theirs);
     if let Some((_, _, all)) = last.as_ref().filter(same) {
@@ -91,14 +127,26 @@ pub fn programs() -> Arc<BTreeSet<String>> {
     all
 }
 
-/// Where the program with this name is.
+/// Returns where the program with this name is, or None. The first folder that
+/// has it wins, as in Bash.
 pub fn program_file(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&their_shell::path())
         .map(|folder| folder.join(name))
         .find(|file| file.is_file())
 }
 
-/// Recognise what went wrong. `None` when the error is not a known one.
+// ============================================================================
+// Public API: What Went Wrong
+// ============================================================================
+
+/// Recognises what went wrong. None when the error is not a known one.
+///
+/// `record` is the command that failed with what it printed, `programs` are the
+/// names of all programs here, `situation` says who and where the user is, and
+/// `runner` can look something up.
+///
+/// The checks stand in a fixed order: precise messages before general ones,
+/// because many errors also contain words like "no such file".
 pub fn diagnose(
     record: &Record,
     programs: &BTreeSet<String>,
@@ -378,12 +426,13 @@ pub fn diagnose(
     }
 }
 
-/// When nothing is recognised and there is no model: the facts as they are.
+/// Returns the facts as they are: how the command ended and the last thing it
+/// said. For when nothing is recognised and there is no model.
 pub fn plain_facts(record: &Record) -> String {
     plain_facts_of(record, &record.command)
 }
 
-/// The same for the part of a longer command that it ended at.
+/// The same for `part`, the part of a longer command that it ended at.
 pub fn plain_facts_of(record: &Record, part: &str) -> String {
     let said = [&record.stderr_tail, &record.stdout_tail]
         .iter()
@@ -406,8 +455,8 @@ pub fn plain_facts_of(record: &Record, part: &str) -> String {
     }
 }
 
-/// "pkill firefox" ends with 1 when there was nothing to stop, which is what
-/// was wanted.
+/// Returns what to say when there was nothing to stop, or None if that is not
+/// the case. "pkill firefox" ends with 1 then, which is what was wanted.
 pub fn nothing_to_stop(part: &str, exit_code: Option<i32>) -> Option<String> {
     let words: Vec<&str> = part
         .split_whitespace()
@@ -423,9 +472,11 @@ pub fn nothing_to_stop(part: &str, exit_code: Option<i32>) -> Option<String> {
     ))
 }
 
+/// Returns what the exit code of `part` means when it is an answer, or None.
+///
 /// Some programs answer with their exit code: grep ends with 1 when nothing
 /// matched, diff when two files differ. That is what was asked, no failure.
-/// Every one of these also has a code for real trouble, which stays one.
+/// Real trouble has another code or prints a complaint, and stays a failure.
 pub fn an_answer(part: &str, exit_code: Option<i32>, stderr: &str) -> Option<&'static str> {
     // The last of a pipe decides.
     let part = part.rsplit(" | ").next().unwrap_or(part);
@@ -461,7 +512,8 @@ pub fn an_answer(part: &str, exit_code: Option<i32>, stderr: &str) -> Option<&'s
     })
 }
 
-/// Places in source code that an error message points at.
+/// Returns the places in source code that an error message points at, as the
+/// file and the line, each one once.
 pub fn code_places(record: &Record) -> Vec<(PathBuf, usize)> {
     let output = format!("{}\n{}", record.stderr_tail, record.stdout_tail);
     let mut places = Vec::new();
@@ -494,6 +546,12 @@ pub fn code_places(record: &Record) -> Vec<(PathBuf, usize)> {
     places
 }
 
+// ============================================================================
+// Internal Helpers: One Kind of Error Each
+// ============================================================================
+
+/// Explains that a program isn't there. The fix is the name that was meant, or
+/// to install the package that has it.
 fn missing_program(
     record: &Record,
     output: &str,
@@ -548,6 +606,8 @@ fn missing_program(
     Diagnosis::new(t!("diagnose.theres_no_program_called_on_this", name = name))
 }
 
+/// Explains that something wasn't allowed. A script that isn't marked as a
+/// program gets that mark, and all else needs administrator rights.
 fn permission(record: &Record, situation: &Situation) -> Diagnosis {
     let first = record.command.split_whitespace().next().unwrap_or_default();
     let script = Path::new(&record.cwd).join(first);
@@ -561,6 +621,8 @@ fn permission(record: &Record, situation: &Situation) -> Diagnosis {
     needs_admin(&record.command, situation)
 }
 
+/// Explains that a command needs administrator rights. What it says and whether
+/// it offers sudo depends on the rights that the user has.
 fn needs_admin(command: &str, situation: &Situation) -> Diagnosis {
     if command.trim_start().starts_with("sudo ") {
         return Diagnosis::new(if command.contains('>') {
@@ -590,8 +652,9 @@ fn needs_admin(command: &str, situation: &Situation) -> Diagnosis {
     }
 }
 
-/// Right command, wrong shell: Windows habits, Windows files, or Bash code
-/// run by something that isn't Bash.
+/// Recognises the right command in the wrong shell: Windows habits, Windows
+/// files, or Bash code run by something that isn't Bash. None if it's neither.
+/// `lower` is `output` in small letters.
 fn wrong_shell(record: &Record, output: &str, lower: &str) -> Option<Diagnosis> {
     let mut words = record.command.split_whitespace();
     let first = words.next()?;
@@ -660,7 +723,8 @@ fn wrong_shell(record: &Record, output: &str, lower: &str) -> Option<Diagnosis> 
     None
 }
 
-/// What a Windows or PowerShell command is called here.
+/// Returns what a Windows or PowerShell command is called here, or None if
+/// `name` is no such command.
 pub fn from_windows(name: &str) -> Option<&'static str> {
     Some(match name.to_lowercase().as_str() {
         "get-childitem" | "gci" => "ls",
@@ -687,7 +751,11 @@ pub fn from_windows(name: &str) -> Option<&'static str> {
     })
 }
 
-/// "unrecognized option '--colour'": name it, and find the one that was meant.
+/// Explains that a program doesn't know an option, as in "unrecognized option
+/// '--colour'", and finds the one that was meant. None for any other error.
+///
+/// The one that was meant comes from the message itself or from the program's
+/// own help. Only programs in HAS_HELP are started for that.
 fn unknown_option(record: &Record, output: &str, runner: &dyn Runner) -> Option<Diagnosis> {
     let quoted = |marker: &str| {
         let rest = &output[output.find(marker)? + marker.len()..];
@@ -760,7 +828,8 @@ pub(super) const HAS_HELP: &[&str] = &[
     "wc", "touch", "chmod", "chown", "ln", "cat", "diff", "uniq", "free", "lsblk", "stat",
 ];
 
-/// The file or folder that a command didn't find, as it was typed.
+/// Returns the file or folder that a command didn't find, as it was typed. None
+/// if that wasn't the trouble, or if the command doesn't have that name in it.
 pub(super) fn missing_name(record: &Record) -> Option<String> {
     let output = format!("{}\n{}", record.stdout_tail, record.stderr_tail);
     let named = output
@@ -774,6 +843,8 @@ pub(super) fn missing_name(record: &Record) -> Option<String> {
     record.command.contains(named.as_str()).then_some(named)
 }
 
+/// Returns the name in the first line about a file that isn't there, in any of
+/// the usual quotes or without them.
 fn missing_in(output: &str) -> Option<String> {
     let line = output
         .lines()
@@ -789,6 +860,8 @@ fn missing_in(output: &str) -> Option<String> {
         .filter(|name| !name.is_empty())
 }
 
+/// Explains that a file isn't there, and looks for the one that was meant: in
+/// the same folder, in the home folder, and further up in the path.
 fn missing_file(record: &Record, output: &str) -> Diagnosis {
     let named = missing_in(output);
     let Some(name) = named else {
@@ -898,8 +971,10 @@ fn missing_file(record: &Record, output: &str) -> Diagnosis {
     }
 }
 
-/// Where drives and shared folders hang, with nothing hanging there now.
+/// Returns the place where a drive or a shared folder should hang above `path`,
+/// if nothing hangs there now. None for any other path.
 fn not_connected(path: &Path) -> Option<PathBuf> {
+    // How many parts of the path lead to the place, with the first "/" as one.
     let depth = [
         ("/run/media", 5),
         ("/media", 4),
@@ -915,7 +990,8 @@ fn not_connected(path: &Path) -> Option<PathBuf> {
     (above && (!place.exists() || empty())).then_some(place)
 }
 
-/// Replace a whole word once, leaving longer words that contain it alone.
+/// Returns `command` with the first whole `word` replaced by `with`. Longer
+/// words that contain it are left alone.
 pub(super) fn replace_word(command: &str, word: &str, with: &str) -> String {
     let edge = |c: Option<char>| c.is_none_or(|c| c.is_whitespace() || "'\"|&;()/".contains(c));
     for (at, _) in command.match_indices(word) {
@@ -928,7 +1004,12 @@ pub(super) fn replace_word(command: &str, word: &str, with: &str) -> String {
     command.to_string()
 }
 
-/// Letters, digits and a few signs: safe to put in a command as it is.
+// ============================================================================
+// Internal Helpers: Small Tools
+// ============================================================================
+
+/// Returns whether `name` has only letters, digits and a few signs, and doesn't
+/// begin like an option. Then it's safe to put in a command as it is.
 fn plain_name(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with('-')
@@ -937,30 +1018,35 @@ fn plain_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "-_.+/".contains(c))
 }
 
-/// The word that follows `marker`.
+/// Returns the word that follows `marker` in `text`, or None.
 fn after(text: &str, marker: &str) -> Option<String> {
     let rest = &text[text.find(marker)? + marker.len()..];
     let word: String = rest.chars().take_while(|c| !c.is_whitespace()).collect();
     (!word.is_empty()).then_some(word)
 }
 
+/// Returns the text between the first `open` and the next `close`, or None.
 fn between(text: &str, open: &str, close: &str) -> Option<String> {
     let rest = &text[text.find(open)? + open.len()..];
     Some(rest[..rest.find(close)?].to_string())
 }
 
+/// Returns whether the file at `path` is marked as a program for anyone.
 #[cfg(unix)]
 fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
 }
 
+/// Other systems have no such mark, so here every file counts as a program.
 #[cfg(not(unix))]
 fn is_executable(_path: &Path) -> bool {
     true
 }
 
-/// What is mounted at the place that wouldn't change, and what that is.
+/// Explains why a place can't be changed: what is mounted there, and what that
+/// is. `output` is the error with the path in it, and `mounts` the text of
+/// /proc/mounts.
 fn why_only_read(output: &str, mounts: &str) -> String {
     let path = output
         .split(['\'', '"', '\u{2018}', '\u{2019}', ' ', ':'])
@@ -976,6 +1062,8 @@ fn why_only_read(output: &str, mounts: &str) -> String {
                 let inside = std::path::Path::new(path).starts_with(place);
                 inside.then_some((place, drive, kind, only_read))
             })
+            // A path can lie inside of several places, and the longest is the
+            // nearest.
             .max_by_key(|(place, ..)| place.len())
     });
     match mount {
@@ -996,10 +1084,15 @@ fn why_only_read(output: &str, mounts: &str) -> String {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A path on a drive that isn't there gives the place of the drive.
     #[test]
     fn a_drive_that_isnt_there_is_the_cause() {
         for (path, place) in [
@@ -1014,6 +1107,8 @@ mod tests {
         }
     }
 
+    /// Stopping a program that doesn't run is no failure, and other errors stay
+    /// one.
     #[test]
     fn stopping_what_isnt_there_is_no_failure() {
         assert_eq!(
@@ -1025,6 +1120,8 @@ mod tests {
         assert_eq!(nothing_to_stop("grep x y", Some(1)), None);
     }
 
+    /// An exit code that is only an answer is no failure, and one for real
+    /// trouble is.
     #[test]
     fn an_answer_in_an_exit_code_is_no_failure() {
         for (part, code) in [
@@ -1071,7 +1168,7 @@ mod tests {
     }
     use crate::core::exec::runner::{BashRunner, DryRunner, Outcome};
 
-    /// Run something real and diagnose the real error.
+    /// Runs something real and returns the diagnosis of the real error.
     fn real(command: &str, cwd: &Path) -> Diagnosis {
         let outcome = BashRunner.run(command, cwd, Duration::from_secs(10));
         assert!(!outcome.success(), "{command} should fail");
@@ -1084,10 +1181,13 @@ mod tests {
             .unwrap_or_else(|| panic!("not recognised: {record:?}"))
     }
 
+    /// Returns the commands of the fix. The test fails if there is none.
     fn fix(diagnosis: &Diagnosis) -> Vec<String> {
         diagnosis.fix.clone().expect("a fix").commands
     }
 
+    /// A slip in the name of a program is corrected, also in the middle of a
+    /// pipe.
     #[test]
     fn a_mistyped_program_is_corrected() {
         let found = real("gti status", Path::new("/"));
@@ -1097,6 +1197,8 @@ mod tests {
         assert_eq!(fix(&found), ["true | grep x"]);
     }
 
+    /// A program that isn't there is offered with the package that Ubuntu's
+    /// index names.
     #[test]
     fn a_missing_program_is_offered_from_ubuntu() {
         let runner = DryRunner::default().reply(
@@ -1116,6 +1218,7 @@ mod tests {
         );
     }
 
+    /// A slip in the name of a file is corrected from what is in the folder.
     #[test]
     fn a_mistyped_file_is_found_next_door() {
         let dir = tempfile::tempdir().unwrap();
@@ -1128,6 +1231,7 @@ mod tests {
         assert!(found.meaning.contains("doesn't exist"));
     }
 
+    /// A script that isn't marked as a program gets the mark and runs again.
     #[test]
     fn a_script_without_its_mark_gets_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -1136,6 +1240,7 @@ mod tests {
         assert_eq!(fix(&found), ["chmod +x ./run.sh", "./run.sh"]);
     }
 
+    /// Common error messages are recognised, and unknown ones are not.
     #[test]
     fn known_messages_are_recognised() {
         let say = |text: &str| {
@@ -1176,6 +1281,7 @@ mod tests {
         );
     }
 
+    /// A command hidden in an error message never gets into a fix.
     #[test]
     fn text_in_an_error_never_becomes_a_command() {
         let record = Record::new(
@@ -1197,6 +1303,7 @@ mod tests {
         assert!(found.fix.is_none());
     }
 
+    /// The explanation and the offer of sudo fit the rights that the user has.
     #[test]
     fn administrator_rights_are_explained_by_who_is_asking() {
         let as_a = |admin| Situation {
@@ -1216,6 +1323,8 @@ mod tests {
         assert!(ask("rm /x", Admin::Root).fix.is_none());
     }
 
+    /// Windows commands are explained, and only harmless ones without options
+    /// are translated.
     #[test]
     fn windows_habits_are_understood() {
         let found = real("ipconfig", Path::new("/"));
@@ -1227,6 +1336,7 @@ mod tests {
         assert!(real("del notes.txt", Path::new("/")).fix.is_none());
     }
 
+    /// Scripts from Windows, for Bash and for another processor are told apart.
     #[test]
     fn scripts_for_another_shell_or_system() {
         let dir = tempfile::tempdir().unwrap();
@@ -1249,6 +1359,7 @@ mod tests {
         );
     }
 
+    /// A slip in an option is corrected, and an unknown one is named.
     #[test]
     fn a_mistyped_option_is_corrected() {
         let found = real("ls --recurisve", Path::new("/etc/apt"));
@@ -1258,6 +1369,7 @@ mod tests {
             .contains("no option --frobnicate"));
     }
 
+    /// The messages of Ubuntu 24.04 and 26.04 give the same fix.
     #[test]
     fn reads_the_errors_of_both_ubuntus() {
         // The first of each pair is 24.04, the second 26.04.
@@ -1300,6 +1412,7 @@ mod tests {
             .is_none());
     }
 
+    /// The file and the line are found in the errors of Rust, gcc and Python.
     #[test]
     fn finds_the_code_an_error_points_at() {
         let record = Record::new(
@@ -1323,6 +1436,7 @@ mod tests {
         );
     }
 
+    /// The reason why a place can only be read is found in the list of mounts.
     #[test]
     fn a_place_that_only_reads_is_looked_up() {
         let mounts = "/dev/sda2 / ext4 rw,relatime 0 0\n\
@@ -1341,3 +1455,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

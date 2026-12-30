@@ -1,19 +1,39 @@
-//! Says in plain words what a command does, without a model.
-//!
-//! The description comes from the command itself, taken apart the way Bash
-//! would, so it is about this command and not a similar one.
+// ============================================================================
+// File: talkos-core/src/core/assistant/teach.rs
+// Module: What a Command Does (in plain words)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Says in plain words what a command does, without a model.
+//
+//   - How: the description comes from the command itself, taken apart the way
+//     Bash would, so it is about this command and not a similar one.
+//   - How it fits in: engine.rs shows `describe` and `verdict` when someone
+//     asks what a command does. understand.rs asks `describe` whether a text
+//     is a command that is known.
+//   - Limit: only the programs in KNOWN have a description. With any other
+//     program in the command there is none at all, and engine.rs asks a model
+//     to explain it instead.
+// ============================================================================
 
 use crate::core::exec::lexer;
 use crate::core::exec::safety::{self, Risk};
 use crate::t;
 
-/// (program, what it does, its common options)
+// ============================================================================
+// The Programs and Their Options
+// ============================================================================
+
+/// One program: its name, what it does, and its common options with their
+/// meaning. The words are put together to "ls lists what is in a folder, with
+/// sizes and dates".
 type Known = (
     &'static str,
     &'static str,
     &'static [(&'static str, &'static str)],
 );
 
+/// Every program that can be described.
 const KNOWN: &[Known] = &[
     (
         "ls",
@@ -409,7 +429,14 @@ const KNOWN: &[Known] = &[
     ),
 ];
 
-/// A description of every step, or `None` when a program isn't known.
+// ============================================================================
+// Public API
+// ============================================================================
+
+/// Returns a description of every step of a command, one on each line.
+///
+/// Returns None when one of the programs isn't in KNOWN, or when the command
+/// can't be taken apart.
 pub fn describe(command: &str) -> Option<String> {
     let script = lexer::parse(command).ok()?;
     let mut steps = Vec::new();
@@ -420,6 +447,7 @@ pub fn describe(command: &str) -> Option<String> {
             admin = true;
             words.remove(0);
         }
+        // "/usr/bin/ls" is described as "ls".
         let name = words.first()?.rsplit('/').next()?;
         let (_, does, options) = KNOWN.iter().find(|(known, ..)| *known == name)?;
         let mut line = format!("{name} {does}");
@@ -437,6 +465,8 @@ pub fn describe(command: &str) -> Option<String> {
                     .map(|c| meaning(&format!("-{c}")))
                     .collect();
                 about.extend(each.into_iter().flatten());
+            // "tar xzf" is the old way to write "tar -xzf". It only counts for
+            // the first word, because after that comes the name of a file.
             } else if name == "tar"
                 && on.is_empty()
                 && about.is_empty()
@@ -469,7 +499,8 @@ pub fn describe(command: &str) -> Option<String> {
     (!steps.is_empty()).then(|| steps.join("\n"))
 }
 
-/// Whether it is safe, in one sentence.
+/// Returns one sentence about whether a command is safe, with the reason when
+/// there is one. The rating comes from core/exec/safety.rs.
 pub fn verdict(command: &str) -> String {
     let rating = safety::assess(command);
     let why = rating
@@ -486,10 +517,16 @@ pub fn verdict(command: &str) -> String {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Options written together, two steps in a row, output into a file and
+    /// "sudo" all show in the description. An unknown program gets none.
     #[test]
     fn describes_the_command_at_hand() {
         let said = describe("tar -xzf photos.tar.gz").unwrap();
@@ -504,6 +541,8 @@ mod tests {
         assert_eq!(describe("frobnicate --all"), None);
     }
 
+    /// Looking is called safe, deleting is warned about, and what would ruin
+    /// the system is advised against.
     #[test]
     fn says_how_dangerous_it_is() {
         assert!(verdict("ls -la").contains("safe"));
@@ -512,3 +551,5 @@ mod tests {
         assert!(verdict("mkdir x").contains("changes"));
     }
 }
+
+// END OF FILE

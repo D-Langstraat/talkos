@@ -1,7 +1,18 @@
-//! The pages of GNOME's Settings, for whatever TalkOS can't change by itself.
-//!
-//! GNOME says in a file for each page what can be found there, so nothing is
-//! listed here: a page that a new Ubuntu adds is known at once.
+// ============================================================================
+// File: talkos-core/src/core/desktop/panels.rs
+// Module: Settings Pages
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Finds the page of GNOME's Settings for whatever TalkOS can't change by
+// itself, so that it can at least be opened at the right place.
+//
+//   - GNOME says in a file for each page what can be found there. So no list
+//     of pages is needed: one that a new Ubuntu adds is known at once.
+//   - GNOME's own words miss a lot of what people say. KNOWN has more words
+//     for the pages, and NOT_THERE has what a page can't do.
+//   - Limit: our words are English, and the pages are those of GNOME 50.
+// ============================================================================
 
 use std::path::Path;
 
@@ -11,14 +22,21 @@ pub struct Panel {
     pub name: String,
     /// What to run, like "gnome-control-center system datetime".
     pub command: String,
+    /// What GNOME says about the page, in small letters.
     words: Vec<String>,
 }
 
-/// Every page this computer has.
+// ============================================================================
+// Public API: Reading the Pages
+// ============================================================================
+
+/// Returns every page that this computer has.
 pub fn installed() -> Vec<Panel> {
     read(Path::new("/usr/share/applications"))
 }
 
+/// Returns the pages described in a folder, by name. A file that can't be read
+/// or is no settings page is left out.
 fn read(folder: &Path) -> Vec<Panel> {
     let mut panels: Vec<Panel> = std::fs::read_dir(folder)
         .into_iter()
@@ -34,7 +52,8 @@ fn read(folder: &Path) -> Vec<Panel> {
     panels
 }
 
-/// A page from the file that GNOME has for it.
+/// Reads a page from the text of the file that GNOME has for it. Returns None
+/// if it is something else.
 pub fn parse(text: &str) -> Option<Panel> {
     let value = |key: &str| {
         text.lines()
@@ -42,6 +61,9 @@ pub fn parse(text: &str) -> Option<Panel> {
             .map(str::trim)
     };
     let command = value("Exec")?;
+    // The command is run later, so it may only be the settings program with
+    // plain words behind it. Anything that a shell could read as more than a
+    // word is refused.
     let plain = |c: char| c.is_ascii_alphanumeric() || " -_".contains(c);
     if !command.starts_with("gnome-control-center ") || !command.chars().all(plain) {
         return None;
@@ -60,8 +82,13 @@ pub fn parse(text: &str) -> Option<Panel> {
     })
 }
 
-/// What people call things, by page. GNOME's own words miss a lot of it. The
-/// pages within a page have a name of their own, the others take GNOME's.
+// ============================================================================
+// Internal Helpers: What People Call Things
+// ============================================================================
+
+/// What people call things, as (page, name of the page, words). GNOME's own
+/// words miss a lot of it. The pages within a page have a name of their own,
+/// the others have "" and take GNOME's.
 const KNOWN: &[(&str, &str, &[&str])] = &[
     (
         "applications",
@@ -525,9 +552,14 @@ const NOT_THERE: &[(&str, &[&str])] = &[
     ("wifi", &["faster", "speed", "slow"]),
 ];
 
+// ============================================================================
+// Public API: Does It Fit?
+// ============================================================================
+
 /// How sure it is that a page has what someone asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fit {
+    /// The page has it.
     Holds,
     /// The closest there is.
     MayHold,
@@ -535,7 +567,8 @@ pub enum Fit {
     Not,
 }
 
-/// Whether this page has the switch for what was said.
+/// Returns whether this page has the switch for what was said. `panels` are
+/// all pages of this computer.
 pub fn fit(panels: &[Panel], panel: &Panel, said: &str) -> Fit {
     let words = words_of(said);
     let page = panel.command.trim_start_matches("gnome-control-center ");
@@ -551,6 +584,10 @@ pub fn fit(panels: &[Panel], panel: &Panel, said: &str) -> Fit {
         _ => Fit::MayHold,
     }
 }
+
+// ============================================================================
+// Internal Helpers: Words
+// ============================================================================
 
 /// Words of GNOME's that say too little by themselves: "make me a video" is
 /// about no setting.
@@ -660,6 +697,8 @@ const VAGUE: &[&str] = &[
     "preferred",
 ];
 
+/// Returns the words of a sentence in small letters, without marks. An
+/// apostrophe or a hyphen inside stays.
 fn words_of(said: &str) -> Vec<String> {
     said.to_lowercase()
         .replace('\u{2019}', "'")
@@ -669,10 +708,17 @@ fn words_of(said: &str) -> Vec<String> {
         .collect()
 }
 
-/// The page for something that is a setting beyond doubt, by the names that
-/// people have for it. The longest name decides.
+// ============================================================================
+// Public API: Finding a Page
+// ============================================================================
+
+/// Returns the page for something that is a setting beyond doubt, by the names
+/// that people have for it. The longest name decides. None if no name is in
+/// `said`, or this computer has no such page.
 pub fn sure(panels: &[Panel], said: &str) -> Option<Panel> {
     let words = words_of(said);
+    // True if all words of the name stand in the sentence, next to each other
+    // and in that order.
     let there = |name: &str| {
         let name: Vec<&str> = name.split(' ').collect();
         words
@@ -703,7 +749,8 @@ pub fn sure(panels: &[Panel], said: &str) -> Option<Panel> {
     })
 }
 
-/// The longest name of something on a page that is in there: "startup sound".
+/// Returns the longest name of something on a page that is in `said`, such as
+/// "startup sound". None if there is none.
 pub fn named(said: &str) -> Option<&'static str> {
     let words = words_of(said);
     let names = KNOWN.iter().flat_map(|(_, _, names)| names.iter().copied());
@@ -716,7 +763,8 @@ pub fn named(said: &str) -> Option<&'static str> {
     there.max_by_key(|name| name.len())
 }
 
-/// What there is on a page, a few things of it: "keyboard layout, compose key".
+/// Returns a few things that are on a page, for people to read: "keyboard
+/// layout, compose key".
 pub fn some_of(panel: &Panel) -> String {
     const MOST: usize = 7;
     let page = panel.command.trim_start_matches("gnome-control-center ");
@@ -726,8 +774,8 @@ pub fn some_of(panel: &Panel) -> String {
     all.take(MOST).collect::<Vec<_>>().join(", ")
 }
 
-/// Whether this word belongs to the page: one of its names, or a word that
-/// the page says about itself.
+/// Returns true if this word belongs to the page: one of its names, or a word
+/// that the page says about itself. An "s" at the end makes no difference.
 pub fn knows(panel: &Panel, word: &str) -> bool {
     let word = word.to_lowercase();
     let page = panel.command.trim_start_matches("gnome-control-center ");
@@ -744,8 +792,10 @@ pub fn knows(panel: &Panel, word: &str) -> bool {
             .any(|w| w.to_lowercase().split(' ').any(same))
 }
 
-/// The page that fits what someone says best. A word in its name counts more
-/// than one it only mentions.
+/// Returns the page that fits best what someone says, or None if none does.
+///
+/// First come the names in KNOWN. If there is none, each page gets points: a
+/// word in its name counts more than one it only mentions.
 pub fn best(panels: &[Panel], said: &str) -> Option<Panel> {
     if let Some(panel) = sure(panels, said) {
         return Some(panel);
@@ -781,10 +831,15 @@ pub fn best(panels: &[Panel], said: &str) -> Option<Panel> {
     panels.iter().find(|p| score(p) == top).cloned()
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Makes a page the way GNOME's file would describe it.
     fn panel(name: &str, page: &str, words: &str) -> Panel {
         parse(&format!(
             "[Desktop Entry]\nName={name}\nExec=gnome-control-center {page}\nKeywords={words}\n"
@@ -792,6 +847,8 @@ mod tests {
         .unwrap()
     }
 
+    /// Checks that everyday requests find the right page, and that nonsense
+    /// finds none.
     #[test]
     fn finds_the_page_from_gnomes_own_words() {
         let panels = [
@@ -827,9 +884,13 @@ mod tests {
         assert_eq!(best(&panels, "make me a sandwich"), None);
     }
 
+    /// Checks that a file with another command, or with a second one behind it,
+    /// is refused.
     #[test]
     fn takes_no_command_that_is_not_a_settings_page() {
         assert_eq!(parse("Name=X\nExec=rm -rf /\n"), None);
         assert_eq!(parse("Name=X\nExec=gnome-control-center a; rm b\n"), None);
     }
 }
+
+// END OF FILE

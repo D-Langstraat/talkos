@@ -1,7 +1,18 @@
-//! What a question means that comes right after something: "which one is
-//! full?", "why did it do that?". The newest output is there nearly whole and
-//! right above the question, the one before it in a few lines, and older ones
-//! in a line each. What came last counts the most.
+// ============================================================================
+// File: talkos-core/src/core/assistant/just_happened.rs
+// Module: Just Happened (assistant)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// What a question means that comes right after something: "which one is
+// full?", "why did it do that?". It is answered from what a command printed.
+//
+//   - What the model sees: the newest output nearly whole and right above the
+//     question. When an older one is asked for, the ones before it come too,
+//     in a few lines or in one line each. What came last counts the most.
+//   - Way out: the model can say that the answer isn't in there, and then the
+//     question is read like any other.
+// ============================================================================
 
 use super::brain::{Carries, NoAnswer, Question, Task};
 use super::engine::{last_lines, tokens, Assistant, OnProgress, Session, LOOK};
@@ -17,9 +28,11 @@ use crate::core::text::shorten;
 use crate::t;
 
 /// For how long something still counts as "just now" when nobody points to it.
+/// In seconds.
 const STILL_NEW: i64 = 10 * 60;
-/// And when somebody does.
+/// The same when somebody does point to it.
 const POINTED_AT: i64 = 60 * 60;
+/// So many outputs before the newest one are looked at.
 const OLDER: usize = 3;
 
 /// The model's word for "that isn't what it's about".
@@ -31,7 +44,12 @@ const TO_READ_IT: &str = "Someone looks at what a command just printed on this c
     \"it\" is what it is about. When they ask why, give the cause that stands in there: what was \
     wrong, not how it ended.";
 
-/// Words for something that was there before the question.
+// ============================================================================
+// Internal Helpers: Reading the Question
+// ============================================================================
+
+/// Returns whether a text points to something that was there before it. Very
+/// short ones like "why?" do so without a word for it.
 fn points_back(text: &str) -> bool {
     const BACK: &[&str] = &[
         "it", "its", "it's", "that", "that's", "this", "those", "these", "them", "they", "there",
@@ -46,7 +64,8 @@ fn points_back(text: &str) -> bool {
     names_the_output(&words) || words.iter().any(|w| BACK.contains(w)) || words.len() < 4
 }
 
-/// "What did it print?" is about a command, even when the talk went on since.
+/// Returns whether one of the words means the output of a command. "What did it
+/// print?" is about that, even when the talk went on since.
 fn names_the_output(words: &[&str]) -> bool {
     const OUTPUT: &[&str] = &[
         "output", "outputs", "command", "commands", "printed", "print", "prints", "terminal",
@@ -55,6 +74,7 @@ fn names_the_output(words: &[&str]) -> bool {
     words.iter().any(|w| OUTPUT.contains(w))
 }
 
+/// Returns whether a text asks for an answer, and not for something to be done.
 fn asks_something(text: &str) -> bool {
     const ASKS: &[&str] = &[
         "what", "what's", "whats", "which", "who", "who's", "whose", "when", "where", "why", "how",
@@ -67,8 +87,9 @@ fn asks_something(text: &str) -> bool {
     !WISHES.contains(&first) && (low.ends_with('?') || ASKS.contains(&first))
 }
 
-/// "What does that mean?", "is this bad?": what a log says stands in it, and
-/// what it means doesn't.
+/// Returns whether someone wants to know what an output means: "what does that
+/// mean?", "is this bad?". What a log says stands in it, and what it means
+/// doesn't.
 fn wants_it_explained(text: &str) -> bool {
     const EXPLAINED: &[&str] = &[
         "mean",
@@ -89,7 +110,8 @@ fn wants_it_explained(text: &str) -> bool {
         .any(|w| EXPLAINED.contains(&w))
 }
 
-/// Whether it speaks of something that was printed: "what gate do I need?"
+/// Returns whether a text speaks of something that was printed, by a word that
+/// both have: "what gate do I need?" after a list of gates.
 fn shares_a_word(text: &str, printed: &str) -> bool {
     let words = |of: &str| -> Vec<String> {
         of.to_lowercase()
@@ -98,6 +120,8 @@ fn shares_a_word(text: &str, printed: &str) -> bool {
             .map(|w| w.trim_end_matches('s').to_string())
             .collect()
     };
+    // Words that say nothing. Some lost their "s" above, so "does" stands here
+    // as "doe" and "was" as "wa".
     const SAY_NOTHING: &[&str] = &[
         "what", "which", "when", "where", "that", "this", "with", "from", "have", "doe", "wa",
         "there", "they", "them", "your", "about", "will", "would", "could", "should", "need",
@@ -112,7 +136,8 @@ fn shares_a_word(text: &str, printed: &str) -> bool {
         .any(|w| !SAY_NOTHING.contains(&w.as_str()) && printed.contains(w))
 }
 
-/// "Is that more than before?" needs an older output beside the newest.
+/// Returns whether the question needs an older output beside the newest: "is
+/// that more than before?"
 fn asks_for_an_older(text: &str) -> bool {
     const OLDER: &[&str] = &[
         "before",
@@ -139,6 +164,11 @@ fn asks_for_an_older(text: &str) -> bool {
         .any(|w| OLDER.contains(&w))
 }
 
+// ============================================================================
+// Internal Helpers: Showing an Output
+// ============================================================================
+
+/// Returns how long ago something was, in words for the model.
 fn ago(seconds: i64) -> String {
     match seconds / 60 {
         i64::MIN..=0 => "Just now".into(),
@@ -148,7 +178,11 @@ fn ago(seconds: i64) -> String {
     }
 }
 
-/// A long one keeps its first lines, where the names of the columns are.
+/// Returns a text with at most `lines` lines and about `room` tokens.
+///
+/// A quarter of a long one is from its start, where the names of the columns
+/// are, and the rest from its end. While it is still too long, fewer lines are
+/// kept, but never less than about four.
 fn nearly_whole(text: &str, lines: usize, room: usize) -> String {
     let all: Vec<&str> = text.trim_end().lines().collect();
     let mut keep = lines.min(all.len());
@@ -172,10 +206,12 @@ fn nearly_whole(text: &str, lines: usize, room: usize) -> String {
     }
 }
 
+/// Returns all that is kept of what a command printed, errors at the end.
 fn printed_by(record: &Record) -> String {
     [record.stdout_tail.trim(), record.stderr_tail.trim()].join("\n")
 }
 
+/// Returns a command in one line, with how it went.
 fn in_a_line(record: &Record) -> String {
     let how = match record.failed() {
         false => "worked".to_string(),
@@ -187,9 +223,14 @@ fn in_a_line(record: &Record) -> String {
     format!("$ {} ({how})", shorten(&record.command, 80))
 }
 
+// ============================================================================
+// Integration Points: The Assistant
+// ============================================================================
+
 impl Assistant {
-    /// A question right after something was printed is about that, unless the
-    /// answer isn't in there. `None` leaves it to everything else.
+    /// Answers a question right after something was printed from that output. None
+    /// means that the question is about something else or the answer isn't in
+    /// there, and leaves it to everything else.
     pub(super) fn about_what_just_happened(
         &mut self,
         session: &mut Session,
@@ -302,8 +343,9 @@ impl Assistant {
         )
     }
 
-    /// "Why did it give up?" after something that ran well and said so. An
-    /// older failure is not what that is about, unless they say so.
+    /// Answers "why did it give up?" from the newest output, when that command
+    /// ran well and said so. An older failure is not what that is about, unless
+    /// they say so, and then this gives None.
     pub(super) fn why_from_a_newer_output(
         &mut self,
         session: &mut Session,
@@ -321,13 +363,16 @@ impl Assistant {
         self.about_what_just_happened(session, &said, progress)
     }
 
-    /// The answer before this one came from an output too.
+    /// Returns whether the answer before this one came from an output too.
     fn still_on_it(&self) -> bool {
         self.on_the_output
             .is_some_and(|at| at + 1 == self.asked_so_far)
     }
 
-    /// `room` is how many tokens it may take.
+    /// Builds the text about what happened here last, for the model.
+    ///
+    /// `text` is the question, and `room` is how many tokens it may take. None
+    /// when nothing happened lately.
     pub(super) fn just_happened(&self, text: &str, room: usize) -> Option<String> {
         let now = chrono::Utc::now().timestamp();
         let low = text.to_lowercase();
@@ -422,10 +467,15 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Proves that small words in both don't count as a word that both have.
     #[test]
     fn a_word_that_both_have_is_no_small_one() {
         assert!(shares_a_word(
@@ -438,6 +488,8 @@ mod tests {
         ));
     }
 
+    /// Proves that "the first time" asks for an older output and "the first
+    /// one" doesn't.
     #[test]
     fn an_older_output_is_only_there_when_asked_for() {
         assert!(asks_for_an_older("is that more than before?"));
@@ -451,6 +503,7 @@ mod tests {
         }
     }
 
+    /// Proves which questions point to something before them.
     #[test]
     fn what_points_back_is_known() {
         for (text, wanted) in [
@@ -465,6 +518,8 @@ mod tests {
         }
     }
 
+    /// Proves that a long output is cut in the middle, fits the room, and that
+    /// a short one stays whole.
     #[test]
     fn a_long_output_keeps_its_head_and_its_end() {
         let long: Vec<String> = (0..200).map(|n| format!("row {n}")).collect();
@@ -475,3 +530,5 @@ mod tests {
         assert_eq!(nearly_whole("a\nb", 40, 100), "a\nb");
     }
 }
+
+// END OF FILE

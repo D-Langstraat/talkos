@@ -1,8 +1,20 @@
-//! `rm`, for someone's own files.
-//!
-//! What it takes is gone for good. The trash has the same result for whoever
-//! typed it, and it gives things back. So it says what would go, and offers
-//! both.
+// ============================================================================
+// File: talkos-core/src/core/assistant/removing.rs
+// Module: Removing (rm for someone's own files)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Looks at an `rm` that somebody typed for files of their own.
+//
+//   - Why: what `rm` takes is gone for good. The trash has the same result
+//     for whoever typed it, and it gives things back. So TalkOS says what
+//     would go, and offers both.
+//   - Careful by design: only a simple `rm` is handled here, with things that
+//     are really there and lie in the home folder. Anything less clear gets
+//     the usual warning.
+//   - How it fits: the engine asks here when a plan deletes something. The
+//     answer to the question comes back to it as Pending::Remove.
+// ============================================================================
 
 use super::engine::{out_of_the_trash, Assistant, Pending, Session};
 use super::reply::Reply;
@@ -17,7 +29,12 @@ use std::time::{Duration, Instant};
 
 /// Counting stops here: nobody waits for an exact number.
 const MOST: usize = 50_000;
+/// Counting also stops after this time, so that the question comes at once.
 const LONGEST: Duration = Duration::from_millis(400);
+
+// ============================================================================
+// Internal Helpers
+// ============================================================================
 
 /// What a removal would take.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -30,9 +47,15 @@ struct Contents {
 }
 
 impl Contents {
+    /// Counts what is in `paths` and in all folders below them.
+    ///
+    /// A link counts as itself, and what it points to is not looked at. What
+    /// can not be read is left out.
     fn of(paths: &[PathBuf]) -> Self {
         let began = Instant::now();
         let mut all = Self::default();
+        // A list of what is still to see takes the place of a function that
+        // calls itself. So very deep folders are no problem.
         let mut left = paths.to_vec();
         while let Some(path) = left.pop() {
             if all.files + all.folders >= MOST || began.elapsed() > LONGEST {
@@ -55,6 +78,8 @@ impl Contents {
     }
 
     /// "3 empty files", "214 files, 1.2 GB", "an empty folder".
+    ///
+    /// Used in the question before it is deleted.
     fn in_words(&self) -> String {
         let more = if self.more { "more than " } else { "" };
         match (self.files, self.folders) {
@@ -75,8 +100,12 @@ impl Contents {
 
 /// The paths that a plain `rm` names, when all of them are there and belong to
 /// this person. Anything less clear is left to the usual warning.
+///
+/// `cwd` is the folder in which it would run, and `home` the home folder with
+/// all links followed.
 fn named(command: &str, cwd: &Path, home: &Path) -> Option<Vec<PathBuf>> {
     let script = lexer::parse(command).ok()?;
+    // This pattern fits only when there is exactly one command.
     let [one] = script.commands.as_slice() else {
         return None;
     };
@@ -85,6 +114,7 @@ fn named(command: &str, cwd: &Path, home: &Path) -> Option<Vec<PathBuf>> {
         return None;
     }
     let mut paths = Vec::new();
+    // After "--" even a word with a "-" in front is a name.
     let mut options = true;
     for word in &one.words[1..] {
         let text = word.text.as_str();
@@ -95,6 +125,8 @@ fn named(command: &str, cwd: &Path, home: &Path) -> Option<Vec<PathBuf>> {
         if options && text.starts_with('-') {
             continue;
         }
+        // A name that is really there is taken as it is, also with a star in
+        // it. Only then the star stands for several names.
         let at = cwd.join(paths::expand_home(text));
         if at.symlink_metadata().is_ok() {
             paths.push(at);
@@ -102,11 +134,15 @@ fn named(command: &str, cwd: &Path, home: &Path) -> Option<Vec<PathBuf>> {
             paths.extend(starred(&at)?);
         }
     }
+    // Another disk inside the home folder has no place in the trash of this
+    // one.
     let same_disk = |path: &Path| {
         use std::os::unix::fs::MetadataExt;
         let disk = |p: &Path| p.symlink_metadata().map(|m| m.dev()).ok();
         disk(path) == disk(home)
     };
+    // Only the folder is followed to its real place, and not the last part:
+    // `rm` removes a link and not what it points to.
     let theirs = |path: &PathBuf| {
         let real = path
             .parent()
@@ -117,6 +153,10 @@ fn named(command: &str, cwd: &Path, home: &Path) -> Option<Vec<PathBuf>> {
     };
     (!paths.is_empty() && paths.iter().all(theirs)).then_some(paths)
 }
+
+// ============================================================================
+// Public API
+// ============================================================================
 
 /// The things that a command names without saying where, with the whole path,
 /// for a question before it changes them. `None` when it names none that is
@@ -129,6 +169,7 @@ pub(super) fn in_full(commands: &[String], cwd: &Path) -> Option<String> {
             let text = word.text.as_str();
             let whole = text.starts_with(['/', '~', '-']);
             let at = cwd.join(text);
+            // A word that the shell would still change is not a name yet.
             if whole || word.expands || at.symlink_metadata().is_err() {
                 continue;
             }
@@ -152,8 +193,16 @@ pub(super) fn in_full(commands: &[String], cwd: &Path) -> Option<String> {
     }
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 impl Assistant {
     /// Someone typed an `rm` for things of their own.
+    ///
+    /// Returns the question with its choices, and keeps both ways in the
+    /// session until the answer comes. None when the command is not that
+    /// simple.
     pub(super) fn trash_or_for_good(
         &mut self,
         session: &mut Session,
@@ -184,6 +233,8 @@ impl Assistant {
 
     /// Whether so much would go that Enter alone isn't enough: one of the big
     /// folders, or hundreds of files.
+    ///
+    /// `plan` has the commands that would run.
     pub(super) fn is_a_lot(&self, session: &Session, plan: &Plan) -> bool {
         const A_LOT: usize = 300;
         let cwd = self.cwd(session);
@@ -207,6 +258,7 @@ impl Assistant {
             big.iter()
                 .filter_map(|name| self.known_folder(name))
                 .any(|folder| {
+                    // The folder itself, or one that has it inside.
                     folder.starts_with(&path) || folder.canonicalize().is_ok_and(|f| f == path)
                 })
         };
@@ -214,11 +266,16 @@ impl Assistant {
     }
 
     /// The same with the trash, for one who doesn't want to be asked.
+    ///
+    /// Returns the plan that moves the same things to the trash, or None when
+    /// the command is not that simple.
     pub(super) fn trash_instead(&self, session: &Session, plan: &Plan) -> Option<Plan> {
         self.with_the_trash(session, plan)
             .map(|(trash, _, _)| trash)
     }
 
+    /// Makes the plan for the trash. Returns it with the words for what would
+    /// go and with the paths, or None when named() does not know the command.
     fn with_the_trash(
         &self,
         session: &Session,
@@ -236,6 +293,8 @@ impl Assistant {
         let mut trash = Plan::new(
             t!("removing.move_to_the_trash", what = what),
             vec![format!(
+                // The "--" keeps a name that begins with "-" from being read as
+                // an option, and quote() makes every name safe for the shell.
                 "gio trash -- {}",
                 paths
                     .iter()
@@ -252,10 +311,16 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Proves which commands are simple enough, and what is said about the
+    /// things they would take.
     #[test]
     fn knows_what_a_removal_takes() {
         let dir = tempfile::tempdir().unwrap();
@@ -288,3 +353,5 @@ mod tests {
         assert_eq!(holds(&[home.join("plan.txt")]), "1 file, 3 B");
     }
 }
+
+// END OF FILE

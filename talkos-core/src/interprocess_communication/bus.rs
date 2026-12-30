@@ -1,32 +1,23 @@
-// -------------------------------------------------------------
+// ============================================================================
 // File: talkos-core/src/interprocess_communication/bus.rs
-// -------------------------------------------------------------
-// TalkOS IPC Bus (v1.0 - Async-Ready)
-// -------------------------------------------------------------
+// Module: IPC Bus
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Takes a message from the older TalkOS shell, calls the part of the core
+// that can answer it, and returns the answer as a message.
 //
-// The IPC bus is the traffic cop between TalkOS processes.
-//
-// It receives a top-level `IpcMessage`, validates the direction
-// (who is allowed to talk to whom), and then dispatches the
-// inner message to the correct handler.
-//
-// In this v1.0 design, everything still runs in-process, but the
-// public API and enums are shaped to work for a real multi-process
-// IPC transport later (sockets, pipes, shared memory, etc.).
-//
-// Responsibilities:
-//   - Validate IPC message direction (Shell/Core/Skills)
-//   - Invoke the InferenceRouter for text routing
-//   - Provide a memory API via `MemoryOp` messages
-//   - Handle basic session lifecycle messages
-//   - Emit structured CoreToShell errors on failure
-//
-// Async-ready design notes:
-//   - Today, message handling is synchronous: one inbound
-//     `IpcMessage` -> one outbound `IpcMessage`.
-//   - The structure, however, already anticipates future streaming
-//     updates (partial inference results, progress, etc.).
-// -------------------------------------------------------------
+//   - Text from the user goes to the InferenceRouter.
+//   - Questions to the memory go to the MemoryCache of the router.
+//   - Searching and indexing go to the SemanticSearchService.
+//   - Start and end of a session are only logged.
+//   - Direction: only messages from the shell to the core are taken. Every
+//     other direction is answered with an error.
+//   - Errors come back as a message too, so the shell always gets an answer
+//     that it can show.
+//   - Limits: shell and core run in one process, and one message gives
+//     exactly one answer. While a long one is worked on, the shell waits.
+// ============================================================================
 
 use std::sync::Arc;
 
@@ -39,15 +30,12 @@ use crate::interprocess_communication::messages::{
     CoreToShellMessage, IndexStatus, IpcMessage, IpcMeta, LogLevel, MemoryOp, ShellToCoreMessage,
 };
 
-// -------------------------------------------------------------
-// IPC Error Type
-// -------------------------------------------------------------
-//
-// Internal error enum used inside the IPC bus. These errors are
-// NOT exposed directly across the IPC boundary. Instead, we
-// translate them into `CoreToShellMessage::Error`, so the shell
-// always receives a well-formed protocol message.
-// -------------------------------------------------------------
+// ============================================================================
+// Public API: Errors
+// ============================================================================
+
+/// What can go wrong inside the bus. The shell never sees this type: it gets a
+/// `CoreToShellMessage::Error` with the text in it.
 #[derive(Debug)]
 pub enum IpcError {
     /// Serialization / deserialization failure
@@ -57,8 +45,8 @@ pub enum IpcError {
     /// (for example, Shell tried to send CoreToShellMessage).
     InvalidDirection(String),
 
-    /// A message variant is valid in the protocol, but not yet
-    /// implemented in this version of the bus.
+    /// The message is valid, but this version of the bus can not
+    /// answer it yet.
     Unsupported(String),
 
     /// The router or a downstream subsystem reported an error.
@@ -68,77 +56,69 @@ pub enum IpcError {
 /// Convenience result alias used inside this module.
 pub type IpcResult<T> = Result<T, IpcError>;
 
-// -------------------------------------------------------------
-// Basic Logger (console-based)
-// -------------------------------------------------------------
-//
-// For now, the bus logs directly to stdout with a simple
-// timestamped prefix. In later versions, this can forward into
-// a centralized logging subsystem.
-// -------------------------------------------------------------
+// ============================================================================
+// Internal Helpers: Log Lines
+// ============================================================================
+
+/// Returns the local date and time for the start of a log line.
 fn timestamp() -> String {
     use chrono::Local;
     Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
 }
 
+/// Prints a line about normal work.
 fn log_info(msg: &str) {
     println!("[{}][INFO]  {}", timestamp(), msg);
 }
 
+/// Prints a line about something unusual that is no error.
 fn log_warn(msg: &str) {
     println!("[{}][WARN]  {}", timestamp(), msg);
 }
 
+/// Prints a line about an error.
 fn log_error(msg: &str) {
     println!("[{}][ERROR] {}", timestamp(), msg);
 }
 
+/// Prints a line that only helps to find mistakes in the program.
 fn log_debug(msg: &str) {
     println!("[{}][DEBUG] {}", timestamp(), msg);
 }
 
-// -------------------------------------------------------------
-// IPC Bus Type
-// -------------------------------------------------------------
-//
-// The bus holds shared services that handle IPC messages:
-//   - semantic_search: Semantic search service (ST-0103)
-//   - Future: transport handles, connection pools, metrics / tracing hooks
-// -------------------------------------------------------------
+// ============================================================================
+// Initialization
+// ============================================================================
+
+/// The bus, with the search service that it keeps for its whole life.
 pub struct IpcBus {
     /// Semantic search service (shared via Arc for thread safety)
     pub semantic_search: Arc<SemanticSearchService>,
 }
 
 impl Default for IpcBus {
+    /// Returns the same as `new`.
     fn default() -> Self {
         Self::new()
     }
 }
 
 impl IpcBus {
-    /// Construct a new IPC bus instance.
-    ///
-    /// Creates a shared SemanticSearchService instance that will be
-    /// used for the lifetime of the bus.
+    /// Returns a bus with a search service of its own.
     pub fn new() -> Self {
         let semantic_search = Arc::new(SemanticSearchService::new());
         IpcBus { semantic_search }
     }
 
-    // ---------------------------------------------------------
-    // PUBLIC: Process one IPC message safely
-    // ---------------------------------------------------------
-    //
-    // This is the main entrypoint used by callers. It:
-    //   1) Logs the inbound message
-    //   2) Optionally encodes it for debugging / validation
-    //   3) Dispatches to a specific handler based on direction
-    //   4) Logs and returns a single outbound IpcMessage
-    //
-    // On any internal error, this function never panics; it
-    // instead produces a structured CoreToShell error message.
-    // ---------------------------------------------------------
+    // ============================================================================
+    // Public API: One Message In, One Message Out
+    // ============================================================================
+
+    /// Answers one message.
+    ///
+    /// `inbound` is the message, and `router` gives access to the models, the
+    /// skills and the memory. The answer always goes to the shell. If something
+    /// fails, it is an error message with the reason in it.
     pub fn process_ipc_message(
         &mut self,
         inbound: IpcMessage,
@@ -146,9 +126,8 @@ impl IpcBus {
     ) -> IpcMessage {
         log_debug(&format!("Inbound IPC message: {:?}", inbound));
 
-        // Attempt to encode inbound message for debug validation.
-        // Failure here should NOT crash the process - we log and
-        // return a protocol error message instead.
+        // Encoding shows whether the message could also be sent to another
+        // process. The bytes themselves are not used.
         if codec::encode(&inbound).is_err() {
             log_error("Failed to encode inbound IPC message.");
             return self.error("Codec encode failure.", None);
@@ -156,7 +135,7 @@ impl IpcBus {
 
         match self.handle_inbound(inbound, router) {
             Ok(response) => {
-                // Best-effort encode on the outbound side as well.
+                // The same check for the answer, where a failure is ignored.
                 let _ = codec::encode(&response);
 
                 log_debug(&format!("Outbound IPC message: {:?}", response));
@@ -169,20 +148,14 @@ impl IpcBus {
         }
     }
 
-    // ---------------------------------------------------------
-    // INTERNAL: Select message handler based on direction
-    // ---------------------------------------------------------
-    //
-    // `IpcMessage` is a top-level enum that distinguishes:
-    //   - ShellToCore
-    //   - CoreToShell
-    //   - CoreToSkills
-    //   - SkillsToCore
-    //
-    // From the bus perspective, only SOME directions are valid
-    // for a given entrypoint. In this in-process Shell -> Core
-    // usage, we expect only ShellToCore inbound.
-    // ---------------------------------------------------------
+    // ============================================================================
+    // Internal Helpers: Who May Speak
+    // ============================================================================
+
+    /// Passes a message from the shell on, and refuses every other direction.
+    ///
+    /// The bus is only called by the shell. So a message that says it comes from
+    /// the core or from a skill has no business here.
     fn handle_inbound(
         &mut self,
         inbound: IpcMessage,
@@ -205,14 +178,14 @@ impl IpcBus {
         }
     }
 
-    // ---------------------------------------------------------
-    // INTERNAL: Handle Shell -> Core flow
-    // ---------------------------------------------------------
-    //
-    // All valid ShellToCore messages are handled here. This is
-    // where we bridge from "IPC envelope" into actual TalkOS
-    // subsystems like the router and memory engine.
-    // ---------------------------------------------------------
+    // ============================================================================
+    // Internal Helpers: Requests of the Shell
+    // ============================================================================
+
+    /// Answers every request that the shell can make, one arm for each kind.
+    ///
+    /// Returns the answer, or an IpcError that `process_ipc_message` turns into an
+    /// error message.
     fn handle_shell_to_core(
         &mut self,
         msg: ShellToCoreMessage,
@@ -258,8 +231,7 @@ impl IpcBus {
 
                 match op {
                     MemoryOp::GetKey { key } => {
-                        // MemoryCache::get now returns Result<Option<KvEntry>, _>
-                        // We map KvEntry -> String while swallowing errors.
+                        // A key that is not there and an error both give None.
                         let value = memory
                             .get(&key)
                             .ok()
@@ -277,6 +249,7 @@ impl IpcBus {
                     }
 
                     MemoryOp::SetKey { key, value } => {
+                        // The shell is not told if this fails.
                         let _ = memory.set(&key, &value);
 
                         Ok(IpcMessage::CoreToShell(
@@ -319,7 +292,8 @@ impl IpcBus {
                     }
 
                     MemoryOp::RecentEvents { limit } => {
-                        // episodic_memory -> Vec<EpisodicEvent> -> JSON
+                        // The events go out as JSON, because their form belongs to
+                        // the memory and not to the protocol.
                         let events = memory.recent_events(limit).unwrap_or_default();
                         let events_json = serde_json::to_value(events).ok();
 
@@ -339,9 +313,8 @@ impl IpcBus {
             // -------------------------------------------------
             // Session / lifecycle control messages.
             //
-            // For now these only emit log events back to the
-            // shell. In a multi-session future, they will also
-            // drive per-conversation state in the Core.
+            // These only write a line and send it back to the shell.
+            // ResetSession also empties the memory.
             // -------------------------------------------------
             ShellToCoreMessage::StartSession {
                 conversation_id,
@@ -375,8 +348,8 @@ impl IpcBus {
             } => {
                 log_info(&format!("ResetSession: {}", conversation_id));
 
-                // For now, "reset" simply wipes KV memory. In the
-                // future, this can be scoped to a conversation.
+                // This forgets the keys of all conversations, because the
+                // memory does not know which one a key belongs to.
                 let _ = router.memory().clear();
 
                 Ok(IpcMessage::CoreToShell(CoreToShellMessage::LogEvent {
@@ -407,8 +380,8 @@ impl IpcBus {
             }
 
             // -------------------------------------------------
-            // Shutdown (not yet wired to an actual process
-            // manager). We treat this as "unsupported" for now.
+            // Shutdown: nothing here can stop the program yet, so the
+            // shell gets an error.
             // -------------------------------------------------
             ShellToCoreMessage::Shutdown {
                 conversation_id,
@@ -425,9 +398,10 @@ impl IpcBus {
             // The bus routes this to SemanticSearchService which
             // owns the search behavior.
             //
-            // Error handling: Any DB/index/schema error returns
-            // empty results (no panics). The service handles errors
-            // internally, but we wrap in catch_unwind as a safety net.
+            // The service answers an error with an empty list. A panic is
+            // caught here as well, so that one bad search does not end the
+            // whole program. AssertUnwindSafe is a promise to the compiler
+            // that nothing half changed is used after a panic.
             // -------------------------------------------------
             ShellToCoreMessage::SemanticSearchRequest {
                 request_id,
@@ -443,9 +417,7 @@ impl IpcBus {
                     request_id, query
                 ));
 
-                // Route to SemanticSearchService with panic protection (ST-0304F: use query_with_stats)
-                // The service already handles errors gracefully by returning empty results,
-                // but we add catch_unwind as a safety net to ensure no panics escape.
+                // Search, and take an empty list if it panics
                 let (results, skipped_invalid_vectors) =
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         self.semantic_search
@@ -537,6 +509,8 @@ impl IpcBus {
                     }
                 }));
 
+                // There are three outcomes: it worked, it returned an error, or
+                // it panicked. The outer Result is from catch_unwind.
                 let (status, files_indexed, chunks_written, vectors_written) = match result {
                     Ok(Ok(summary)) => {
                         let duration_ms = start_time.elapsed().as_millis() as u64;
@@ -591,14 +565,8 @@ impl IpcBus {
         }
     }
 
-    // ---------------------------------------------------------
-    // Produce a structured error message for the shell
-    // ---------------------------------------------------------
-    //
-    // Instead of returning bare strings or panicking, the bus
-    // always wraps failures inside a proper protocol-level error
-    // message so the Shell can display or log it.
-    // ---------------------------------------------------------
+    /// Returns an error message for the shell, with this text. It names no request,
+    /// because here it is not known which one failed.
     fn error(&self, message: &str, meta: Option<IpcMeta>) -> IpcMessage {
         IpcMessage::CoreToShell(CoreToShellMessage::Error {
             request_id: None,
@@ -608,15 +576,12 @@ impl IpcBus {
         })
     }
 
-    // ---------------------------------------------------------
-    // LEGACY: v0.1 start() demo stub
-    // ---------------------------------------------------------
-    //
-    // This helper is preserved so that the Core binary can still
-    // do a quick smoke-test run without a real shell process.
-    // It builds a hard-coded user text message, sends it through
-    // the bus, and logs the result.
-    // ---------------------------------------------------------
+    // ============================================================================
+    // Integration Points: A Try Without a Shell
+    // ============================================================================
+
+    /// STUB: sends one fixed message through the bus and prints the answer, to see
+    /// that it works. Nothing calls it now.
     pub fn start(&mut self, router: &InferenceRouter) {
         log_info("IPC Bus starting... (legacy v0.1 stub)");
 
@@ -636,7 +601,7 @@ impl IpcBus {
 }
 
 // ============================================================================
-// Tests (ST-0304)
+// Testing
 // ============================================================================
 
 #[cfg(test)]
@@ -647,13 +612,13 @@ mod tests {
         CoreToShellMessage, SearchOptions, SearchScope,
     };
 
-    /// Helper to create a test router (minimal setup)
+    /// Returns a router with no skills and the memory at its default place.
     fn create_test_router() -> InferenceRouter {
         use crate::core::memory::MemoryCache;
         use crate::core::skills::registry::SkillRegistry;
         use std::sync::Arc;
 
-        // Create a memory cache (will use default location, which is fine for tests)
+        // The memory is opened at its default place
         let memory = MemoryCache::new().expect("Failed to create test memory cache");
 
         // Create an empty skill registry
@@ -662,17 +627,13 @@ mod tests {
         InferenceRouter::new(memory, skills)
     }
 
-    /// Test A: IPC round-trip returns results
+    /// A search through the bus comes back with the number of its request, and
+    /// every result has a text and a path.
     ///
-    /// Seeds a temp SQLite DB with a few chunks/vectors already indexed.
-    /// Sends a SemanticSearchRequest through the real bus dispatcher.
+    /// It uses the index that this computer has. Without one there are no results,
+    /// and only the way there and back is tested.
     #[test]
     fn test_ipc_roundtrip_returns_results() {
-        // Set up environment variable to point to temp DB
-        // Note: This test requires the database module to support a test mode
-        // For now, we'll test with the actual database path resolution
-        // which may or may not have an index
-
         let mut bus = IpcBus::new();
         let router = create_test_router();
 
@@ -722,10 +683,10 @@ mod tests {
         }
     }
 
-    /// Test B: Missing index returns empty, no crash
+    /// A search that finds nothing returns an empty list and does not crash.
     ///
-    /// Points core to an empty DB file with no schema (or delete tables).
-    /// Sends a SemanticSearchRequest through dispatcher.
+    /// It uses the index of this computer, which may be missing or may have
+    /// results. Both are fine here.
     #[test]
     fn test_missing_index_returns_empty_no_crash() {
         let mut bus = IpcBus::new();
@@ -754,8 +715,7 @@ mod tests {
                 ..
             }) => {
                 assert_eq!(resp_request_id, request_id, "request_id should match");
-                // Results should be empty (or at least not crash)
-                // Empty results are acceptable when index doesn't exist
+                // Without an index this is empty
                 assert!(
                     results.is_empty() || results.iter().all(|r| !r.snippet.is_empty()),
                     "Results should be empty or valid"
@@ -769,10 +729,10 @@ mod tests {
         }
     }
 
-    /// Test C: Deterministic ordering preserved over IPC
+    /// The same search twice gives the same results in the same order.
     ///
-    /// Using the seeded DB, send the same request twice.
-    /// Assert the returned results list is identical in ordering and key fields.
+    /// It uses the index of this computer. Without one there is nothing to
+    /// compare.
     #[test]
     fn test_deterministic_ordering_preserved_over_ipc() {
         let mut bus = IpcBus::new();
@@ -847,15 +807,14 @@ mod tests {
         // If both are empty, that's also deterministic
     }
 
-    /// Test: Panic behavior is truly caught
+    /// A search through the bus returns an answer and does not panic.
     ///
-    /// Verifies that a panic in the semantic search handler is caught,
-    /// returns empty results, and logs one line.
+    /// STUB: the part that catches a panic is not tested, because the service here
+    /// does not panic.
     #[test]
     fn test_panic_behavior_caught() {
-        // Create a service that will panic when queried
-        // We'll use a custom service that panics, but for this test we'll
-        // verify the catch_unwind mechanism works by testing the handler directly
+        // TODO: give the bus a service that panics, and check that the answer
+        // is an empty list.
 
         let mut bus = IpcBus::new();
         let router = create_test_router();
@@ -863,9 +822,7 @@ mod tests {
         let request_id = "test-panic-1".to_string();
         let conversation_id = "test-conv-panic".to_string();
 
-        // Create a request - the service should handle this normally
-        // To test panic behavior, we'd need to inject a panicking service,
-        // but the catch_unwind wrapper should handle any panics
+        // A normal request, which the service can answer
         let request = ShellToCoreMessage::SemanticSearchRequest {
             request_id: request_id.clone(),
             conversation_id: conversation_id.clone(),
@@ -877,7 +834,7 @@ mod tests {
 
         let inbound = IpcMessage::ShellToCore(request);
 
-        // This should not panic even if the service panics internally
+        // If the service did panic, the bus would have to catch it
         let response = bus.process_ipc_message(inbound, &router);
 
         // Verify we got a response (not a panic)
@@ -887,17 +844,14 @@ mod tests {
                 ..
             }) => {
                 assert_eq!(resp_request_id, request_id, "request_id should match");
-                // Results can be empty (if no index) or populated, but no panic
-                // The key is that we got a valid response
+                // Results can be empty (if no index) or populated
             }
             _ => panic!("Expected SemanticSearchResults, got {:?}", response),
         }
     }
 
-    /// Test: Wrong dims/version candidates are skipped
-    ///
-    /// Seeds a candidate with wrong dims/version and confirms it gets skipped
-    /// (no crash, no bad scores).
+    /// A vector of the wrong length in the database is skipped, and the good one
+    /// next to it is still found.
     #[test]
     fn test_wrong_dims_version_skipped() {
         use crate::core::semantic_search::database;
@@ -1025,10 +979,8 @@ mod tests {
             max_time_utc_ms: None,
         };
 
-        // Temporarily override the database path for this test
-        // Note: This is a simplified test - in a real scenario, we'd need to
-        // mock or override the database path resolution
-        // For now, we'll test the logic by calling fetch_candidates directly
+        // Called directly with our own connection, so the index of this
+        // computer is not touched
         let (candidates, _) = database::fetch_candidates(&conn, &scope, VECTOR_VERSION)
             .expect("fetch_candidates should not fail");
 
@@ -1041,10 +993,10 @@ mod tests {
         assert_eq!(candidates[0].dims, VECTOR_DIMS, "Dims should match");
     }
 
-    /// Test: End-to-end determinism survives serialization
+    /// The same search twice gives the same results, also after they went to JSON
+    /// and back.
     ///
-    /// Runs the same IPC query twice against the same seeded DB and confirms
-    /// results are byte-for-byte identical in order and key fields.
+    /// It uses the index of this computer.
     #[test]
     fn test_end_to_end_determinism_survives_serialization() {
         let mut bus = IpcBus::new();
@@ -1118,7 +1070,7 @@ mod tests {
                 "Result {}: end_line should match exactly: {} vs {}",
                 i, r1.end_line, r2.end_line
             );
-            // Score should be bitwise identical (within float epsilon)
+            // Decimal numbers are compared with a tiny tolerance
             assert!(
                 (r1.score - r2.score).abs() < 1e-6,
                 "Result {}: scores should match exactly: {} vs {}",
@@ -1210,23 +1162,13 @@ mod tests {
         }
     }
 
-    // ST-0490B: Self-Contained M1 Acceptance Test
-    //
-    // This test validates that semantic search reliably finds correct files
-    // for real "where is X" queries. The test is fully self-contained:
-    // it builds its own index in a temp directory, then runs acceptance queries.
-    //
-    // Expected file locations (using ends_with matching):
-    // 1. "SemanticSearchService" -> service.rs
-    // 2. "build_index" -> service.rs
-    // 3. "SemanticSearchRequest" -> messages.rs
-    // 4. "SemanticSearchResults" -> messages.rs
-    // 5. "SearchScope" -> messages.rs
-    // 6. "SearchOptions" -> messages.rs
-    // 7. "fetch_candidates" -> database.rs
-    // 8. "vectorize_text" -> vectorizer.rs
-    // 9. "format_snippet" -> service.rs
-    // 10. "SemanticIndexRequest" -> messages.rs
+    /// Searches for names from the code of TalkOS find the file they are in.
+    ///
+    /// The test builds an index of this repository in a temporary folder. Then it
+    /// asks for 10 names, and at least 7 have to have their file among the first 5
+    /// results. The list of names and files is `acceptance_queries` below.
+    ///
+    /// It takes long, so it only runs when asked for.
     #[test]
     #[ignore] // Ignored by default - run manually with: cargo test -- --ignored
     fn test_m1_acceptance_repo_docs_search() {
@@ -1238,9 +1180,9 @@ mod tests {
         let temp_dir = TempDir::new().expect("Failed to create temp directory");
         let temp_db_path = temp_dir.path().join("semantic_search.sqlite");
 
-        // Use TestDbPathGuard to manage environment variable (cleans up on drop, even on panic)
-        // Note: TestDbPathGuard is in #[cfg(test)] in database.rs, so we access it directly
-        // from within our test module
+        // The guard points TalkOS to this database through an environment
+        // variable, and puts that back when it goes out of use, also after a
+        // panic.
         use crate::core::semantic_search::database::tests::TestDbPathGuard;
         let _guard = TestDbPathGuard::new(&temp_db_path);
 
@@ -1394,3 +1336,5 @@ mod tests {
         );
     }
 }
+
+// END OF FILE

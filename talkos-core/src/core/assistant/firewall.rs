@@ -1,8 +1,18 @@
-//! "Turn on my firewall", and off again, and whether it is on. Everything else
-//! that is asked about it is answered elsewhere.
-//!
-//! On is the safe way, so it happens at once. Only where other computers reach
-//! something here today is that said first, because it would stop.
+// ============================================================================
+// File: talkos-core/src/core/assistant/firewall.rs
+// Module: Firewall (assistant)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// "Turn on my firewall", and off again, and whether it is on. Everything else
+// that is asked about it is answered elsewhere.
+//
+//   - Tool: ufw, the firewall that Ubuntu comes with. When it is missing, it
+//     is installed first. Where firewalld runs, Paco leaves things alone.
+//   - On is the safe way, so it happens at once. Only where other computers
+//     reach something here today is that said first, because it would stop.
+//   - Off is asked about first, and both have a way back.
+// ============================================================================
 
 use super::again::CHATTER;
 use super::engine::{Assistant, OnProgress, Session};
@@ -10,22 +20,32 @@ use super::reply::Reply;
 use crate::core::exec::plan::{Plan, Undo};
 use crate::t;
 
+/// What the buttons say for the person. `understand` reads each of them.
 const ON: &str = "turn the firewall on";
 const KEEP_OPEN: &str = "turn the firewall on and keep that open";
 const CLOSE_ALL: &str = "turn the firewall on and close everything";
 const OFF: &str = "turn the firewall off";
 
+/// What someone wants from the firewall.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Wish {
     On,
-    /// They know what others can reach, and it stays that way.
+    /// On, with what others can reach today still open. They were told what
+    /// that is.
     KeepOpen,
+    /// On, and nothing can be reached from outside any more.
     CloseAll,
     Off,
     /// They only want to know.
     IsIt,
 }
 
+// ============================================================================
+// Public API: Reading the Request
+// ============================================================================
+
+/// Reads a request about the firewall. Returns None for everything that is not
+/// plainly on, off or "is it on".
 pub(super) fn understand(text: &str) -> Option<Wish> {
     let low = text.trim().to_lowercase().replace('\u{2019}', "'");
     match low.as_str() {
@@ -42,7 +62,7 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     if !has(&["firewall", "ufw"]) || words.len() > 10 {
         return None;
     }
-    // Each word of it says that this is all they ask.
+    // When each word of it is one of these, this is all they ask.
     let asks = [
         "is",
         "my",
@@ -86,7 +106,12 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     }
 }
 
-/// Each line as "name=value", and then what listens.
+// ============================================================================
+// Internal Helpers: How It Is Now
+// ============================================================================
+
+/// The commands that look at the firewall. Each line is "name=value", and then
+/// come the ports that programs listen on.
 const LOOK: &str = r#"echo "there=$(ls /usr/sbin/ufw 2>/dev/null)"
 grep -hs '^ENABLED' /etc/ufw/ufw.conf
 echo "other=$(systemctl is-active firewalld 2>/dev/null)"
@@ -95,17 +120,21 @@ ss -H -lnt 2>/dev/null"#;
 const TURN_ON: &str = "sudo ufw --force enable";
 const TURN_OFF: &str = "sudo ufw disable";
 
+/// What `LOOK` found.
 #[derive(Debug, PartialEq, Eq)]
 struct Found {
+    /// The program ufw is installed.
     there: bool,
+    /// It is set to be on.
     on: bool,
-    /// Another one looks after this computer.
+    /// Another firewall (firewalld) looks after this computer.
     other: bool,
-    /// The doors that other computers can knock at.
+    /// The ports that other computers can knock at, sorted, each one once.
     open: Vec<u16>,
 }
 
 impl Found {
+    /// Reads what `LOOK` printed.
     fn read(said: &str) -> Self {
         let is = |line: &str| said.lines().any(|l| l.trim().eq_ignore_ascii_case(line));
         let mut open: Vec<u16> = said.lines().filter_map(open_to_others).collect();
@@ -119,7 +148,7 @@ impl Found {
         }
     }
 
-    /// "remote login (SSH) and a website"
+    /// Returns the open ports in words: "remote login (SSH) and a website".
     fn in_words(&self) -> String {
         let names: Vec<String> = self.open.iter().map(|port| name_of(*port)).collect();
         match names.split_last() {
@@ -132,7 +161,10 @@ impl Found {
     }
 }
 
-/// "LISTEN 0 128 0.0.0.0:22 0.0.0.0:*"
+/// Returns the port when other computers can reach it, or None.
+///
+/// `line` comes from `ss`: "LISTEN 0 128 0.0.0.0:22 0.0.0.0:*". An address
+/// that only this computer itself can use doesn't count.
 fn open_to_others(line: &str) -> Option<u16> {
     let local = line.strip_prefix("LISTEN")?.split_whitespace().nth(2)?;
     let (address, port) = local.rsplit_once(':')?;
@@ -140,6 +172,7 @@ fn open_to_others(line: &str) -> Option<u16> {
     port.parse().ok().filter(|_| !at_home)
 }
 
+/// Returns what a port is usually for, in words, or its number.
 fn name_of(port: u16) -> String {
     let name = match port {
         22 => t!("firewall.ssh"),
@@ -152,7 +185,13 @@ fn name_of(port: u16) -> String {
     name.to_string()
 }
 
+// ============================================================================
+// Integration Points: The Assistant
+// ============================================================================
+
 impl Assistant {
+    /// Carries out `wish`: answers how it is, or proposes the commands. What
+    /// runs goes through the same checks as any other plan.
     pub(super) fn firewall(
         &mut self,
         session: &mut Session,
@@ -223,10 +262,16 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Proves that orders, buttons and questions are told apart, and that other
+    /// sentences are left alone.
     #[test]
     fn an_order_is_told_from_a_question() {
         for (said, wish) in [
@@ -256,6 +301,8 @@ mod tests {
         }
     }
 
+    /// Proves that a port only counts as open when others can reach it, and
+    /// that ufw and firewalld are told apart.
     #[test]
     fn what_others_reach_is_told_apart_from_the_rest() {
         let found = Found::read(
@@ -272,3 +319,5 @@ mod tests {
         assert!(!found.there && found.other);
     }
 }
+
+// END OF FILE

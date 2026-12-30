@@ -1,26 +1,42 @@
-//! The door that every command goes through, right before it starts.
-//!
-//! Whatever was judged, asked and agreed to before, this is the last look, and
-//! it can't be left out: what starts Bash here and what opens a terminal with a
-//! command in it take a [`Checked`], and only this file makes one.
+// ============================================================================
+// File: talkos-core/src/core/exec/door.rs
+// Module: The Door (last check before a command starts)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// The door that every command goes through, right before it starts.
+//
+//   - Whatever was judged, asked and agreed to before, this is the last look:
+//     does the command take something away that must stay? floor.rs knows
+//     what that is.
+//   - It can't be left out. What starts Bash here and what opens a terminal
+//     with a command in it take a `Checked`, and only this file makes one.
+// ============================================================================
 
 use super::floor::{self, Fallen};
 use std::path::Path;
 
 /// A command that may start.
+///
+/// The field is private, so no other file can build one of these. Whoever has
+/// one knows that `check` was asked.
 #[derive(Debug)]
 pub struct Checked<'a> {
     command: &'a str,
 }
 
 impl<'a> Checked<'a> {
+    /// Returns the command line itself.
     pub fn command(&self) -> &'a str {
         self.command
     }
 }
 
+/// Takes the last look at `command`, which will start in the folder `cwd`.
+/// Returns it as `Checked`, or what it would take away.
+///
 /// `agreed` is for someone who typed it, was told which folder goes, and said
-/// yes.
+/// yes. Then nothing is refused.
 pub fn check<'a>(
     command: &'a str,
     cwd: &Path,
@@ -41,6 +57,7 @@ mod tests {
     use std::collections::BTreeSet;
     use std::path::PathBuf;
 
+    /// Adds every Rust file below `folder` to `into`.
     fn sources(folder: PathBuf, into: &mut Vec<PathBuf>) {
         for one in std::fs::read_dir(folder).unwrap().flatten() {
             match one.path() {
@@ -92,6 +109,8 @@ mod tests {
         let mut found = BTreeSet::new();
         for path in all {
             let code = std::fs::read_to_string(&path).unwrap();
+            // The two halves are put together here, so that this file does not
+            // contain the text that it looks for.
             let starts = ["\"bash\"", "\"sh\"", "\"/bin/sh\"", "\"/bin/bash\""]
                 .iter()
                 .any(|shell| code.contains(&["Command::new(", shell].concat()));
@@ -112,3 +131,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

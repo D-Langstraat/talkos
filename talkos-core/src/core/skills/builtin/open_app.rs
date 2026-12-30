@@ -1,7 +1,15 @@
-//! Skill `open_app`: start an installed application by its everyday name.
-//!
-//! The name is matched against the applications installed on this computer.
-//! Nothing the user says is ever run as a command.
+// ============================================================================
+// File: talkos-core/src/core/skills/builtin/open_app.rs
+// Module: Built-in Skill: Open App
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Starts an installed application by its everyday name, like "the browser".
+// Pages of the system settings can be opened by their name too.
+//
+// The name is matched against the applications installed on this computer.
+// Nothing the user says is ever run as a command.
+// ============================================================================
 
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -12,21 +20,28 @@ use crate::core::exec::runner::{BashRunner, Runner};
 use crate::core::paths;
 use crate::core::skills::skill::{SkillBackend, SkillResult};
 
+/// The skill that opens applications. The runner is what starts the command;
+/// tests put one in its place that only notes it.
 pub struct OpenAppSkill {
     runner: Arc<dyn Runner>,
 }
 
 impl Default for OpenAppSkill {
+    /// Returns the skill with a runner that really starts things.
     fn default() -> Self {
         Self::new(Arc::new(BashRunner))
     }
 }
 
 impl OpenAppSkill {
+    /// Returns the skill with the given runner.
     pub fn new(runner: Arc<dyn Runner>) -> Self {
         Self { runner }
     }
 
+    /// Starts what `said` means and says how it went. `installed` is the list
+    /// of applications to choose from. If the name fits several, it asks which
+    /// one, and that counts as an error because nothing was opened.
     fn open(&self, said: &str, installed: &[apps::App]) -> SkillResult {
         let (label, command) = match apps::find(installed, said) {
             apps::Found::One(app) => (app.name.clone(), apps::launch_command(&app)),
@@ -48,6 +63,7 @@ impl OpenAppSkill {
                 }
             }
         };
+        // The command only starts the application, so ten seconds are plenty.
         let outcome = self
             .runner
             .run(&command, &paths::home_dir(), Duration::from_secs(10));
@@ -62,10 +78,13 @@ impl OpenAppSkill {
 }
 
 impl SkillBackend for OpenAppSkill {
+    /// Returns the fixed name of this skill.
     fn id(&self) -> &'static str {
         "open_app"
     }
 
+    /// Reads the name from "app", "name" or "raw", in this order, and opens it.
+    /// Without a name it asks for one.
     fn execute(&self, args: Value) -> SkillResult {
         let said = ["app", "name", "raw"]
             .iter()
@@ -83,6 +102,8 @@ mod tests {
     use super::*;
     use crate::core::exec::runner::DryRunner;
 
+    /// A known name is started, and text that looks like a shell command starts
+    /// nothing.
     #[test]
     fn starts_only_what_is_installed() {
         let runner = Arc::new(DryRunner::default());
@@ -98,6 +119,7 @@ mod tests {
         assert_eq!(runner.commands().len(), 1);
     }
 
+    /// A name that fits two applications gives a question with both names.
     #[test]
     fn asks_when_the_name_fits_two() {
         let skill = OpenAppSkill::new(Arc::new(DryRunner::default()));
@@ -108,3 +130,5 @@ mod tests {
             .contains("LibreOffice Calc, LibreOffice Writer"));
     }
 }
+
+// END OF FILE

@@ -4,28 +4,21 @@
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
-// Character-specific canonical facts that differentiate characters.
+// Holds the fixed answers of one character: facts that define who a character
+// IS, not what TalkOS is.
 //
-// Definition:
-//   Facts that define who a character IS, not what TalkOS is.
-//
-// Examples:
-//   - "How much do you like tacos?"
-//     -> Paco: enthusiastic
-//     -> Maria: dismissive
-//     -> Cortex: irrelevant
-//
-//   - "What's your favorite color?"
-//     -> Different per character
+// Example:
+//   "How much do you like tacos?" can have another answer for every
+//   character. Paco is the only character that is built in now.
 //
 // Storage:
-//   - Phase 1 (now): Rust-defined, hardcoded
-//   - Phase 2 (future): SQL-backed overrides for custom characters
+//   - This file only holds and finds the facts. Those of Paco are in
+//     lang/en/paco.toml and are put in by character_canon_paco.rs.
+//   - Nothing is read from the memory database.
 //
 // Design:
-//   - Character canon NEVER contradicts OS canon
-//   - Personality-specific stable facts
-//   - Deterministic responses (same question = same answer)
+//   - The OS canon (Layer 1) is asked first, so nothing here can override it.
+//   - Deterministic responses (same question = same answer).
 // ============================================================================
 
 use super::matcher::AliasMatcher;
@@ -50,6 +43,8 @@ pub struct CharacterCanon {
 
 impl CharacterCanon {
     /// Create an empty character canon
+    ///
+    /// `resolve` finds nothing until facts are added.
     pub fn new() -> Self {
         Self {
             facts: HashMap::new(),
@@ -60,12 +55,17 @@ impl CharacterCanon {
     /// Add a canonical fact for this character
     ///
     /// The question is normalized before storage.
+    ///
+    /// A fact that is already there for the same question is replaced.
     pub fn add_fact(&mut self, question: &str, answer: &str) {
         let normalized = super::matcher::normalize(question);
         self.facts.insert(normalized, answer.to_string());
     }
 
     /// Add an alias mapping for character-specific questions
+    ///
+    /// `alias` is another way to ask, `canonical` the question of the fact that
+    /// it leads to.
     pub fn add_alias(&mut self, alias: &str, canonical: &str) {
         self.aliases.add_alias(alias, canonical);
     }
@@ -83,12 +83,15 @@ impl CharacterCanon {
     }
 
     /// Check if this character has a canon response for a question
+    ///
+    /// Returns true if there is one. The answer itself comes from `resolve`.
     pub fn contains(&self, question: &str) -> bool {
         let canonical_question = self.aliases.resolve(question);
         self.facts.contains_key(&canonical_question)
     }
 
-    /// Every fact with the questions that lead to it.
+    /// Returns every fact as (question, answer, other ways to ask it), in no
+    /// particular order.
     pub fn entries(&self) -> impl Iterator<Item = (&str, &str, Vec<&str>)> {
         self.facts.iter().map(|(question, answer)| {
             (
@@ -100,6 +103,8 @@ impl CharacterCanon {
     }
 
     /// Get all canonical questions this character can answer
+    ///
+    /// They are normalized and sorted by the alphabet.
     pub fn list_questions(&self) -> Vec<String> {
         let mut questions: Vec<String> = self.facts.keys().cloned().collect();
         questions.sort();
@@ -108,6 +113,7 @@ impl CharacterCanon {
 }
 
 impl Default for CharacterCanon {
+    /// The same as `new`, for code that asks for a default value.
     fn default() -> Self {
         Self::new()
     }
@@ -121,6 +127,8 @@ impl Default for CharacterCanon {
 mod tests {
     use super::*;
 
+    /// A fact is found with other capitals and a question mark, and an unknown
+    /// question gives None.
     #[test]
     fn test_character_canon_basic() {
         let mut canon = CharacterCanon::new();
@@ -140,6 +148,7 @@ mod tests {
         assert!(canon.resolve("what is your favorite color").is_none());
     }
 
+    /// Every way to ask leads to the same answer.
     #[test]
     fn test_character_canon_aliases() {
         let mut canon = CharacterCanon::new();
@@ -163,6 +172,7 @@ mod tests {
         assert_eq!(answer2, answer3);
     }
 
+    /// The same question has another answer in the canon of another character.
     #[test]
     fn test_different_characters_different_answers() {
         // Paco loves tacos
@@ -188,6 +198,4 @@ mod tests {
     }
 }
 
-// ============================================================================
 // END OF FILE
-// ============================================================================

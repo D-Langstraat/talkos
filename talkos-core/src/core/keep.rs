@@ -1,9 +1,19 @@
-//! Files that hold something of theirs change whole or not at all. A full disk,
-//! a power cut or a crash halfway leaves the old one as it was.
-//!
-//! And one that can't be read any more isn't taken for an empty one, because
-//! the next thing kept would write over it. It is set aside, and they hear of
-//! it.
+// ============================================================================
+// File: talkos-core/src/core/keep.rs
+// Module: Safe File Writing
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Writes and reads files that hold something of the user.
+//
+//   - A file changes whole or not at all. A full disk, a power cut or a crash
+//     halfway leaves the old one as it was.
+//   - A file that can not be read any more is not taken for an empty one,
+//     because the next thing kept would write over it. It is set aside under
+//     another name, and the assistant tells the user about it.
+//   - Used by: the lists and stores of TalkOS, and edits of the user's own
+//     files, like undo.
+// ============================================================================
 
 use serde::de::DeserializeOwned;
 use std::io::{ErrorKind, Write};
@@ -17,20 +27,33 @@ pub const UNREADABLE: &str = ".unreadable";
 /// The new one while it is being written, right beside the old one.
 pub const NEW: &str = ".new";
 
+// The files that were set aside and that the user has not heard of yet. It is
+// one list for the whole program, so a lock guards it.
 static SET_ASIDE: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 /// Those that were set aside since the last look.
+///
+/// The list is empty afterwards, so each file is reported once.
 pub fn set_aside() -> Vec<PathBuf> {
+    // If another thread crashed while it held the lock, Rust marks the lock as
+    // broken. The list itself is still good, so it is used anyway.
     std::mem::take(&mut *SET_ASIDE.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
 /// Put this in the file, for nobody but its owner. One that is there keeps the
 /// rights it has, and a link stays a link.
+///
+/// `path` is the file and `text` its new contents. The error is passed on, and
+/// then the old file is still there.
 pub fn write(path: &Path, text: impl AsRef<[u8]>) -> std::io::Result<()> {
+    // This follows a link to the real file, so the link itself is not replaced.
     let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let new = beside(&path, NEW);
     let mode = std::fs::metadata(&path).map_or(0o600, |is| is.mode() & 0o777);
     let _ = std::fs::remove_file(&new);
+    // First everything goes into a new file beside the old one. `sync_all`
+    // waits until it is really on the disk. Only then does `rename` put it in
+    // place, and that is one single step.
     let whole = || {
         let mut file = std::fs::OpenOptions::new()
             .create_new(true)
@@ -48,6 +71,8 @@ pub fn write(path: &Path, text: impl AsRef<[u8]>) -> std::io::Result<()> {
 }
 
 /// The same for a list of ours, in a folder that only they can enter.
+///
+/// The folder is created if it is not there. The error comes back as text.
 pub fn write_ours(path: &Path, text: impl AsRef<[u8]>) -> Result<(), String> {
     if let Some(folder) = path.parent() {
         super::paths::create_private_dir(folder).map_err(|e| e.to_string())?;
@@ -55,7 +80,11 @@ pub fn write_ours(path: &Path, text: impl AsRef<[u8]>) -> Result<(), String> {
     write(path, text).map_err(|e| e.to_string())
 }
 
-/// What is kept in there, and nothing when nothing was kept yet.
+/// Reads a JSON file and returns what is kept in it.
+///
+/// Without a file it returns the empty value of its type. A file that is there
+/// but can not be read gives the empty value too, and is set aside first (see
+/// `set_aside`).
 pub fn read<T: DeserializeOwned + Default>(path: &Path) -> T {
     let why = match std::fs::read_to_string(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => return T::default(),
@@ -74,6 +103,7 @@ pub fn read<T: DeserializeOwned + Default>(path: &Path) -> T {
     T::default()
 }
 
+/// Returns the path with `ending` added to the file name, in the same folder.
 fn beside(path: &Path, ending: &str) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(ending);
@@ -84,6 +114,8 @@ fn beside(path: &Path, ending: &str) -> PathBuf {
 mod tests {
     use super::*;
 
+    /// A written file is private, keeps its rights and its link, and stays as
+    /// it was when writing fails.
     #[test]
     fn a_file_changes_whole_or_not_at_all() {
         let dir = tempfile::tempdir().unwrap();
@@ -105,6 +137,8 @@ mod tests {
         assert!(!dir.path().join("full.new").exists());
     }
 
+    /// A broken file gives an empty list, and its text is still there under
+    /// another name after the next write.
     #[test]
     fn what_cannot_be_read_is_set_aside_and_not_lost() {
         let dir = tempfile::tempdir().unwrap();
@@ -118,3 +152,5 @@ mod tests {
         assert!(set_aside().contains(&aside));
     }
 }
+
+// END OF FILE

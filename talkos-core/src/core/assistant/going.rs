@@ -1,6 +1,16 @@
-//! "Always log out without asking": the question before the computer goes away
-//! can stop, for each way on its own. It still comes when something would be
-//! cut off, and when it was me who guessed that this is what was meant.
+// ============================================================================
+// File: talkos-core/src/core/assistant/going.rs
+// Module: Going Without Asking (assistant)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// "Always log out without asking": the question before the computer goes away
+// can stop, for logging out, restarting and shutting down each on its own.
+//
+//   - Kept: as one of the things that may always happen (exec/always.rs).
+//   - It still comes when something would be cut off, in a private chat, and
+//     when it was Paco who guessed that this is what was meant.
+// ============================================================================
 
 use super::engine::Assistant;
 use super::reply::Reply;
@@ -8,7 +18,8 @@ use crate::core::desktop::PowerAction;
 use crate::core::exec::always;
 use crate::t;
 
-/// The button beside "yes" and "no".
+/// Returns the words for the button "always" beside "yes" and "no", or None for
+/// an action that has none.
 pub(super) fn label(action: PowerAction) -> Option<&'static str> {
     match action {
         PowerAction::LogOut => Some(t!("going.always_log_out")),
@@ -18,7 +29,8 @@ pub(super) fn label(action: PowerAction) -> Option<&'static str> {
     }
 }
 
-/// Which one, and whether it asks from now on.
+/// Reads which action is meant and whether Paco asks before it from now on.
+/// None when the sentence is about something else or only about this one time.
 pub(super) fn understand(text: &str) -> Option<(PowerAction, bool)> {
     let low = text.to_lowercase().replace(['\u{2019}', '\''], "");
     let low = low
@@ -46,9 +58,13 @@ pub(super) fn understand(text: &str) -> Option<(PowerAction, bool)> {
     ]
     .into_iter()
     .filter(|(said, _)| *said);
+    // Exactly one of the three has to be named. With two of them it isn't clear
+    // which one is meant.
     let (Some((_, action)), None) = (which.next(), which.next()) else {
         return None;
     };
+    // Every word has to be one of these. "Always restart the music player" has
+    // other words in it and is about something else.
     const SAYS: &[&str] = &[
         "always",
         "never",
@@ -140,7 +156,8 @@ pub(super) fn understand(text: &str) -> Option<(PowerAction, bool)> {
 }
 
 impl Assistant {
-    /// Whether it was allowed, asked for by the person themselves, and cuts
+    /// Returns whether this may happen without a question: it was allowed, asked
+    /// for by the person themselves in a chat that isn't private, and it cuts
     /// nothing off.
     pub(super) fn may_just_go(&self, action: PowerAction) -> bool {
         let guessed = self.stood_for.is_some();
@@ -151,6 +168,8 @@ impl Assistant {
             && self.what_installs().is_none()
     }
 
+    /// Keeps whether Paco asks before this action from now on, and returns the
+    /// answer.
     pub(super) fn go_without_asking(&mut self, action: PowerAction, asks: bool) -> Reply {
         let Some(one) = always::going(action) else {
             return Reply::sorry(t!("going.i_ask_again", what = action.describe()));
@@ -168,10 +187,16 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Proves that only a sentence that says "always" or the like changes the
+    /// question, and that one about this time doesn't.
     #[test]
     fn it_has_to_say_that_it_lasts() {
         let read = |text: &str| understand(text);
@@ -201,3 +226,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

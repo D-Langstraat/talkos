@@ -1,29 +1,18 @@
 // ============================================================================
 // File: talkos-core/src/core/ai_router/args.rs
-// Module: Semantic Argument Extraction
+// Module: Argument Extraction (earlier version, not in the build)
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
-// This module converts natural-language user text into structured JSON
-// arguments for specific skills.
+// Turns what the user typed into the JSON arguments of a skill, for example
+// "open chrome" into { "app": "chrome" }.
 //
-// It is the bridge between:
-//
-//   - "I think this is a call to system.open_app"
-//
-// and a fully-formed, machine-usable instruction:
-//
-//   - { "app": "chrome" }
-//
-// The goal is to keep extraction:
-//   - deterministic
-//   - lightweight (no external models)
-//   - easy to extend as more skills appear
-//
-// NOTE:
-//   This module does NOT decide *which* skill to call. That is the job of
-//   the semantic router (embedding.rs) and rule-based logic in
-//   core/inference_router.rs. This module only fills in the "args" JSON.
+//   - Status: this file is not compiled. ai_router/mod.rs does not list it,
+//     and InferenceRouter uses arg_extract.rs, which does the same job.
+//   - By rules only: the same text always gives the same result, and no model
+//     is needed.
+//   - Limit: it does not decide which skill to call. That is up to the
+//     scoring in embedding.rs and the rules in core/inference_router.rs.
 // ============================================================================
 
 use serde_json::{json, Value};
@@ -72,6 +61,8 @@ pub fn extract_for_skill(skill_id: &str, user_text: &str) -> Option<ArgExtractio
 // Extractors: system.open_app
 // ============================================================================
 
+/// Reads the app name for system.open_app. Returns None when no verb with
+/// something after it is found and the text is not a single word.
 fn extract_open_app(text: &str) -> Option<ArgExtraction> {
     // Strategy:
     //   1) Lowercase for matching verbs
@@ -87,6 +78,8 @@ fn extract_open_app(text: &str) -> Option<ArgExtraction> {
     let lower = text.to_lowercase();
     let verbs = ["open", "launch", "start", "run"];
 
+    // The first verb in this list that is in the text and has something after
+    // it wins, not the first one in the text.
     for verb in &verbs {
         if let Some(idx) = lower.find(verb) {
             let after = text[idx + verb.len()..].trim();
@@ -134,6 +127,8 @@ fn extract_open_app(text: &str) -> Option<ArgExtraction> {
 // Extractors: system.list_dir
 // ============================================================================
 
+/// Reads the path for system.list_dir. Always returns something: without a path
+/// in the text it is the current folder, with a low confidence.
 fn extract_list_dir(text: &str) -> Option<ArgExtraction> {
     // Strategy:
     //   1) If there is a quoted path ("C:\Foo Bar"), use that
@@ -193,6 +188,8 @@ fn extract_list_dir(text: &str) -> Option<ArgExtraction> {
 // Extractors: user.weather
 // ============================================================================
 
+/// Passes the whole question on for user.weather. An empty text gives an empty
+/// query with a lower confidence.
 fn extract_weather(text: &str) -> Option<ArgExtraction> {
     // For now, the weather skill accepts a free-form query.
     // We just forward the full user text.
@@ -215,6 +212,7 @@ fn extract_weather(text: &str) -> Option<ArgExtraction> {
 // Extractors: system.time_now
 // ============================================================================
 
+/// Returns empty arguments for system.time_now, whatever the text says.
 fn extract_time_now(_text: &str) -> Option<ArgExtraction> {
     // Time skill does not require any arguments.
     Some(ArgExtraction {
@@ -227,6 +225,7 @@ fn extract_time_now(_text: &str) -> Option<ArgExtraction> {
 // Extractors: system.memory_dump
 // ============================================================================
 
+/// Returns empty arguments for system.memory_dump, whatever the text says.
 fn extract_memory_dump(_text: &str) -> Option<ArgExtraction> {
     // Memory dump is a pure diagnostic call with no parameters.
     Some(ArgExtraction {
@@ -239,6 +238,8 @@ fn extract_memory_dump(_text: &str) -> Option<ArgExtraction> {
 // Extractors: user.calc
 // ============================================================================
 
+/// Reads the expression for user.calc: the text without a leading "calculate",
+/// "what is" and so on. Returns None when nothing is left.
 fn extract_calc(text: &str) -> Option<ArgExtraction> {
     // Strategy:
     //   1) Remove leading "calculate", "calc", "compute", "evaluate", "what is"
@@ -280,6 +281,4 @@ fn extract_calc(text: &str) -> Option<ArgExtraction> {
     })
 }
 
-// ============================================================================
 // END OF FILE
-// ============================================================================

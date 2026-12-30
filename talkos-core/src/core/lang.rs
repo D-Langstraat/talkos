@@ -1,16 +1,21 @@
-//! What TalkOS says, in the language of the person.
-//!
-//! Every sentence has a key, and one file per language holds the words:
-//! `lang/en/says.toml`. English is the first and the fallback, so a language can
-//! be added a sentence at a time. A sentence stays whole, with `{slots}` for what
-//! changes: other languages put the words in another order.
-//!
-//! ```ignore
-//! t!("clock.gone")
-//! t!("files.found", count = 3, folder = name)
-//! ```
-//!
-//! With a `count`, an entry can have one text for each kind of number.
+// ============================================================================
+// File: talkos-core/src/core/lang.rs
+// Module: Languages
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Holds what TalkOS says, in the language of the user.
+//
+//   - Every sentence has a key, and one file per language holds the words:
+//     `lang/en/says.toml`. The files are built into the program.
+//   - English is the first and the fallback, so a language can be added a
+//     sentence at a time. It is the only one that is there now.
+//   - A sentence stays whole, with `{slots}` for what changes, because other
+//     languages put the words in another order.
+//   - The rest of the code uses the macro `t!`, for example
+//     t!("clock.gone") or t!("files.found", count = 3, folder = name).
+//   - With a `count`, an entry can have one text for each kind of number.
+// ============================================================================
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -37,11 +42,13 @@ const LANGUAGES: &[Language] = &[Language {
     system: include_str!("../../lang/en/system.toml"),
     paco: include_str!("../../lang/en/paco.toml"),
 }];
+/// The file with the English sentences.
 pub(crate) const ENGLISH: &str = include_str!("../../lang/en/says.toml");
 
 /// Which one is spoken now, as a place in [`LANGUAGES`].
 static NOW: AtomicUsize = AtomicUsize::new(0);
 
+/// What can stand under one key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Entry {
     Same(String),
@@ -51,9 +58,18 @@ enum Entry {
     List(Vec<String>),
 }
 
+// All sentences of one language, by their full key like "clock.gone".
 type Texts = HashMap<String, Entry>;
 
+// ============================================================================
+// Initialization
+// ============================================================================
+
+/// Reads a language file into one flat list. A file that can not be read gives
+/// an empty list and a line in the log.
 fn read(file: &str) -> Texts {
+    /// Goes through one table of the file and the tables in it. `under` is the
+    /// key of the table, and what is found goes into `all`.
     fn walk(under: &str, table: &toml::Table, all: &mut Texts) {
         for (name, value) in table {
             let key = match under {
@@ -64,6 +80,9 @@ fn read(file: &str) -> Texts {
                 toml::Value::String(text) => {
                     all.insert(key, Entry::Same(text.clone()));
                 }
+                // A table with the entry "other" is one sentence with a text
+                // for each kind of number. Any other table is just a part of
+                // the file.
                 toml::Value::Table(inner) if inner.contains_key("other") => {
                     let kinds = inner
                         .iter()
@@ -88,10 +107,16 @@ fn read(file: &str) -> Texts {
     all
 }
 
+/// Returns the sentences of all languages, in the order of `LANGUAGES`. They
+/// are read at the first call.
 fn languages() -> &'static Vec<Texts> {
     static ALL: OnceLock<Vec<Texts>> = OnceLock::new();
     ALL.get_or_init(|| LANGUAGES.iter().map(|l| read(l.says)).collect())
 }
+
+// ============================================================================
+// Public API: Which Language
+// ============================================================================
 
 /// Speak this one from now on: "es", or "es_MX.UTF-8" as the system says it.
 /// False when there is no file for it, and then nothing changes.
@@ -104,7 +129,11 @@ pub fn speak(language: &str) -> bool {
     found.is_some()
 }
 
-/// What the person chose, or as the system is set when that is empty.
+/// Speaks the language that the user chose, or the one of the system when
+/// `chosen` is empty.
+///
+/// Returns false when there is no file for the chosen one. For a system
+/// language that is not there, English is taken.
 pub fn follow(chosen: &str) -> bool {
     if !chosen.is_empty() {
         return speak(chosen);
@@ -125,7 +154,13 @@ pub fn spoken() -> &'static str {
     LANGUAGES[NOW.load(Ordering::Relaxed)].name
 }
 
+// ============================================================================
+// Internal Helpers: Finding a Sentence
+// ============================================================================
+
 /// Which text a number takes. English and Spanish know one and more.
+///
+/// `count` is the number as text, and the result is the name of the entry.
 fn kind(language: &str, count: &str) -> &'static str {
     match (language, count) {
         ("en" | "es", "1") => "one",
@@ -133,6 +168,9 @@ fn kind(language: &str, count: &str) -> &'static str {
     }
 }
 
+/// Returns the text for a key, in the language now or else in English. With a
+/// `count` it takes the text for that number. A key that is not there gives
+/// "..." and a line in the log.
 fn find(key: &str, count: Option<&str>) -> &'static str {
     let pick = |at: usize| match languages()[at].get(key)? {
         Entry::Same(text) => Some(text.as_str()),
@@ -156,13 +194,17 @@ fn find(key: &str, count: Option<&str>) -> &'static str {
     }
 }
 
+// ============================================================================
+// Public API: Texts
+// ============================================================================
+
 /// A text that never changes. Use it through [`t!`](crate::t).
 pub fn text(key: &str) -> &'static str {
     find(key, None)
 }
 
-/// The text of one thing from a list in the code, by its English name there:
-/// `named("holds", "memory.db")` is `holds.memory_db`.
+/// Returns all sentences of the language now, with their slots unfilled. The
+/// tests use it to check something for every sentence.
 #[cfg(test)]
 pub(crate) fn every_sentence() -> Vec<String> {
     let texts = languages()[NOW.load(Ordering::Relaxed)].values();
@@ -175,6 +217,8 @@ pub(crate) fn every_sentence() -> Vec<String> {
         .collect()
 }
 
+/// The text of one thing from a list in the code, by its English name there:
+/// `named("holds", "memory.db")` is `holds.memory_db`.
 pub fn named(part: &str, name: &str) -> &'static str {
     text(&key_of(part, name))
 }
@@ -184,6 +228,8 @@ pub fn named_in_english(part: &str, name: &str) -> &'static str {
     english(&key_of(part, name))
 }
 
+/// Makes the key for a name: small letters, no apostrophes, and "_" for
+/// everything else that is no letter or digit.
 fn key_of(part: &str, name: &str) -> String {
     let words = name.to_lowercase().replace('\'', "");
     let words = words.split(|c: char| !c.is_ascii_alphanumeric());
@@ -205,6 +251,8 @@ pub fn other_ways(request: &str) -> &'static [String] {
 }
 
 /// The English text, whatever is spoken.
+///
+/// Returns "" if the key is not there, or if it has more than one text.
 pub fn english(key: &str) -> &'static str {
     match languages()[0].get(key) {
         Some(Entry::Same(text)) => text,
@@ -213,12 +261,18 @@ pub fn english(key: &str) -> &'static str {
 }
 
 /// A text with its slots filled. Use it through [`t!`](crate::t).
+///
+/// `slots` holds the name and the value of each slot. The one called "count"
+/// also decides which text is taken.
 pub fn fill(key: &str, slots: &[(&str, String)]) -> String {
     let count = slots.iter().find(|(name, _)| *name == "count");
     put_in(find(key, count.map(|(_, n)| n.as_str())), slots)
 }
 
 /// Texts to choose from, like the greetings.
+///
+/// Returns the list under this key, in the language now or else in English. It
+/// is empty if there is none.
 pub fn list(key: &str) -> &'static [String] {
     let pick = |at: usize| match languages()[at].get(key)? {
         Entry::List(all) => Some(all.as_slice()),
@@ -228,6 +282,10 @@ pub fn list(key: &str) -> &'static [String] {
         .or_else(|| pick(0))
         .unwrap_or_default()
 }
+
+// ============================================================================
+// Public API: Facts
+// ============================================================================
 
 /// A question with its fixed answer.
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -256,6 +314,8 @@ pub fn about_paco() -> Vec<Fact> {
 
 /// The English ones, each with the words of the language now where it has them.
 /// The English questions keep working.
+// `file` is a function and not a file: it picks one of the texts of a language,
+// so both kinds of facts can share this code.
 fn facts(file: fn(&Language) -> &'static str) -> Vec<Fact> {
     let read = |at: usize| -> BTreeMap<String, Fact> {
         toml::from_str(file(&LANGUAGES[at])).unwrap_or_else(|e| {
@@ -281,6 +341,8 @@ fn facts(file: fn(&Language) -> &'static str) -> Vec<Fact> {
 /// What is made of the facts takes a while, so it is made once for a language.
 pub type Made<T> = std::sync::Mutex<BTreeMap<usize, T>>;
 
+/// Returns what `make` gives, for the language that is spoken now. It only runs
+/// the first time for each language, and after that `made` has it.
 pub fn made_once<T: Clone>(made: &Made<T>, make: impl FnOnce() -> T) -> T {
     let now = NOW.load(Ordering::Relaxed);
     let mut made = made.lock().unwrap_or_else(|e| e.into_inner());
@@ -288,6 +350,8 @@ pub fn made_once<T: Clone>(made: &Made<T>, make: impl FnOnce() -> T) -> T {
 }
 
 /// Each slot once, from left to right, so what is put in is never read again.
+///
+/// A slot that nobody filled stays in the text as it is.
 fn put_in(mut text: &str, slots: &[(&str, String)]) -> String {
     let mut all = String::with_capacity(text.len() + 32);
     while let Some(open) = text.find('{') {
@@ -307,6 +371,9 @@ fn put_in(mut text: &str, slots: &[(&str, String)]) -> String {
 }
 
 /// What TalkOS says, by its key in the language file.
+///
+/// The first form takes a key alone and returns the fixed text. The second one
+/// also takes values for the slots and returns a new `String`.
 #[macro_export]
 macro_rules! t {
     ($key:literal) => {
@@ -316,3 +383,5 @@ macro_rules! t {
         $crate::core::lang::fill($key, &[$((stringify!($slot), ($value).to_string())),+])
     };
 }
+
+// END OF FILE

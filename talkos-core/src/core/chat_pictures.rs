@@ -1,8 +1,16 @@
-//! Pictures that somebody put into a chat, kept with the chat.
-//!
-//! A pasted one lies in a folder that is empty after a log out, and one from
-//! their files may move. So the chat has a copy of its own, small enough that
-//! years of them fit. It is deleted with the chat it is in.
+// ============================================================================
+// File: talkos-core/src/core/chat_pictures.rs
+// Module: Chat Pictures (storage)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Keeps a copy of every picture that the user puts into a chat.
+//
+//   - Why a copy: a pasted picture sits in a folder that is emptied at log
+//     out, and one from the user's own files may be moved later.
+//   - Size: the copies are at most WIDE pixels wide, so years of them fit.
+//   - Lifetime: a picture is deleted together with the chat it belongs to.
+// ============================================================================
 
 use super::{paths, stores};
 use std::collections::HashSet;
@@ -16,11 +24,16 @@ pub const WIDE: u32 = 1600;
 /// A new one is written before the message that it belongs to.
 const NEW: Duration = Duration::from_secs(60 * 60);
 
+/// Returns the folder that holds the pictures, inside the TalkOS data folder.
+/// It is not created here.
 pub fn folder() -> PathBuf {
     stores::at(NAME)
 }
 
-/// Write a JPEG file down, for its owner alone.
+/// Saves one picture and returns the path of the new file.
+///
+/// `picture` holds the raw bytes of a JPEG file. If the disk is full or the
+/// folder can not be made, the caller gets the error.
 pub fn keep(picture: &[u8]) -> std::io::Result<PathBuf> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
@@ -28,12 +41,18 @@ pub fn keep(picture: &[u8]) -> std::io::Result<PathBuf> {
     let name = uuid::Uuid::new_v4().simple().to_string();
     let path = folder().join(format!("{name}.jpg"));
     let mut file = std::fs::OpenOptions::new();
+    // 0o600 means only the owner can read or write the file. It is set while
+    // the file is created, so there is no moment when others could open it.
     file.write(true).create_new(true).mode(0o600);
     file.open(&path)?.write_all(picture)?;
     Ok(path)
 }
 
-/// Those of ours that are named in what a message showed.
+/// Finds the kept pictures that a chat message showed.
+///
+/// `things` is the JSON text stored with the message. Only paths that lie
+/// directly in our own folder are returned, so a picture that belongs to the
+/// user is never deleted by mistake. Text that is not JSON gives an empty list.
 pub fn named_in(things: &str) -> Vec<PathBuf> {
     let ours = folder();
     let read: serde_json::Value = serde_json::from_str(things).unwrap_or_default();
@@ -46,13 +65,19 @@ pub fn named_in(things: &str) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Deletes the given files. One that is already gone or can not be deleted is
+/// skipped without an error.
 pub fn delete(pictures: &[PathBuf]) {
     for one in pictures {
         let _ = std::fs::remove_file(one);
     }
 }
 
-/// Delete what no chat has, like after a power cut between the two.
+/// Deletes the kept pictures that no chat has, for example after a power cut
+/// between saving a picture and saving its message.
+///
+/// `still_there` holds the pictures that chats still use. A picture younger
+/// than NEW stays too, because its message may not be written yet.
 pub fn sweep(still_there: &HashSet<PathBuf>) {
     let Ok(all) = std::fs::read_dir(folder()) else {
         return;
@@ -68,3 +93,5 @@ pub fn sweep(still_there: &HashSet<PathBuf>) {
         .collect();
     delete(&gone);
 }
+
+// END OF FILE

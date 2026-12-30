@@ -55,7 +55,8 @@ pub struct OsCanon {
     how: HashMap<String, How>,
 }
 
-/// What comes with a fact that follows the code.
+/// What comes with a fact that follows the code. Such a fact says how TalkOS
+/// works, so a test holds it to the code.
 #[derive(Clone)]
 pub struct How {
     /// Words that questions about it use.
@@ -65,12 +66,16 @@ pub struct How {
 }
 
 impl OsCanon {
-    /// The canon in the language that is spoken now.
+    /// Returns the canon in the language that is spoken now. It is made once for
+    /// each language and copied after that.
     pub fn new() -> Self {
         static MADE: lang::Made<OsCanon> = lang::Made::new(BTreeMap::new());
         lang::made_once(&MADE, Self::of_the_facts)
     }
 
+    /// Makes the canon from the facts in the language files. The first question
+    /// of a fact is the one it is kept under, and the others become aliases. A
+    /// fact without a question is left out.
     fn of_the_facts() -> Self {
         let mut canon = Self {
             facts: HashMap::new(),
@@ -94,7 +99,8 @@ impl OsCanon {
         canon
     }
 
-    /// Every fact with the questions that lead to it.
+    /// Returns every fact as (question, answer, other ways to ask it, what
+    /// checks it), in no particular order.
     pub fn entries(&self) -> impl Iterator<Item = (&str, &str, Vec<&str>, Option<&How>)> {
         self.facts.iter().map(|(question, answer)| {
             (
@@ -119,12 +125,16 @@ impl OsCanon {
     }
 
     /// Check if a question has an OS canon answer
+    ///
+    /// Returns true if there is one. The answer itself comes from `resolve`.
     pub fn contains(&self, question: &str) -> bool {
         let canonical_question = self.aliases.resolve(question);
         self.facts.contains_key(&canonical_question)
     }
 
     /// Get all canonical questions the OS can answer
+    ///
+    /// They are normalized and sorted by the alphabet.
     pub fn list_questions(&self) -> Vec<String> {
         let mut questions: Vec<String> = self.facts.keys().cloned().collect();
         questions.sort();
@@ -133,6 +143,7 @@ impl OsCanon {
 }
 
 impl Default for OsCanon {
+    /// The same as `new`, for code that asks for a default value.
     fn default() -> Self {
         Self::new()
     }
@@ -146,6 +157,7 @@ impl Default for OsCanon {
 mod tests {
     use super::*;
 
+    /// Different ways to ask who made TalkOS lead to its author.
     #[test]
     fn test_os_canon_authorship() {
         let canon = OsCanon::new();
@@ -161,6 +173,7 @@ mod tests {
         assert!(canon.resolve("who built talkos").is_some());
     }
 
+    /// Capitals make no difference.
     #[test]
     fn test_os_canon_case_insensitive() {
         let canon = OsCanon::new();
@@ -171,6 +184,7 @@ mod tests {
         assert!(canon.resolve("who invented talkos").is_some());
     }
 
+    /// The most basic question has its answer.
     #[test]
     fn test_os_canon_what_is_talkos() {
         let canon = OsCanon::new();
@@ -180,6 +194,7 @@ mod tests {
         assert!(answer.unwrap().contains("operating system"));
     }
 
+    /// Questions about anything else are not answered from the canon.
     #[test]
     fn test_os_canon_unknown_question() {
         let canon = OsCanon::new();
@@ -189,6 +204,7 @@ mod tests {
         assert!(canon.resolve("how much do you like tacos").is_none());
     }
 
+    /// The same question always gets the same answer, however it is asked.
     #[test]
     fn test_os_canon_deterministic() {
         let canon = OsCanon::new();
@@ -202,6 +218,7 @@ mod tests {
         assert_eq!(answer2, answer3);
     }
 
+    /// "Talk os" in two words is found like "talkos".
     #[test]
     fn test_os_canon_space_variations() {
         let canon = OsCanon::new();
@@ -222,6 +239,7 @@ mod tests {
         assert_eq!(answer_nospace, answer_withspace);
     }
 
+    /// One question from each of several subjects has an answer.
     #[test]
     fn test_comprehensive_coverage() {
         let canon = OsCanon::new();
@@ -242,6 +260,8 @@ mod tests {
             .is_some());
     }
 
+    /// Questions the way people speak them are found, with polite words and
+    /// contractions.
     #[test]
     fn test_conversational_patterns_via_normalize() {
         let canon = OsCanon::new();
@@ -257,11 +277,12 @@ mod tests {
         assert!(canon.resolve("will you ask before deleting").is_some()); // will you -> stripped, ask before deleting
     }
 
+    /// Questions about access, control, data and ads have an answer.
     #[test]
     fn test_new_expansion_questions() {
         let canon = OsCanon::new();
 
-        // Version 2.8.1 expansion - 22 new questions
+        // One group for each section of the facts.
         // Section 1: Version identity
         assert!(canon.resolve("what version is talkos").is_some());
         assert!(canon.resolve("what version is this").is_some());
@@ -349,3 +370,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

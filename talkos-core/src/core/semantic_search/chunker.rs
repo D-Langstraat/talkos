@@ -2,16 +2,17 @@
 // File: talkos-core/src/core/semantic_search/chunker.rs
 // Module: Semantic Search Chunker
 // ----------------------------------------------------------------------------
-// PURPOSE (ST-0203)
+// PURPOSE
 // --------
-// Line-based chunking with overlap for semantic search indexing.
+// Cuts files into chunks, the pieces that the search index is made of.
 //
-// Features:
-//   - Deterministic chunking (same input => same chunks)
-//   - Correct line ranges (1-based inclusive)
-//   - Overlap between chunks for boundary safety
-//   - Different parameters for code vs docs
-//   - Deterministic chunk IDs using ST-0201 scheme
+//   - Rust files go to `ast_chunker.rs` first, which cuts along the items.
+//     Everything else, and Rust files without items, is cut here by lines.
+//   - Chunks by lines overlap, so that what stands at a border is whole in at
+//     least one of them. Code and docs have their own sizes.
+//   - Line numbers count from 1, and the last line belongs to the chunk.
+//   - The same file always gives the same chunks with the same ids.
+//   - `Chunk` is also used for logs and history, which have their own chunkers.
 // ============================================================================
 
 use crate::core::semantic_search::ast_chunker;
@@ -25,15 +26,13 @@ use std::path::Path;
 // Chunking Parameters
 // ============================================================================
 
-/// Chunking parameters for Rust source files
+/// How many lines a chunk of code has, and how many it shares with the next.
 const RS_WINDOW_LINES: usize = 80;
 const RS_OVERLAP_LINES: usize = 20;
 
-/// Chunking parameters for Markdown documentation files
+/// The same for documentation.
 const MD_WINDOW_LINES: usize = 60;
 const MD_OVERLAP_LINES: usize = 15;
-
-// CHUNKER_VERSION constant removed - use database::CHUNKER_VERSION_LINE instead
 
 // ============================================================================
 // Chunk Structure
@@ -65,7 +64,7 @@ pub struct Chunk {
     /// Module path (e.g., "talkos_core::semantic_search::chunker") - None for line chunks
     pub module_path: Option<String>,
 
-    // New fields (v4) - all nullable
+    // Only logs and history have these.
     /// Event start time in UTC milliseconds (logs/history only)
     pub time_start_utc_ms: Option<i64>,
     /// Event end time in UTC milliseconds (logs/history only)
@@ -82,13 +81,10 @@ pub struct Chunk {
 // Chunking Functions
 // ============================================================================
 
-/// Chunk a file into line-based chunks with overlap
+/// Reads a file and cuts it into chunks.
 ///
-/// # Arguments
-/// * `file` - File to chunk
-///
-/// # Returns
-/// Vector of chunks with deterministic IDs
+/// Returns an error if it can not be read as text. An empty file gives an empty
+/// list.
 pub fn chunk_file(file: &FileToIndex) -> Result<Vec<Chunk>, String> {
     // Read file ONCE (for both AST and line chunkers)
     let content = fs::read_to_string(&file.abs_path)
@@ -102,8 +98,9 @@ pub fn chunk_file(file: &FileToIndex) -> Result<Vec<Chunk>, String> {
                 return Ok(chunks);
             }
             Ok(_) => {
-                // AST chunker found no items (common for mod.rs and lib.rs files)
-                // Only warn if it's not a module declaration file
+                // Not reached now, because the AST chunker returns an error when it
+                // finds no items. A file that only lists modules is no surprise, so
+                // there is no warning for it.
                 if !file.path_rel.ends_with("mod.rs") && !file.path_rel.ends_with("lib.rs") {
                     eprintln!(
                         "[WARN] AST chunker found no items in {}. Falling back to line chunker.",
@@ -113,8 +110,8 @@ pub fn chunk_file(file: &FileToIndex) -> Result<Vec<Chunk>, String> {
                 // Fall through to line chunker
             }
             Err(e) => {
-                // AST parsing failed (extremely rare with Tree-sitter)
-                // Only warn if it's not a module declaration file
+                // Usually this only means that the file has no items. A file that
+                // only lists modules is no surprise, so there is no warning for it.
                 if !file.path_rel.ends_with("mod.rs") && !file.path_rel.ends_with("lib.rs") {
                     eprintln!(
                         "[WARN] AST chunking failed for {}: {}. Falling back to line chunker.",
@@ -130,9 +127,10 @@ pub fn chunk_file(file: &FileToIndex) -> Result<Vec<Chunk>, String> {
     chunk_lines(file, &content)
 }
 
-/// Extract line-based chunks from file content
+/// Cuts text into chunks of a fixed number of lines that overlap.
 ///
-/// Extracted from chunk_file to reuse content already read from disk.
+/// `content` is the text of `file`, which the caller has read already. Parts
+/// that have only blank lines give no chunk.
 fn chunk_lines(file: &FileToIndex, content: &str) -> Result<Vec<Chunk>, String> {
     let lines: Vec<&str> = content.lines().collect();
     let total_lines = lines.len();
@@ -151,7 +149,8 @@ fn chunk_lines(file: &FileToIndex, content: &str) -> Result<Vec<Chunk>, String> 
         }
     };
 
-    // Validate parameters
+    // Each step goes forward by window minus overlap. If that were not above
+    // zero, the loop below would never end.
     if overlap_lines >= window_lines {
         return Err(format!(
             "Invalid chunking parameters: overlap_lines ({}) must be < window_lines ({})",
@@ -173,7 +172,7 @@ fn chunk_lines(file: &FileToIndex, content: &str) -> Result<Vec<Chunk>, String> 
 
         // Skip empty/whitespace-only chunks (but preserve line numbers)
         if chunk_text.trim().is_empty() {
-            // Advance normally (no overlap for empty chunks)
+            // Go on in the same way as below, so the line numbers stay right.
             if end_idx == total_lines {
                 break;
             }
@@ -207,7 +206,7 @@ fn chunk_lines(file: &FileToIndex, content: &str) -> Result<Vec<Chunk>, String> 
             symbol_kind: None, // Line chunks have no metadata
             symbol_name: None, // Line chunks have no metadata
             module_path: None, // Line chunks have no metadata
-            // New fields (v4) - None for code/docs chunks
+            // Only logs and history have these.
             time_start_utc_ms: None,
             time_end_utc_ms: None,
             source_subtype: None,
@@ -229,9 +228,11 @@ fn chunk_lines(file: &FileToIndex, content: &str) -> Result<Vec<Chunk>, String> 
     Ok(chunks)
 }
 
-/// Verify that chunk text matches its line range
+/// Returns true if the text of a chunk is still what stands in the file at its
+/// lines.
 ///
-/// This is a helper for testing and validation.
+/// Only the tests use this. A file that can not be read, or that is shorter
+/// than the chunk says, is an error.
 pub fn verify_chunk_lines(chunk: &Chunk, file_path: &Path) -> Result<bool, String> {
     let content = fs::read_to_string(file_path)
         .map_err(|e| format!("Failed to read file {}: {}", file_path.display(), e))?;
@@ -259,7 +260,7 @@ pub fn verify_chunk_lines(chunk: &Chunk, file_path: &Path) -> Result<bool, Strin
 }
 
 // ============================================================================
-// Tests
+// Testing
 // ============================================================================
 
 #[cfg(test)]
@@ -268,12 +269,16 @@ mod tests {
     use std::io::Write;
     use tempfile::NamedTempFile;
 
+    /// Returns a temporary file with this content. It is deleted when the value
+    /// is dropped, so the test has to hold on to it.
     fn create_test_file(content: &str) -> NamedTempFile {
         let mut file = NamedTempFile::new().expect("Failed to create temp file");
         write!(file, "{}", content).expect("Failed to write test content");
         file
     }
 
+    /// Describes a file as the search does. `abs_path` has to exist, because
+    /// its size and time are read.
     fn create_file_to_index(
         source: SearchSource,
         workspace: &str,
@@ -299,6 +304,8 @@ mod tests {
         }
     }
 
+    /// A file of 250 lines gives chunks of 80 lines that overlap by 20, up to
+    /// its last line.
     #[test]
     fn test_chunk_rust_file_boundaries() {
         // Create a test file with ~250 lines
@@ -384,6 +391,7 @@ mod tests {
         }
     }
 
+    /// A document gives chunks of 60 lines that overlap by 15.
     #[test]
     fn test_chunk_markdown_file_boundaries() {
         // Create a test markdown file with ~150 lines
@@ -439,6 +447,7 @@ mod tests {
         }
     }
 
+    /// Cutting the same file twice gives the same chunks and ids.
     #[test]
     fn test_chunk_deterministic() {
         // Create a test file
@@ -489,6 +498,7 @@ mod tests {
         }
     }
 
+    /// An empty file gives no chunks.
     #[test]
     fn test_chunk_empty_file() {
         let file = create_test_file("");
@@ -506,6 +516,7 @@ mod tests {
         assert_eq!(chunks.len(), 0, "Empty file should produce no chunks");
     }
 
+    /// A file that is shorter than one chunk gives exactly one.
     #[test]
     fn test_chunk_small_file() {
         // File smaller than window size
@@ -527,6 +538,7 @@ mod tests {
         assert_eq!(chunks[0].end_line, 3);
     }
 
+    /// A file with blank lines in it is cut without an error.
     #[test]
     fn test_chunk_skips_empty_chunks() {
         // Create file with empty lines in the middle
@@ -546,3 +558,5 @@ mod tests {
         chunk_file(&file_to_index).expect("Chunking should succeed");
     }
 }
+
+// END OF FILE

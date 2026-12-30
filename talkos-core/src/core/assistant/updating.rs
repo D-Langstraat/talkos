@@ -1,9 +1,19 @@
-//! What is being installed or updated at this very moment, and by whom.
-//!
-//! Ubuntu writes all of it down while it happens: the lock that only one can
-//! hold, a log with what a run is going to do, and one with every package it
-//! touches. This only reads along, and only while someone asks or waits. How
-//! long it will still take is written nowhere, so that is never said.
+// ============================================================================
+// File: talkos-core/src/core/assistant/updating.rs
+// Module: Updating (what is being installed right now)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// What is being installed or updated at this very moment, and by whom.
+//
+//   - Ubuntu writes all of it down while it happens: the lock that only one
+//     can hold, a log with what a run is going to do, and one with every
+//     package it touches.
+//   - This only reads along, and only while someone asks or waits. How long
+//     it will still take is written nowhere, so that is never said.
+//   - When Paco wants to install something and another program holds the
+//     lock, the engine comes here to wait for it.
+// ============================================================================
 
 use chrono::NaiveDateTime;
 use std::collections::BTreeSet;
@@ -19,9 +29,13 @@ use crate::core::exec::situation::Holder;
 use crate::t;
 
 /// Nobody waits longer than this for a lock.
+///
+/// After that, waiting ends with a word about it.
 const LONGEST: Duration = Duration::from_secs(90 * 60);
+/// The pause between two looks at the lock while waiting.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
 
+/// What someone wants to know about it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ask {
     /// "What's updating?"
@@ -30,6 +44,15 @@ pub enum Ask {
     MayItGoOff,
 }
 
+// ============================================================================
+// Public API: Reading a Question
+// ============================================================================
+
+/// Returns what is asked, or None if the sentence is about something else.
+///
+/// It works with lists of words. "Can I" together with a word for switching off
+/// is one question. A word for installing together with one for "now" is the
+/// other.
 pub(super) fn understand(text: &str) -> Option<Ask> {
     let low = text.to_lowercase().replace(['\'', '’'], "");
     let words: Vec<&str> = low
@@ -182,25 +205,40 @@ pub(super) fn understand(text: &str) -> Option<Ask> {
     (fits && clear).then_some(Ask::What)
 }
 
+// ============================================================================
+// Internal Helpers: Reading the System
+// ============================================================================
+
 /// Who holds Ubuntu's lock for installing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum By {
     /// Its own updates, a while after starting and once a day.
+    ///
+    /// This is the program unattended-upgrades.
     Ubuntu,
     /// The updates that TalkOS starts while nobody is there.
     MyUpdates,
     /// Something that was asked for here.
     Mine,
+    /// The software store, or the service behind it.
     Store,
+    /// Ubuntu's window for updates.
     Updater,
+    /// Someone typed it into a terminal.
     Terminal,
+    /// Any other program, with its name. The name can be empty.
     Other(String),
 }
 
-/// The program that began it stands furthest from the one that holds the lock.
+/// Finds out who holds the lock.
+///
+/// `holder` has the command that holds it, then the one that started that, and
+/// so on: the program that began it stands furthest away. So the names of
+/// known starters are looked for in the whole chain.
 pub(super) fn who(holder: &Holder) -> By {
     let any = |part: &str| holder.commands.iter().any(|c| c.contains(part));
     let group = holder.group.as_str();
+    // First, because these updates run the same program as Ubuntu's own.
     if group.contains("talkos-housekeeping") {
         return By::MyUpdates;
     }
@@ -217,6 +255,8 @@ pub(super) fn who(holder: &Holder) -> By {
         return By::Mine;
     }
     let shells = ["bash", "zsh", "fish", "sh", "ptyxis", "gnome-terminal"];
+    // Returns the bare name of a program: "bash" for "/bin/bash" or "-bash". A
+    // shell that someone signed in with has the "-".
     let program = |command: &String| -> String {
         let first = command.split_whitespace().next().unwrap_or_default();
         first
@@ -226,6 +266,8 @@ pub(super) fn who(holder: &Holder) -> By {
             .trim_start_matches('-')
             .to_string()
     };
+    // The first command holds the lock itself, so a shell only means a terminal
+    // when it is further up.
     if holder
         .commands
         .iter()
@@ -240,17 +282,24 @@ pub(super) fn who(holder: &Holder) -> By {
 /// How far a run is, as far as that is written down.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Live {
+    /// The one it is working on.
     pub package: Option<String>,
+    /// How many packages are done.
     pub done: usize,
+    /// How many there are in all. None when that is not known.
     pub of: Option<usize>,
 }
 
+/// Returns the time at the start of a line in a log, or None if there is none.
 fn time_of(line: &str) -> Option<NaiveDateTime> {
     NaiveDateTime::parse_from_str(line.get(..19)?, "%Y-%m-%d %H:%M:%S").ok()
 }
 
-/// "2026-12-25 09:37:01 status installed firefox:amd64 1.0": what is done
-/// since then, and the one it is at.
+/// Reads from the log of dpkg how far a run is.
+///
+/// A line looks like "2026-12-25 09:37:01 status installed firefox:amd64 1.0".
+/// Only lines from `since` on count. `all` has the names that belong to this
+/// run: others, such as man-db, are not counted as done.
 pub(super) fn from_the_log(
     dpkg: &str,
     since: NaiveDateTime,
@@ -267,6 +316,8 @@ pub(super) fn from_the_log(
         match words.as_slice() {
             ["status", "installed", package, ..] => {
                 let package = name(package);
+                // A set, because dpkg can report the same package as installed
+                // more than once.
                 if all.is_none_or(|all| all.contains(&package)) {
                     done.insert(package);
                 }
@@ -284,8 +335,11 @@ pub(super) fn from_the_log(
     }
 }
 
-/// "2026-12-25 06:12:01,123 INFO Packages that will be upgraded: a b c": the
-/// whole plan of Ubuntu's own updates, which it does in small steps.
+/// Returns when Ubuntu's own updates last began and all that they are going to
+/// do. They work in small steps, so the log of the packages does not say it.
+///
+/// The line looks like "2026-12-25 06:12:01,123 INFO Packages that will be
+/// upgraded: a b c". `None` without one, or with nothing in it.
 fn whole_plan(log: &str) -> Option<(NaiveDateTime, BTreeSet<String>)> {
     let line = log
         .lines()
@@ -295,7 +349,10 @@ fn whole_plan(log: &str) -> Option<(NaiveDateTime, BTreeSet<String>)> {
     Some((time_of(line)?, names)).filter(|(_, names)| !names.is_empty())
 }
 
-/// "12  Doing  today at 15:01 MST  -  Auto-refresh snap "firefox""
+/// Returns the snap app that is being changed right now, or None.
+///
+/// `changes` is the output of `snap changes`, with lines such as
+/// `12  Doing  today at 15:01 MST  -  Auto-refresh snap "firefox"`.
 fn snap_at_work(changes: &str) -> Option<String> {
     let line = changes
         .lines()
@@ -305,6 +362,8 @@ fn snap_at_work(changes: &str) -> Option<String> {
         .map(str::trim)
         .filter(|part| !part.is_empty())
         .last()?;
+    // Split at the quotes, every second piece is what stood between two of
+    // them.
     let names: Vec<&str> = what.split('"').skip(1).step_by(2).collect();
     Some(match names.is_empty() {
         true => what.to_string(),
@@ -312,8 +371,13 @@ fn snap_at_work(changes: &str) -> Option<String> {
     })
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 impl Assistant {
-    /// Who is at it, and how far, as one sentence.
+    /// Returns who is at it, and how far, as one sentence. `None` when nothing is
+    /// being installed.
     pub(super) fn what_installs(&self) -> Option<String> {
         if let Some(holder) = self.parts.world.who_installs() {
             let by = who(&holder);
@@ -324,6 +388,8 @@ impl Assistant {
         snap_at_work(&snap).map(|what| t!("updating.snap", what = what))
     }
 
+    /// Returns how far the run is that `holder` is doing. What is not written
+    /// down stays empty.
     fn how_far(&self, by: &By, holder: &Holder) -> Live {
         let dpkg = self.look_up("tail -n 6000 /var/log/dpkg.log").stdout;
         if matches!(by, By::Ubuntu | By::MyUpdates) {
@@ -345,6 +411,7 @@ impl Assistant {
         }
     }
 
+    /// Answers one of the two questions, from a fresh look at the system.
     pub(super) fn updating(&mut self, ask: Ask) -> Reply {
         let busy = self.what_installs();
         match (ask, busy) {
@@ -365,7 +432,8 @@ impl Assistant {
         }
     }
 
-    /// "The last one ended today at 2:31 PM: Ubuntu's own, 11 packages."
+    /// Returns a sentence about the last run that ended, such as "The last one
+    /// ended today at 2:31 PM: Ubuntu's own, 11 packages." `None` without one.
     fn the_last_one(&self) -> Option<String> {
         let runs = self.package_runs();
         let run = runs.iter().rev().find(|run| run.has_ended())?;
@@ -380,7 +448,10 @@ impl Assistant {
         })
     }
 
-    /// Something else is installing, and this can't start before that is done.
+    /// Called when something else is installing, and `plan` can't start before that
+    /// is done. Asks whether to wait for it.
+    ///
+    /// Paco's own updates are not worth a question: they step aside.
     pub(super) fn offer_to_wait(
         &mut self,
         session: &mut Session,
@@ -400,7 +471,10 @@ impl Assistant {
         Reply::ask(t!("updating.shall_i_wait", says = says), "yes").details(shown)
     }
 
-    /// Look now and then until it is free, and then do what was asked for.
+    /// Looks now and then until the lock is free, and then does what was asked for.
+    ///
+    /// Ends early when the user stops it or when it takes longer than LONGEST.
+    /// `progress` shows whom it is waiting for.
     pub(super) fn wait_and_go_on(
         &mut self,
         session: &mut Session,
@@ -410,6 +484,8 @@ impl Assistant {
         let began = Instant::now();
         let pause = LOOK_AGAIN.min(self.patience);
         let (mut free, mut asked_mine, mut shown) = (0, false, String::new());
+        // Free twice in a row, because a run in several steps lets go of the
+        // lock between them.
         while free < 2 {
             if runner::stopping() {
                 return Reply::say(t!("updating.stopped_waiting"));
@@ -447,6 +523,11 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Internal Helpers: Words
+// ============================================================================
+
+/// Returns "1 package" or "3 packages", translated.
 fn packages(count: usize) -> String {
     match count {
         1 => t!("updating.one_package").to_string(),
@@ -454,6 +535,7 @@ fn packages(count: usize) -> String {
     }
 }
 
+/// Returns the sentence that says who is installing.
 fn says_who(by: &By) -> String {
     match by {
         By::Ubuntu => t!("updating.ubuntu").to_string(),
@@ -467,6 +549,8 @@ fn says_who(by: &By) -> String {
     }
 }
 
+/// Returns the sentence that says how far it is, to go behind the one from
+/// `says_who`.
 fn says_how_far(live: &Live, holder: &Holder) -> String {
     match (&live.package, live.of) {
         (Some(package), Some(of)) if live.done < of => t!(
@@ -478,6 +562,8 @@ fn says_how_far(live: &Live, holder: &Holder) -> String {
         (Some(_), Some(_)) => t!("updating.finishing").to_string(),
         (Some(package), None) => t!("updating.at_package", package = package),
         (None, _) => {
+            // Without a package yet, "apt update" only looks for what is new.
+            // Anything else is getting its files.
             let looks = |c: &String| c.contains("update") && !c.contains("upgrade");
             match holder.commands.first().is_some_and(looks) {
                 true => t!("updating.only_looking").to_string(),
@@ -487,10 +573,16 @@ fn says_how_far(live: &Live, holder: &Holder) -> String {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Both questions are found, and sentences close to them are not taken for
+    /// one.
     #[test]
     fn what_is_asked() {
         for ask in [
@@ -529,6 +621,7 @@ mod tests {
         }
     }
 
+    /// Makes the holder of a lock for a test, with this chain of commands.
     fn holder(commands: &[&str], group: &str) -> Holder {
         Holder {
             commands: commands.iter().map(|c| c.to_string()).collect(),
@@ -537,6 +630,7 @@ mod tests {
         }
     }
 
+    /// Each kind of starter is told from its commands and its service.
     #[test]
     fn who_started_it() {
         let ubuntu = [
@@ -580,6 +674,8 @@ mod tests {
         );
     }
 
+    /// The newest plan is used, only its own packages count, and the sentence
+    /// has the right numbers.
     #[test]
     fn how_far_it_is() {
         let log = "2026-12-25 06:00:00,001 INFO Packages that will be upgraded: old\n\
@@ -607,6 +703,7 @@ mod tests {
         assert_eq!((none.package, none.done), (None, 0));
     }
 
+    /// A snap app that is being changed is named, and one that is done is not.
     #[test]
     fn a_snap_at_work() {
         let changes = "11   Done    today at 14:01 MST  today at 14:02 MST  Refresh \"vlc\" snap\n\
@@ -615,3 +712,5 @@ mod tests {
         assert_eq!(snap_at_work(changes.lines().next().unwrap()), None);
     }
 }
+
+// END OF FILE

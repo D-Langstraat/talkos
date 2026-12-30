@@ -1,14 +1,29 @@
-//! What a command did, in the words people use for it. Most Bash is something
-//! ordinary: "touch notes.txt" makes a file, "mv" moves one.
-//!
-//! Only what is known for certain is said. Any other command gets a sentence
-//! about how it ended, and never its own text or its output read out.
+// ============================================================================
+// File: talkos-core/src/core/assistant/said_as.rs
+// Module: Said As (commands in everyday words)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Says what a command did, in the words people use for it. Most Bash is
+// something ordinary: "touch notes.txt" makes a file, "mv" moves one.
+//
+//   - Only what is certain: an option that is not known here, a pipe or a
+//     "$" in the command, and nothing special is said about it.
+//   - The rest gets a sentence about how it ended, and never its own text or
+//     its output read out.
+//   - How it fits: after a command went well, the engine asks did() for one
+//     that changes something and found() for one that only looks.
+// ============================================================================
 
 use crate::core::exec::lexer::{self, Command};
 use crate::core::exec::package_work;
 use crate::core::paths;
 use crate::t;
 use std::path::{Path, PathBuf};
+
+// ============================================================================
+// Internal Helpers
+// ============================================================================
 
 /// The words of one plain command without `sudo` and its assignments. None
 /// for anything with a pipe, a list or something the shell fills in.
@@ -25,6 +40,7 @@ fn plain(command: &str) -> Option<Vec<String>> {
     Some(words.skip_while(|w| w == "sudo").collect())
 }
 
+/// A command, taken apart for the sentence about it.
 struct Said<'a> {
     program: &'a str,
     /// Everything that is no option.
@@ -33,11 +49,13 @@ struct Said<'a> {
 }
 
 impl Said<'_> {
+    /// The whole path of a word in the command.
     fn path(&self, said: &str) -> PathBuf {
         self.cwd
             .join(paths::expand_home(said.trim_end_matches('/')))
     }
 
+    /// The same path as people like to see it, with "~" for the home folder.
     fn shown(&self, said: &str) -> String {
         paths::friendly(&self.path(said))
     }
@@ -52,8 +70,14 @@ impl Said<'_> {
     }
 }
 
+// ============================================================================
+// Public API
+// ============================================================================
+
 /// What a command that went well has changed. None when it isn't one of those
 /// that everybody has a word for.
+///
+/// `command` ran in the folder `cwd`.
 pub(super) fn did(command: &str, cwd: &Path) -> Option<String> {
     let words = plain(command)?;
     let (program, rest) = words.split_first()?;
@@ -73,6 +97,8 @@ pub(super) fn did(command: &str, cwd: &Path) -> Option<String> {
         cwd,
     };
     // An option with a value of its own would be taken for a file.
+    // `known` has the short options of a program that change nothing about the
+    // sentence.
     let only_known = |known: &str| {
         options
             .iter()
@@ -112,6 +138,8 @@ pub(super) fn did(command: &str, cwd: &Path) -> Option<String> {
         "apt" | "apt-get" | "snap" | "flatpak" | "pip" | "pip3" => {
             let (verb, names) = said.rest.split_first()?;
             let typed: Vec<&str> = rest.iter().map(String::as_str).collect();
+            // Installing can also take something away. Then "is installed"
+            // would not be all of it.
             if package_work::removes(said.program, &typed) && *verb == "install" {
                 return None;
             }
@@ -145,8 +173,14 @@ pub(super) fn did(command: &str, cwd: &Path) -> Option<String> {
     })
 }
 
+// ============================================================================
+// Public API: What Was Found
+// ============================================================================
+
 /// What a command that only looks has found, to be said and not read. The
 /// output itself is on the screen.
+///
+/// `output` is what the command `command` printed, and `cwd` is where it ran.
 pub(super) fn found(command: &str, output: &str, cwd: &Path) -> String {
     let lines: Vec<&str> = output.lines().filter(|l| !l.trim().is_empty()).collect();
     known(command, &lines, cwd).unwrap_or_else(|| match lines.len() {
@@ -156,6 +190,9 @@ pub(super) fn found(command: &str, output: &str, cwd: &Path) -> String {
     })
 }
 
+/// The sentence for a command that is known here. `lines` is the output without
+/// its empty lines. None for any other, or when the output does not look as
+/// expected.
 fn known(command: &str, lines: &[&str], cwd: &Path) -> Option<String> {
     let words = plain(command)?;
     let (program, rest) = words.split_first()?;
@@ -179,6 +216,7 @@ fn known(command: &str, lines: &[&str], cwd: &Path) -> Option<String> {
                 .filter(|e| hidden || !e.file_name().to_string_lossy().starts_with('.'))
                 .map(|e| (e.metadata().and_then(|m| m.modified()).ok(), e.file_name()))
                 .collect();
+            // Each entry begins with its time, so sorting puts the newest last.
             all.sort();
             match all.as_slice() {
                 [] => t!("said_as.the_folder_is_empty").to_string(),
@@ -191,6 +229,7 @@ fn known(command: &str, lines: &[&str], cwd: &Path) -> Option<String> {
             }
         }
         ("df", _) if rest.iter().any(|w| w.contains('h')) => {
+            // The line for the main disk ends with "/" alone.
             let row = lines.iter().find(|line| line.ends_with(" /"))?;
             let parts: Vec<&str> = row.split_whitespace().collect();
             let [_, size, _, free, used, _] = parts[..] else {
@@ -242,7 +281,13 @@ fn known(command: &str, lines: &[&str], cwd: &Path) -> Option<String> {
     })
 }
 
+// ============================================================================
+// Internal Helpers: Sizes
+// ============================================================================
+
 /// "13G" and "7.6Gi" the way people say them.
+///
+/// None when there is no number or no unit that is known.
 fn in_units(size: &str) -> Option<String> {
     let at = size.find(|c: char| c.is_ascii_alphabetic())?;
     let (number, unit) = size.split_at(at);
@@ -257,10 +302,16 @@ fn in_units(size: &str) -> Option<String> {
     Some([number, unit].join(" "))
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Proves the sentences for common commands, and that nothing is said about
+    /// what is not certain.
     #[test]
     fn everyday_commands_in_everyday_words() {
         let home = paths::home_dir();
@@ -298,6 +349,7 @@ mod tests {
         }
     }
 
+    /// Proves what is told about the output of commands that only look.
     #[test]
     fn output_is_told_and_not_read() {
         let home = Path::new("/nowhere");
@@ -322,3 +374,5 @@ mod tests {
         );
     }
 }
+
+// END OF FILE

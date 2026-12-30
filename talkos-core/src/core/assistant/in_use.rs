@@ -1,8 +1,16 @@
-//! Which app has the camera or the microphone right now.
-//!
-//! Asked at the source each time: the sound system for the microphone, and
-//! whoever holds the camera open. Nothing is kept about it, so a question
-//! about yesterday gets that as an answer.
+// ============================================================================
+// File: talkos-core/src/core/assistant/in_use.rs
+// Module: Camera and Microphone (assistant)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Which app has the camera or the microphone right now.
+//
+//   - Asked at the source each time: the sound system (PipeWire) for the
+//     microphone, and for the camera also whoever holds it open.
+//   - Limit: nothing is kept about it, so a question about yesterday gets
+//     that as an answer.
+// ============================================================================
 
 use super::engine::Assistant;
 use super::everyday::together;
@@ -10,6 +18,7 @@ use super::reply::Reply;
 use crate::t;
 use serde_json::Value;
 
+/// What someone asks about. Both can be true at once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Wish {
     camera: bool,
@@ -18,6 +27,8 @@ pub(super) struct Wish {
     earlier: bool,
 }
 
+/// Reads a question about who uses the camera or the microphone. None for
+/// everything else, also for orders like "open the camera".
 pub(super) fn understand(text: &str) -> Option<Wish> {
     let low = text.to_lowercase().replace(['\'', '’'], "");
     let words: Vec<&str> = low
@@ -67,6 +78,8 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     ]);
     // His own button and his own ears have their own answer.
     let his = has(&["you", "your", "paco", "talkos", "button", "icon"]);
+    // "Is the mic on" is about Paco's own microphone, as long as nothing says
+    // that apps are meant.
     let on_the_mic = mic && !camera && has(&["on"]) && !has(&["using", "right", "now", "app"]);
     if !used || his || on_the_mic {
         return None;
@@ -93,13 +106,18 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     })
 }
 
-/// Who records, from what the sound system says about itself. Recording the
-/// computer's own sound isn't the microphone.
+/// Returns the names of the programs that record, sorted, each one once.
+///
+/// `dump` is what `pw-dump` printed, as JSON, and `class` is the kind of
+/// recording: sound or picture. Recording the computer's own sound isn't the
+/// microphone, so that is left out.
 fn who_records(dump: &str, class: &str) -> Vec<String> {
     let all: Value = serde_json::from_str(dump).unwrap_or_default();
     let mut names = Vec::new();
     for one in all.as_array().into_iter().flatten() {
         let about = &one["info"]["props"];
+        // The mark comes as true or as the text "true", depending on the
+        // program.
         let own_sound = match &about["stream.capture.sink"] {
             Value::Bool(yes) => *yes,
             Value::String(yes) => yes == "true",
@@ -119,6 +137,8 @@ fn who_records(dump: &str, class: &str) -> Vec<String> {
 }
 
 impl Assistant {
+    /// Looks now and returns the answer, with a button to mute when something
+    /// uses the microphone.
     pub(super) fn who_uses(&self, wish: Wish) -> Reply {
         let dump = self
             .look_up("pw-dump --no-colors 2>/dev/null || pw-dump")
@@ -128,7 +148,8 @@ impl Assistant {
         if wish.camera {
             let there = self.look_up("ls /dev/video* 2>/dev/null").stdout;
             let mut who = who_records(&dump, "Stream/Input/Video");
-            // Apps that open the camera themselves.
+            // Apps that open the camera themselves, without the sound system. The
+            // sound system holds it for others, so it is no app of its own.
             let hold = self.look_up(
                 "for pid in $(fuser /dev/video* 2>/dev/null); do cat /proc/$pid/comm; done | sort -u",
             );
@@ -167,10 +188,16 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Proves that questions about others are read, and that orders and
+    /// questions about Paco's own ears are not.
     #[test]
     fn asking_who_watches_or_listens() {
         let wish = |camera, mic, earlier| {
@@ -209,6 +236,8 @@ mod tests {
         }
     }
 
+    /// Proves that a recorder of the computer's own sound is left out, and that
+    /// text that is no JSON gives nothing.
     #[test]
     fn a_recorder_of_the_computers_own_sound_is_not_listening() {
         let dump = r#"[
@@ -222,3 +251,5 @@ mod tests {
         assert!(who_records("not that", "Stream/Input/Audio").is_empty());
     }
 }
+
+// END OF FILE

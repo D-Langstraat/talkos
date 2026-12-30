@@ -1,17 +1,34 @@
-//! The curves that statistics rests on: how much lies below a value, and
-//! which value has so much below it.
-//!
-//! All of them come from two functions, the incomplete gamma and the
-//! incomplete beta, worked out until nothing changes any more. No table and no
-//! shortcut formula, so the far ends are right too.
+// ============================================================================
+// File: talkos-core/src/core/calc/curves.rs
+// Module: Curves (calculator)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// The curves that statistics rests on: how much lies below a value, and which
+// value has so much below it.
+//
+//   - All of them come from two functions, the incomplete gamma and the
+//     incomplete beta, worked out until nothing changes any more. There is no
+//     table and no shortcut formula, so the far ends are right too.
+//   - Small numbers: a tiny chance is worked out by itself and not as 1
+//     minus a big one, because there its digits would be lost.
+//   - Used by stats.rs for tests and intervals, and by steps.rs and typed.rs
+//     for chances.
+// ============================================================================
 
 /// Small enough to leave out.
 const ENOUGH: f64 = 1e-16;
+/// Stands in for a zero that would be divided by.
 const TINY: f64 = 1e-300;
 /// Far more steps than any of them takes.
 const MOST: usize = 100_000;
 
-/// The logarithm of the gamma function, after Lanczos.
+// ============================================================================
+// Internal Helpers: Gamma and Beta
+// ============================================================================
+
+/// Returns the logarithm of the gamma function at `x`, by the method of
+/// Lanczos. The logarithm, because gamma itself soon gets too big for a number.
 fn ln_gamma(x: f64) -> f64 {
     const G: f64 = 7.0;
     const PARTS: [f64; 9] = [
@@ -25,6 +42,8 @@ fn ln_gamma(x: f64) -> f64 {
         9.984_369_578_019_572e-6,
         1.505_632_735_149_311_6e-7,
     ];
+    // The sum is only good for larger values. A smaller one is found from the
+    // value on the other side of a half.
     if x < 0.5 {
         let pi = std::f64::consts::PI;
         return (pi / (pi * x).sin()).ln() - ln_gamma(1.0 - x);
@@ -38,8 +57,8 @@ fn ln_gamma(x: f64) -> f64 {
     0.5 * (2.0 * std::f64::consts::PI).ln() + (x + 0.5) * t.ln() - t + sum.ln()
 }
 
-/// How much of the gamma curve lies below and above `x`. Both, because the
-/// small one of the two is lost when it is taken from 1.
+/// Returns how much of the gamma curve with shape `a` lies below and above
+/// `x`. Both, because the small one of the two is lost when it is taken from 1.
 fn gamma_parts(a: f64, x: f64) -> (f64, f64) {
     if x <= 0.0 {
         return (0.0, 1.0);
@@ -48,6 +67,9 @@ fn gamma_parts(a: f64, x: f64) -> (f64, f64) {
         return (1.0, 0.0);
     }
     let front = (a * x.ln() - x - ln_gamma(a)).exp();
+    // Two ways to the same result. For a small `x` a sum of ever smaller terms
+    // is quick, for a large one a continued fraction. Each gives the side that
+    // is small there.
     if x < a + 1.0 {
         let (mut term, mut sum, mut n) = (1.0 / a, 1.0 / a, a);
         for _ in 0..MOST {
@@ -61,6 +83,8 @@ fn gamma_parts(a: f64, x: f64) -> (f64, f64) {
         let below = front * sum;
         return (below, 1.0 - below);
     }
+    // The continued fraction, from the top down (the method of Lentz). `c` and
+    // `d` hold the last two steps as quotients, and `h` is the result so far.
     let mut b = x + 1.0 - a;
     let mut c = 1.0 / TINY;
     let mut d = 1.0 / b;
@@ -82,6 +106,8 @@ fn gamma_parts(a: f64, x: f64) -> (f64, f64) {
     (1.0 - above, above)
 }
 
+/// Returns `x`, or a tiny number in its place when it is too close to zero to
+/// divide by.
 fn not_zero(x: f64) -> f64 {
     match x.abs() < TINY {
         true => TINY,
@@ -89,8 +115,8 @@ fn not_zero(x: f64) -> f64 {
     }
 }
 
-/// How much of the beta curve lies below `x`. `y` is `1 - x`, given by itself
-/// so that a tiny one isn't lost.
+/// Returns how much of the beta curve with the shapes `a` and `b` lies below
+/// `x`. `y` is `1 - x`, given by itself so that a tiny one isn't lost.
 fn beta_below(a: f64, b: f64, x: f64, y: f64) -> f64 {
     if x <= 0.0 {
         return 0.0;
@@ -106,6 +132,8 @@ fn beta_below(a: f64, b: f64, x: f64, y: f64) -> f64 {
     }
 }
 
+/// Works out the continued fraction of the beta curve, by the same method as in
+/// `gamma_parts`. Each round does two steps, an even and an odd one.
 fn beta_fraction(a: f64, b: f64, x: f64) -> f64 {
     let mut c = 1.0;
     let mut d = 1.0 / not_zero(1.0 - (a + b) * x / (a + 1.0));
@@ -130,7 +158,11 @@ fn beta_fraction(a: f64, b: f64, x: f64) -> f64 {
     h
 }
 
-/// The part of the normal curve below `z`.
+// ============================================================================
+// Public API: Areas
+// ============================================================================
+
+/// Returns the part of the normal curve below `z`, from 0 to 1.
 pub fn normal_below(z: f64) -> f64 {
     if z.is_infinite() {
         return if z > 0.0 { 1.0 } else { 0.0 };
@@ -142,7 +174,8 @@ pub fn normal_below(z: f64) -> f64 {
     }
 }
 
-/// The part of the t curve below `t`. Degrees of freedom need not be whole.
+/// Returns the part of the t curve below `t`. The degrees of freedom `df` need
+/// not be whole.
 pub fn t_below(t: f64, df: f64) -> f64 {
     let tail = both_tails_of_t(t, df) / 2.0;
     if t < 0.0 {
@@ -152,7 +185,8 @@ pub fn t_below(t: f64, df: f64) -> f64 {
     }
 }
 
-/// Further from the middle than `t`, on either side.
+/// Returns the part of the t curve further from the middle than `t`, on both
+/// sides together.
 pub fn both_tails_of_t(t: f64, df: f64) -> f64 {
     if t.is_infinite() {
         return 0.0;
@@ -161,10 +195,14 @@ pub fn both_tails_of_t(t: f64, df: f64) -> f64 {
     beta_below(df / 2.0, 0.5, df / sum, t * t / sum)
 }
 
+/// Returns the part of the chi-square curve above `x`, for `df` degrees of
+/// freedom.
 pub fn chi_square_above(x: f64, df: f64) -> f64 {
     gamma_parts(df / 2.0, x / 2.0).1
 }
 
+/// Returns the part of the F curve above `f`. `df1` belongs to what stands
+/// above the line in F, `df2` to what stands below it.
 pub fn f_above(f: f64, df1: f64, df2: f64) -> f64 {
     if f <= 0.0 {
         return 1.0;
@@ -173,8 +211,15 @@ pub fn f_above(f: f64, df1: f64, df2: f64) -> f64 {
     beta_below(df2 / 2.0, df1 / 2.0, df2 / sum, df1 * f / sum)
 }
 
-/// The value that has this part of a curve below it: halved until there is
-/// nothing left between the two ends.
+// ============================================================================
+// Internal Helpers: From an Area Back to a Value
+// ============================================================================
+
+/// Returns the value that has this part of a curve below it. `below` is the
+/// curve.
+///
+/// First two ends are found that have the value between them. Then the gap is
+/// halved until there is nothing left between the two.
 fn value_at(below: impl Fn(f64) -> f64, part: f64) -> f64 {
     if part <= 0.0 {
         return f64::NEG_INFINITY;
@@ -202,6 +247,11 @@ fn value_at(below: impl Fn(f64) -> f64, part: f64) -> f64 {
     f64::midpoint(low, high)
 }
 
+// ============================================================================
+// Public API: Values and Counts
+// ============================================================================
+
+/// Returns the value on the normal curve that has this part below it.
 pub fn normal_at(part: f64) -> f64 {
     // Near 1 the steps between two numbers are coarse, near 0 they are fine.
     match part > 0.5 {
@@ -210,6 +260,8 @@ pub fn normal_at(part: f64) -> f64 {
     }
 }
 
+/// Returns the value on the t curve that has this part below it. It is worked
+/// out from the small end, like `normal_at`.
 pub fn t_at(part: f64, df: f64) -> f64 {
     let below = |t: f64| t_below(t, df);
     match part > 0.5 {
@@ -218,11 +270,14 @@ pub fn t_at(part: f64, df: f64) -> f64 {
     }
 }
 
-/// How many ways there are to pick `k` of `n`.
+/// Returns how many ways there are to pick `k` of `n`, when the order doesn't
+/// count. Exact as long as the steps fit into 128 bits.
 pub fn ways_to_pick(n: u64, k: u64) -> f64 {
     if k > n {
         return 0.0;
     }
+    // Picking `k` is the same as leaving out the others, so the smaller of the
+    // two is enough to work with.
     let k = k.min(n - k);
     let exact = (1..=k).try_fold(1_u128, |all, i| {
         all.checked_mul(u128::from(n - k + i))
@@ -235,13 +290,15 @@ pub fn ways_to_pick(n: u64, k: u64) -> f64 {
     }
 }
 
+/// Returns the logarithm of `ways_to_pick`, for numbers that are too big for
+/// whole steps.
 #[allow(clippy::cast_precision_loss)]
 fn ln_ways(n: u64, k: u64) -> f64 {
     let of = |x: u64| ln_gamma(x as f64 + 1.0);
     of(n) - of(k) - of(n - k)
 }
 
-/// Exactly `k` times out of `n`, each time with chance `p`.
+/// Returns the chance for exactly `k` hits in `n` tries, each with chance `p`.
 #[allow(clippy::cast_precision_loss)]
 pub fn binomial(n: u64, p: f64, k: u64) -> f64 {
     if k > n {
@@ -256,10 +313,13 @@ pub fn binomial(n: u64, p: f64, k: u64) -> f64 {
         let powers = p.powf(k_) * (1.0 - p).powf(rest);
         return ways_to_pick(n, k) * powers;
     }
+    // Logarithms are added here in place of a product: the ways are huge and
+    // the powers tiny, and each alone would fall out of what a number can hold.
     (ln_ways(n, k) + k_ * p.ln() + rest * (-p).ln_1p()).exp()
 }
 
-/// `k` times or fewer.
+/// Returns the chance for `k` hits or fewer in `n` tries. The sum over all of
+/// them is the same as one area under the beta curve.
 #[allow(clippy::cast_precision_loss)]
 pub fn binomial_up_to(n: u64, p: f64, k: u64) -> f64 {
     if k >= n {
@@ -268,7 +328,8 @@ pub fn binomial_up_to(n: u64, p: f64, k: u64) -> f64 {
     beta_below((n - k) as f64, k as f64 + 1.0, 1.0 - p, p)
 }
 
-/// Exactly `k` of something that happens `rate` times on average.
+/// Returns the chance for exactly `k` of something that happens `rate` times on
+/// average.
 #[allow(clippy::cast_precision_loss)]
 pub fn poisson(rate: f64, k: u64) -> f64 {
     if rate <= 0.0 {
@@ -277,16 +338,24 @@ pub fn poisson(rate: f64, k: u64) -> f64 {
     (k as f64 * rate.ln() - rate - ln_gamma(k as f64 + 1.0)).exp()
 }
 
+/// Returns the chance for `k` or fewer of something that happens `rate` times
+/// on average.
 #[allow(clippy::cast_precision_loss)]
 pub fn poisson_up_to(rate: f64, k: u64) -> f64 {
     gamma_parts(k as f64 + 1.0, rate).1
 }
+
+// ============================================================================
+// Testing
+// ============================================================================
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// As in R 4 and in Excel, to all the digits that they show.
+    ///
+    /// The values are held to nine digits.
     #[test]
     fn as_known_from_elsewhere() {
         let close = |is: f64, known: f64| {
@@ -332,6 +401,7 @@ mod tests {
         }
     }
 
+    /// Picks come out as whole numbers, also when there are very many.
     #[test]
     fn picks_are_counted_exactly() {
         assert_eq!(ways_to_pick(5, 2), 10.0);
@@ -340,3 +410,5 @@ mod tests {
         assert_eq!(ways_to_pick(60, 30), 118_264_581_564_861_424.0);
     }
 }
+
+// END OF FILE

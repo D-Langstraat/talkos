@@ -1,9 +1,21 @@
-//! "Make the red barn jpg my background."
-//!
-//! The picture may be the one that is in sight, one that came up earlier, or
-//! any of theirs, and nobody says a path. One that is only shown and lies in
-//! no folder of theirs gets a place beside the other backgrounds, where the
-//! settings of the desktop list it too: a background needs a file.
+// ============================================================================
+// File: talkos-core/src/core/assistant/as_background.rs
+// Module: A Picture as Background
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Understands "make the red barn jpg my background" and finds the picture that
+// is meant.
+//
+//   - Which picture: the one in sight, one that came up earlier, or any of
+//     theirs. Nobody says a path.
+//   - A place that stays: a picture that was only shown lies in no folder of
+//     theirs. It gets a copy beside the other backgrounds, where the settings
+//     of the desktop list it too, because a background needs a file.
+//   - How it fits in: the engine calls about_a_background(). The background
+//     itself is set by use_picture() in everyday.rs.
+//   - Limit: a plain color ("make my background red") is not read here.
+// ============================================================================
 
 use super::engine::Assistant;
 use super::everyday;
@@ -15,10 +27,19 @@ use crate::core::{paths, stores};
 use crate::t;
 use std::path::{Path, PathBuf};
 
+// What people call it.
 const BACKGROUND: &[&str] = &["background", "wallpaper", "backdrop"];
+// Verbs that can put a picture there.
 const PUTS: &[&str] = &["make", "set", "use", "put", "turn", "have", "want", "add"];
 
+// ============================================================================
+// Internal Helpers: Reading
+// ============================================================================
+
 /// Which picture, in their words. "It" for the one they see.
+///
+/// Returns the words for the picture ("the lake photo"), or "it". None when the
+/// message asks for something else, like a color or no picture at all.
 pub(super) fn understand(text: &str) -> Option<String> {
     if text.contains('\n') {
         return None;
@@ -30,6 +51,8 @@ pub(super) fn understand(text: &str) -> Option<String> {
         .filter(|w| !w.is_empty())
         .collect();
     let at = words.iter().position(|w| BACKGROUND.contains(w))?;
+    // The last word that counts. If the background comes last, the picture
+    // stands before it, and else after a "to".
     let last = words.iter().rposition(|w| {
         ![
             "please", "paco", "now", "then", "again", "thanks", "image", "picture",
@@ -64,6 +87,8 @@ pub(super) fn understand(text: &str) -> Option<String> {
     let named = if at == last {
         // "Make the barn picture my background".
         let verb = words[..at].iter().position(|w| PUTS.contains(w))?;
+        // Goes back over the small words, so that "the lake photo as my"
+        // becomes "the lake photo".
         let mut end = at;
         while end > verb + 1 && around.contains(&words[end - 1]) {
             end -= 1;
@@ -83,6 +108,7 @@ pub(super) fn understand(text: &str) -> Option<String> {
         if !begins || words.get(to) != Some(&"to") {
             return None;
         }
+        // With nothing after the "to", the range is empty and so is the name.
         words[to + 1..=last.max(to + 1).min(words.len() - 1)].to_vec()
     };
     let small = [
@@ -153,7 +179,16 @@ pub(super) fn understand(text: &str) -> Option<String> {
     })
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 impl Assistant {
+    /// Makes the picture that a message names the background, and returns the
+    /// answer.
+    ///
+    /// None when the message is not about that. When no picture fits, it asks
+    /// which one, or offers to look for one on the web.
     pub(super) fn about_a_background(&mut self, text: &str) -> Option<Reply> {
         let named = understand(text)?;
         if let Some(picture) = self.picture_called(&named) {
@@ -176,6 +211,9 @@ impl Assistant {
     }
 
     /// The one in sight, one that was shown before, or one in their folders.
+    ///
+    /// `named` holds the words for it, or "it". Returns None when no picture
+    /// fits.
     pub(super) fn picture_called(&self, named: &str) -> Option<PathBuf> {
         let is_one = |path: &Path| path.is_file() && Kind::Picture.fits(path);
         if named == "it" {
@@ -198,6 +236,9 @@ impl Assistant {
     }
 
     /// A place that stays, for a picture that has none.
+    ///
+    /// Returns the path of the copy, or None when the picture already lies in a
+    /// folder of its own and can stay there.
     pub(super) fn keep_as_background(&self, picture: &Path) -> std::io::Result<Option<PathBuf>> {
         if !picture.starts_with(stores::at("shown")) {
             return Ok(None);
@@ -208,16 +249,23 @@ impl Assistant {
     }
 }
 
-/// Takes the copy away again, once the background before it is back.
+/// Returns the command that takes the copy away again, for when the background
+/// before it is back. The copy goes to the trash.
 pub(super) fn without(copy: &Path) -> String {
     let copy = quote(&copy.to_string_lossy());
     format!("if [ -e {copy} ]; then gio trash -- {copy}; fi")
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Checks how a picture is named, and that colors and other requests are
+    /// left alone.
     #[test]
     fn any_way_to_say_which_picture() {
         for (said, named) in [
@@ -251,3 +299,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

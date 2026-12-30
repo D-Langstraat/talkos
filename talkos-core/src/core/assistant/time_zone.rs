@@ -1,5 +1,19 @@
-//! "Change the time zone to Lisbon", and whether the clock is set from the
-//! internet.
+// ============================================================================
+// File: talkos-core/src/core/assistant/time_zone.rs
+// Module: Time Zone and Setting the Clock
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Changes the time zone ("change the time zone to Lisbon"), and whether the
+// clock is set from the internet.
+//
+//   - How: `timedatectl`, the tool of the system for this. It needs
+//     administrator rights, so each change is a plan that is shown first or
+//     asked about like any other.
+//   - Places: everyday.rs knows which zone a city or a country is in. When a
+//     country has several, the reply asks for the city.
+//   - Undo: the plan sets back the zone or the switch from before.
+// ============================================================================
 
 use super::engine::{Assistant, OnProgress, Session};
 use super::everyday::{zone_there, Zone};
@@ -7,6 +21,7 @@ use super::reply::Reply;
 use crate::core::exec::plan::{quote, Plan, Undo};
 use crate::t;
 
+/// What someone wants to change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Wish {
     /// The zone of this place from now on.
@@ -15,6 +30,8 @@ pub(super) enum Wish {
     FromTheInternet(bool),
 }
 
+/// Reads a wish about the time zone or the clock, or returns None. Questions
+/// and sentences with a "not" in them never change anything.
 pub(super) fn understand(text: &str) -> Option<Wish> {
     let low = text.trim().to_lowercase().replace('\u{2019}', "'");
     let low = low
@@ -70,14 +87,19 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     None
 }
 
+/// Prints the time zone that is set.
 const NOW: &str = "timedatectl show -p Timezone --value";
+/// Prints "yes" when the clock is set from the internet.
 const SYNCS: &str = "timedatectl show -p NTP --value";
 
+/// Returns the command that sets this time zone.
 fn to(zone: &str) -> String {
     format!("sudo timedatectl set-timezone {}", quote(zone))
 }
 
 impl Assistant {
+    /// Changes what `wish` says, or tells that it is that way already. A place
+    /// that isn't known, or is in several zones, gets a reply without a change.
     pub(super) fn time_zone(
         &mut self,
         session: &mut Session,
@@ -140,6 +162,9 @@ impl Assistant {
 mod tests {
     use super::*;
 
+    /// The place is read out of the sentence, and the switch for the internet
+    /// is understood on and off. Questions and a clock that is moved on the
+    /// screen are not.
     #[test]
     fn the_place_is_heard() {
         for (text, wish) in [
@@ -165,3 +190,5 @@ mod tests {
         assert_eq!(net("put the clock on the left"), None);
     }
 }
+
+// END OF FILE

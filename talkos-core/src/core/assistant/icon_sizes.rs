@@ -1,12 +1,25 @@
-//! "Make these icons smaller", "fit more on one page". There are icons in the
-//! list of apps, in the dock and on the desktop, and people mostly don't say
-//! which. What they do say about them tells: only the list of apps has pages.
+// ============================================================================
+// File: talkos-core/src/core/assistant/icon_sizes.rs
+// Module: Icon Sizes (assistant)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// "Make these icons smaller", "fit more on one page". There are icons in the
+// list of apps, in the dock and on the desktop, and people mostly don't say
+// which.
+//
+//   - What they do say about them tells: only the list of apps has pages.
+//   - When nothing tells, the likeliest one is changed and the other two are
+//     offered as buttons.
+//   - Limit: the rule counts only when it knows every word of the sentence.
+// ============================================================================
 
 use super::engine::Assistant;
 use super::reply::Reply;
 use crate::core::desktop::preferences::{Ask, To};
 use crate::t;
 
+/// Which icons are meant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Which {
     Apps,
@@ -14,8 +27,10 @@ pub(super) enum Which {
     Desktop,
 }
 
+/// What someone wants: which icons, and what size.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Wish {
+    /// None when they didn't say which.
     pub which: Option<Which>,
     pub to: To,
 }
@@ -170,6 +185,12 @@ const AROUND: &[&str] = &[
     "kind",
 ];
 
+// ============================================================================
+// Public API: Reading the Request
+// ============================================================================
+
+/// Reads a wish about the size of icons, or returns None when it is about
+/// something else.
 pub(super) fn understand(text: &str) -> Option<Wish> {
     let low = text.trim().to_lowercase().replace('\u{2019}', "'");
     let words: Vec<&str> = low
@@ -191,6 +212,8 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         return None;
     }
     let at_once = pages || has(&["screen", "once", "fit"]);
+    // "Too big" and "so small" name what is wrong now, so they ask for the
+    // opposite.
     let too = |of: &[&str]| {
         words
             .windows(2)
@@ -202,6 +225,8 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         To::More
     } else if has(USUAL) {
         To::Usual
+    // More on one page only fits when the icons are smaller, and so do fewer
+    // pages.
     } else if at_once && has(&["more"])
         || has(&["fewer", "less"]) && has(&["pages", "scroll", "scrolling"])
     {
@@ -223,7 +248,12 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     Some(Wish { which, to })
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 impl Which {
+    /// Returns the name of the setting for these icons.
     fn setting(self) -> &'static str {
         match self {
             Which::Apps => "app icon size",
@@ -232,6 +262,7 @@ impl Which {
         }
     }
 
+    /// Returns the words on the button for these icons.
     fn label(self) -> &'static str {
         match self {
             Which::Apps => t!("icon_sizes.the_apps"),
@@ -240,6 +271,8 @@ impl Which {
         }
     }
 
+    /// Returns the sentence that a button says for the person. `understand`
+    /// reads it again.
     fn say(self, to: &To) -> String {
         let how = match to {
             To::More => "bigger",
@@ -255,10 +288,14 @@ impl Which {
 }
 
 impl Assistant {
+    /// Changes the size and returns the answer. If they didn't say which icons,
+    /// the answer has buttons for the others.
     pub(super) fn icon_size(&mut self, wish: &Wish) -> Reply {
         // Without a word on which, those on the desktop, when there are any.
         // That is what the word means to most.
         let which = wish.which.unwrap_or_else(|| {
+            // These two switches tell whether the desktop shows the home folder
+            // or the trash.
             let shown = |key: &str| {
                 let now = self.look_up(&format!(
                     "gsettings get org.gnome.shell.extensions.ding {key}"
@@ -285,10 +322,17 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Counts the cases in a table and returns that number with the ones that
+    /// were read wrongly. Each line holds a sentence, which icons and what
+    /// size, with tabs between.
     fn right_of(cases: &str) -> (usize, Vec<String>) {
         let cases: Vec<&str> = cases
             .lines()
@@ -314,6 +358,8 @@ mod tests {
         (cases.len(), wrong)
     }
 
+    /// Proves that all known sentences are read rightly, and at least three out
+    /// of four of those that nobody wrote rules for.
     #[test]
     fn what_they_say_about_icons_tells_which() {
         let (_, wrong) = right_of(include_str!("../../../tests/people/icon_sizes.tsv"));
@@ -328,3 +374,5 @@ mod tests {
         );
     }
 }
+
+// END OF FILE

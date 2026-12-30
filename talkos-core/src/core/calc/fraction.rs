@@ -1,8 +1,22 @@
-//! A sum of fractions comes to a fraction: 1/2 + 1/5 is 7/10, and 0.7 alone
-//! is no help to whoever does their homework.
+// ============================================================================
+// File: talkos-core/src/core/calc/fraction.rs
+// Module: Fractions (calculator)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Works out a sum of fractions as a fraction: 1/2 + 1/5 is 7/10, and 0.7 alone
+// is no help to whoever does their homework.
+//
+//   - Exact: it works with whole numbers above and below the line and never
+//     with decimals.
+//   - Limit: only + - * / and brackets. A sum with anything else in it, or
+//     with numbers that get too long, has no answer here.
+// ============================================================================
 
-/// The exact fraction that a sum of whole numbers comes to. `None` when it is a
-/// whole number, no sum of fractions, or too long to be of use.
+/// Returns the exact fraction that a sum of whole numbers comes to, as "7/10".
+///
+/// None when it is a whole number, no sum of fractions, or too long to be of
+/// use.
 pub fn of(sum: &str) -> Option<String> {
     const LONGEST: i128 = 1_000;
     let parts = sum.matches('/').count();
@@ -19,10 +33,15 @@ pub fn of(sum: &str) -> Option<String> {
     Some([up.to_string(), "/".into(), down.to_string()].concat())
 }
 
+/// A fraction: what stands above the line and what stands below it.
 type Part = (i128, i128);
 
+/// Shortens a fraction as far as it goes, and puts a minus above the line. None
+/// if there is a zero below it.
 fn least((up, down): Part) -> Option<Part> {
     let (mut a, mut b) = (up.abs(), down.abs());
+    // The method of Euclid: at the end `a` is the largest number that divides
+    // both.
     while b > 0 {
         (a, b) = (b, a % b);
     }
@@ -30,12 +49,15 @@ fn least((up, down): Part) -> Option<Part> {
     (down != 0).then(|| (sign * up / a.max(1), sign * down / a.max(1)))
 }
 
+/// Reads the sum from left to right. `at` is the next sign to read.
 struct Read {
     letters: Vec<char>,
     at: usize,
 }
 
 impl Read {
+    /// Returns the next sign and moves on, if it is one of these. Otherwise
+    /// None, and nothing moves.
     fn take(&mut self, any: &[char]) -> Option<char> {
         let next = *self.letters.get(self.at)?;
         any.contains(&next).then(|| {
@@ -44,6 +66,9 @@ impl Read {
         })
     }
 
+    /// Reads parts with + and - between them and returns what they come to. It
+    /// asks `product` for each part, so * and / go first. None if the numbers
+    /// get too big.
     fn sum(&mut self) -> Option<Part> {
         let mut all = self.product()?;
         while let Some(sign) = self.take(&['+', '-']) {
@@ -58,6 +83,8 @@ impl Read {
         Some(all)
     }
 
+    /// Reads parts with * and / between them and returns what they come to.
+    /// Dividing is multiplying by the fraction turned over.
     fn product(&mut self) -> Option<Part> {
         let mut all = self.one()?;
         while let Some(sign) = self.take(&['*', '/']) {
@@ -68,6 +95,8 @@ impl Read {
         Some(all)
     }
 
+    /// Reads one number, or a sum in brackets, with or without a minus before
+    /// it. A whole number is itself over 1.
     fn one(&mut self) -> Option<Part> {
         if self.take(&['-']).is_some() {
             return self.one().map(|(up, down)| (-up, down));
@@ -89,6 +118,7 @@ impl Read {
 mod tests {
     use super::of;
 
+    /// Sums of fractions come out exactly, and what is none gives no answer.
     #[test]
     fn a_sum_of_fractions_comes_to_one() {
         for (sum, is) in [
@@ -109,3 +139,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

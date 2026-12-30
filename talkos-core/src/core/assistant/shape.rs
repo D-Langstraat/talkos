@@ -1,9 +1,18 @@
 // ============================================================================
 // File: talkos-core/src/core/assistant/shape.rs
+// Module: Shape (how answers look)
 // ----------------------------------------------------------------------------
-// How answers look, as the person set it. Whether a list, steps or a sentence
-// fits a question is for the model to see, which has read all of it: guessed
-// from single words, "27 persons" in a riddle made 27 lines.
+// PURPOSE
+// --------
+// Holds how answers look, as the person set it: mathematics in words or
+// signs, lists or none, statistics like Excel or like a textbook, and
+// whether Paco shows character.
+//
+//   - Only settings, no guesses: whether a list, steps or a sentence fits a
+//     question is for the model to see, which has read all of it. Guessed
+//     from single words, "27 persons" in a riddle made 27 lines.
+//   - How it fits: the engine calls understand() and set_the_shape(). What
+//     goes to the model with a question has the text of as_they_like().
 // ============================================================================
 
 use super::engine::Assistant;
@@ -14,14 +23,20 @@ use crate::t;
 /// How answers look from now on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Wish {
+    /// True for words, false for signs.
     MathInWords(bool),
+    /// True to count like Excel, false to count like a textbook.
     LikeExcel(bool),
+    /// Whether answers may have lists.
     Lists(bool),
+    /// Whether Paco talks with some character.
     Character(bool),
 }
 
 /// What they chose, told once with everything else that holds for each
 /// question, and without a guess at what this one is about.
+///
+/// `how` has the settings. Returns one line for each thing there is to say.
 pub(super) fn as_they_like(how: &PacoSettings) -> String {
     let math = match how.math_in_words {
         true => t!("shape.math_in_words"),
@@ -39,6 +54,8 @@ pub(super) fn as_they_like(how: &PacoSettings) -> String {
 }
 
 /// "Show math in symbols", "no bullet points".
+///
+/// None when it is a question, or about something else.
 pub(super) fn understand(text: &str) -> Option<Wish> {
     let low = text.to_lowercase().replace(['\'', '\u{2019}'], "");
     let words: Vec<&str> = low
@@ -68,6 +85,8 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         let in_signs = low.contains("in symbols") || low.contains("in signs");
         let with_signs = has(&["symbols", "signs"]) && has(&["use", "with", "only", "just"]);
         if in_signs || with_signs {
+            // "No math in symbols" means words, so here `not` is the answer
+            // itself.
             return Some(Wish::MathInWords(not));
         }
         let in_words = low.contains("in words") || low.contains("in plain words");
@@ -92,6 +111,8 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
 }
 
 impl Assistant {
+    /// Saves what was wished and says so. When it can not be saved, nothing
+    /// changes.
     pub(super) fn set_the_shape(&mut self, wish: Wish) -> Reply {
         let mut settings = self.settings.clone();
         match wish {
@@ -116,3 +137,5 @@ impl Assistant {
         })
     }
 }
+
+// END OF FILE

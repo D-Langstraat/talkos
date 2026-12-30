@@ -1,12 +1,24 @@
-//! Search by meaning.
-//!
-//! The word index finds text that shares words with the question. With a small
-//! embedding model installed, this finds text that is about the same thing in
-//! other words. It is an addition, never a requirement: without the model, or
-//! while it is still catching up, search goes by words alone.
-//!
-//! Vectors are kept in the same database as the word index, under a version
-//! number of their own, and only new or changed text is ever sent to the model.
+// ============================================================================
+// File: talkos-core/src/core/semantic_search/meaning.rs
+// Module: Search by Meaning
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// The word index finds text that shares words with the question. With a small
+// embedding model installed, this finds text that is about the same thing in
+// other words. It is an addition, never a requirement: without the model, or
+// while it is still catching up, search goes by words alone.
+//
+// There are two steps. `catch_up` makes the vectors in quiet moments and saves
+// them. `MeaningIndex` keeps them in memory and answers questions.
+//
+//   - The vectors are in the same database as the word index, under a version
+//     number of their own.
+//   - Only a chunk that is new, or was saved again after its vector was made,
+//     is sent to the model.
+//   - A vector says something only next to others of the same model. With
+//     another model, all of them are made anew.
+// ============================================================================
 
 use rusqlite::{params, Connection};
 use std::collections::{HashMap, HashSet};
@@ -18,10 +30,12 @@ use crate::interprocess_communication::messages::SearchSource;
 
 /// Version number of these vectors in the database.
 pub const MEANING_VERSION: u32 = 2;
+// The name under which the table `meta` holds the model of the vectors.
 const MODEL_KEY: &str = "meaning.model";
 /// Texts per call to the model.
 const BATCH: usize = 16;
-/// A chunk whose text changed is newer than its vector.
+/// The chunks that still need a vector: those without one, and those that were
+/// saved after their vector was made.
 const WAITING: &str = "FROM chunks c
     LEFT JOIN vectors v ON v.chunk_id = c.id AND v.version = ?1
     WHERE v.chunk_id IS NULL OR v.updated_at < c.updated_at";
@@ -30,14 +44,22 @@ const WAITING: &str = "FROM chunks c
 pub trait Embedder: Send + Sync {
     /// Changing the model makes old vectors meaningless, so it is recorded.
     fn model(&self) -> &str;
+    /// Returns one vector for each text, in the same order.
     fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, String>;
     /// Let go of the last text, wherever the model keeps it.
     fn forget(&self) {}
 }
 
-/// Embed up to `limit` chunks that have no vector yet, chats before anything
-/// else and the newest first. Returns
-/// how many were done; zero means everything is up to date.
+// ============================================================================
+// Public API: Making the Vectors
+// ============================================================================
+
+/// Makes vectors for up to `limit` chunks that need one: chats before anything
+/// else, and the newest first.
+///
+/// Returns how many were made; zero means that nothing was waiting. If the
+/// model fails in between, the caller gets the error, and the vectors made
+/// until then stay.
 pub fn catch_up(conn: &Connection, model: &dyn Embedder, limit: usize) -> Result<usize, String> {
     let text = |e: rusqlite::Error| e.to_string();
     let recorded: Option<String> = conn
@@ -45,6 +67,8 @@ pub fn catch_up(conn: &Connection, model: &dyn Embedder, limit: usize) -> Result
             r.get(0)
         })
         .ok();
+    // Another model than last time: its vectors can not be compared with the
+    // old ones, so those go.
     if recorded.as_deref() != Some(model.model()) {
         conn.execute("DELETE FROM vectors WHERE version = ?1", [MEANING_VERSION])
             .map_err(text)?;
@@ -84,6 +108,8 @@ pub fn catch_up(conn: &Connection, model: &dyn Embedder, limit: usize) -> Result
     Ok(done)
 }
 
+/// Scales a vector to a length of one, so that a dot product is the cosine
+/// similarity. A vector of zeros stays as it is.
 pub(crate) fn normalise(vector: &mut [f32]) {
     let length = vector.iter().map(|x| x * x).sum::<f32>().sqrt();
     if length > 0.0 {
@@ -91,18 +117,23 @@ pub(crate) fn normalise(vector: &mut [f32]) {
     }
 }
 
+// ============================================================================
+// Internal Helpers: The Graph
+// ============================================================================
+
 /// The vectors of one kind of text, linked by nearness.
 struct Graph {
     links: Hnsw,
     /// Chunk for each item in the graph. Replaced chunks leave a stale item
     /// behind, which is skipped.
     chunks: Vec<String>,
+    /// The item that holds the newest vector of each chunk.
     current: HashMap<String, u32>,
 }
 
 impl Graph {
-    /// Linked anew once most of it is left over from what was replaced or
-    /// deleted. It takes up room, and it stands in the way of the rest.
+    /// Builds the graph anew once most of it is left over from what was replaced
+    /// or deleted. Such items take up room, and they stand in the way of the rest.
     fn make_small(&mut self) {
         if self.chunks.len() < 2 * self.current.len() + 64 {
             return;
@@ -112,6 +143,8 @@ impl Graph {
         for (items, vector) in self.links.vectors() {
             for item in items {
                 let chunk = &self.chunks[*item as usize];
+                // Another item, or none, stands for this chunk by now, so this
+                // one is a leftover.
                 if self.current.get(chunk) != Some(item) {
                     continue;
                 }
@@ -126,7 +159,10 @@ impl Graph {
         (self.links, self.chunks) = (links, chunks);
     }
 
+    /// Returns the `limit` nearest chunks with their similarity, from 0 to 1,
+    /// the best first.
     fn nearest(&mut self, to: &[f32], limit: usize) -> Vec<(String, f32)> {
+        // Leftovers can be among the nearest, so twice as many are asked for.
         let wanted = limit * 2;
         let found = self.links.search(to, wanted, wanted.max(64));
         found
@@ -137,6 +173,10 @@ impl Graph {
             .collect()
     }
 }
+
+// ============================================================================
+// Public API: Asking
+// ============================================================================
 
 /// Finds the chunks nearest to a question. Holds the vectors in memory and
 /// reads only what changed since the last question.
@@ -154,6 +194,7 @@ pub struct MeaningIndex {
 /// How searching by meaning is doing, counted and tried just now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Health {
+    /// How many texts have a vector in memory.
     pub texts: usize,
     /// Written, and not yet turned into a vector.
     pub waiting: usize,
@@ -165,7 +206,11 @@ pub struct Health {
 }
 
 impl MeaningIndex {
-    /// The question as a vector, with the vectors that are here up to date.
+    /// Returns the question as a vector, and brings the vectors in memory up to
+    /// date first.
+    ///
+    /// The caller gets an error when the model fails, or when it is another one
+    /// than the one that made the vectors.
     pub fn read(
         &mut self,
         conn: &Connection,
@@ -185,8 +230,10 @@ impl MeaningIndex {
         Ok(question)
     }
 
-    /// The `limit` chunks closest in meaning, with their similarity (0 to 1).
-    /// From all kinds of text when none are named.
+    /// Returns the `limit` chunks closest in meaning to a question from `read`,
+    /// with their similarity (0 to 1), the closest first.
+    ///
+    /// Only the kinds of text in `sources` count, or all when none are named.
     pub fn nearest(
         &mut self,
         question: &[f32],
@@ -204,8 +251,11 @@ impl MeaningIndex {
         found
     }
 
-    /// The texts themselves are the questions: up to `tries` of them, spread
-    /// over all there are, each asked for its five nearest both ways.
+    /// Checks how much the shortcut through the graph misses.
+    ///
+    /// The texts themselves are the questions: about `tries` of them, spread over
+    /// all there are. Each is asked for its five nearest twice, once with the graph
+    /// and once by comparing with everything.
     pub fn health(
         &mut self,
         conn: &Connection,
@@ -251,7 +301,8 @@ impl MeaningIndex {
         Ok(health)
     }
 
-    /// How many vectors aren't in here yet.
+    /// Returns how many saved vectors are not in memory yet. With another `model`
+    /// that is all of them.
     pub fn is_behind(&self, conn: &Connection, model: &str) -> usize {
         let since = if self.model == model {
             self.seen_until
@@ -265,6 +316,9 @@ impl MeaningIndex {
         new.map_or(0, |new| usize::try_from(new).unwrap_or_default())
     }
 
+    /// Reads the vectors that were saved since the last time, and drops those
+    /// of deleted chunks. If `model` is another one than before, it starts from
+    /// nothing.
     pub fn refresh(&mut self, conn: &Connection, model: &str) -> Result<(), String> {
         let text = |e: rusqlite::Error| e.to_string();
         if self.model != model {
@@ -312,8 +366,15 @@ impl MeaningIndex {
         self.let_go(conn).map_err(text)
     }
 
-    /// What was deleted may not hold a place any longer. With all that is new
-    /// in here, more than there is means that something went.
+    // ============================================================================
+    // Internal Helpers: Reading and Comparing
+    // ============================================================================
+
+    /// Forgets the chunks that were deleted.
+    ///
+    /// Everything new was read just before. So if more is known here than there is
+    /// in the database, something was deleted, and only then is the whole list
+    /// compared.
     fn let_go(&mut self, conn: &Connection) -> rusqlite::Result<()> {
         const THERE: &str = "from vectors v join chunks c on c.id = v.chunk_id
              where v.version = ?1";
@@ -335,6 +396,8 @@ impl MeaningIndex {
     }
 }
 
+/// Returns the numbers of a vector as it lies in the database, short or in
+/// full.
 pub(crate) fn floats(bytes: &[u8]) -> Vec<f32> {
     Packed::of(bytes).unpack()
 }
@@ -348,9 +411,15 @@ pub fn vector_of(conn: &Connection, chunk: &str) -> Option<Vec<f32>> {
         .map(|bytes| floats(&bytes))
 }
 
+/// Returns the dot product of two vectors. For vectors of length one that is
+/// their cosine similarity.
 pub fn dot(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(a, b)| a * b).sum()
 }
+
+// ============================================================================
+// Testing
+// ============================================================================
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -364,10 +433,13 @@ pub(crate) mod tests {
     }
 
     impl Embedder for ToyModel {
+        /// Always the same name, so nothing is ever made anew.
         fn model(&self) -> &str {
             "toy"
         }
 
+        /// Counts the words of each topic in a text. The small number at the
+        /// end keeps a text without any of them from being all zeros.
         fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
             self.texts_seen.fetch_add(texts.len(), Ordering::Relaxed);
             const TOPICS: [&[&str]; 3] = [
@@ -390,10 +462,12 @@ pub(crate) mod tests {
         }
     }
 
+    /// Saves a chat chunk with this id and text.
     pub(crate) fn add(conn: &Connection, id: &str, text: &str) {
         add_to(conn, SearchSource::Chat, id, text);
     }
 
+    /// Saves a chunk of the given kind with this id and text.
     pub(crate) fn add_to(conn: &Connection, source: SearchSource, id: &str, text: &str) {
         database::insert_chunk(
             conn, id, &source, "global", "chat/1", 1, 1, text, None, None, None, None, None, None,
@@ -402,6 +476,8 @@ pub(crate) mod tests {
         .unwrap();
     }
 
+    /// A question finds the text about the same topic, and text that was added
+    /// later.
     #[test]
     fn finds_the_same_idea_in_other_words() {
         let dir = tempfile::tempdir().unwrap();
@@ -427,6 +503,7 @@ pub(crate) mod tests {
         assert_eq!(ask("sound"), "noise");
     }
 
+    /// Text that was read already is not sent to the model again.
     #[test]
     fn only_new_or_changed_text_goes_to_the_model() {
         let dir = tempfile::tempdir().unwrap();
@@ -442,6 +519,8 @@ pub(crate) mod tests {
         assert_eq!(model.texts_seen.load(Ordering::Relaxed), 3);
     }
 
+    /// 100 pieces of code that fit better do not keep a chat from being found,
+    /// and the check of the index finds nothing missing.
     #[test]
     fn nothing_else_takes_the_places_of_a_chat() {
         let dir = tempfile::tempdir().unwrap();
@@ -499,3 +578,5 @@ pub(crate) mod tests {
         assert!(graph.chunks.len() < 100, "{}", graph.chunks.len());
     }
 }
+
+// END OF FILE

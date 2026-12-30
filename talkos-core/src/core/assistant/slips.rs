@@ -1,14 +1,32 @@
-//! Slips of the finger: "remove home shortcut form deskotp".
-//!
-//! Words that nobody says but that sit next to one I know are repaired, with
-//! no model, in well under a millisecond a word. Every part of the assistant
-//! that recognises requests goes through here, and a repair only counts when
-//! the repaired sentence is a request that is known: whoever calls says what
-//! fits. Without that, the words stay as they were typed.
+// ============================================================================
+// File: talkos-core/src/core/assistant/slips.rs
+// Module: Slips of the Finger (reading typing mistakes)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Reads a sentence with typing mistakes in it as what was meant: "remove home
+// shortcut form deskotp" becomes "remove home shortcut from desktop".
+//
+//   - How: words that nobody says but that sit next to one I know are
+//     repaired. No model is asked, so it takes well under a millisecond a
+//     word.
+//   - Who uses it: every part of the assistant that recognises requests.
+//     understand.rs and engine.rs go through `mended`.
+//   - When a repair counts: only when the repaired sentence is a request that
+//     is known. The caller says what fits, as a function. Without that, the
+//     words stay as they were typed.
+//   - Names are left alone. What comes after "called", or in quotes, is
+//     spelled the way the user likes.
+//   - Limit: the words to repair towards are English.
+// ============================================================================
 
 use crate::core::text::{edit_distance, is_jumble_of, is_typo_of};
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
+
+// ============================================================================
+// Word Lists
+// ============================================================================
 
 /// Words worth repairing towards, the likelier ones first.
 const TARGETS: &str = "\
@@ -47,10 +65,12 @@ open close show hide start stop turn switch make create delete remove find searc
     decide decided fix yourself code logs said";
 
 /// Ordinary words that sit a letter away from one of those. They are what
-/// they are, and are left alone.
+/// they are, and are left alone. Lines of the file that begin with '#' are
+/// notes about where the words come from.
 const NEAR: &str = include_str!("near_words.txt");
 
-/// What people type for short.
+/// What people type for short, and swapped letters in words that are too
+/// short to be repaired by counting slips. The typed word comes first.
 const SHORT: &[(&str, &str)] = &[
     ("u", "you"),
     ("ur", "your"),
@@ -102,24 +122,38 @@ const STARTS: &[&str] = &[
     "switch", "the", "my", "new", "to", "on", "off", "in", "at",
 ];
 
-/// Tries of one sentence. Two or three doubtful words is a lot already.
+/// How many readings of one sentence are kept at most. Two or three doubtful
+/// words is a lot already.
 const TRIES: usize = 32;
-/// Longer ones are talk, or something that was pasted.
+/// The most words in a sentence that is repaired. Longer ones are talk, or
+/// something that was pasted.
 const LONGEST: usize = 25;
 
-/// The sentence with its slips repaired, when that makes one that `fits`.
+// ============================================================================
+// Public API
+// ============================================================================
+
+/// Returns the sentence with its slips repaired, or None.
+///
+/// `fits` is asked about each reading, the likeliest first, and says whether
+/// that is a request it knows. The first reading that fits is returned.
 pub(super) fn mended(text: &str, fits: impl Fn(&str) -> bool) -> Option<String> {
     let all = readings(text);
     all.into_iter().find(|reading| fits(reading))
 }
 
-/// The likeliest reading, for deciding what kind of thing was said.
+/// Returns the likeliest reading of `text`, for deciding what kind of thing
+/// was said, or None when there is nothing to repair. Nothing checks here
+/// that the result is a known request.
 pub(super) fn likeliest(text: &str) -> Option<String> {
     readings(text).into_iter().next()
 }
 
 /// Every way to read a sentence with slips in it, the likeliest first. The
 /// sentence as it was typed isn't among them.
+///
+/// Gives an empty list for text of more than one line, for text with more than
+/// LONGEST words, and when nothing had to be repaired.
 fn readings(text: &str) -> Vec<String> {
     if text.contains('\n') {
         return Vec::new();
@@ -141,21 +175,27 @@ fn readings(text: &str) -> Vec<String> {
     found
 }
 
-/// The words that requests are made of.
+/// Returns every word of TARGETS, the words that requests are made of. They
+/// come in no particular order.
 pub(super) fn everyday_words() -> impl Iterator<Item = &'static str> {
     targets().keys().copied()
 }
 
-/// Whether one of these is a word for a computer, and so hardly a name.
+/// Returns true if any word in `text` is one that requests are made of, or
+/// one of the ordinary words near those. Such a text is hardly a name.
 pub(super) fn any_everyday_word(text: &str) -> bool {
     text.to_lowercase().split_whitespace().any(|word| {
         targets().contains_key(word) || NEAR.lines().any(|l| l.split(' ').any(|w| w == word))
     })
 }
 
-/// Whether it is a word in the language of this person, going by the list that
-/// the spelling check of the desktop uses. That file is searched and not kept:
-/// it would take several megabytes.
+/// Returns true if `word` is in the user's language or in English, going by
+/// the word lists that the spelling check of the desktop uses.
+///
+/// Endings like "ing" and beginnings like "un" are taken off first, because
+/// the lists hold mostly base words. A list is searched and not kept: it
+/// would take several megabytes. Without a list on this computer the answer
+/// is false.
 pub(super) fn in_their_language(word: &str) -> bool {
     let language = std::env::var("LANG").unwrap_or_default();
     let language = language.split('.').next().unwrap_or_default();
@@ -174,6 +214,9 @@ pub(super) fn in_their_language(word: &str) -> bool {
         .iter()
         .filter_map(|start| low.strip_prefix(start))
         .filter(|base| base.len() > 2);
+    // In a list each word has a line of its own, and "/" with letters behind it
+    // when it has more forms. The line breaks make sure that the whole word is
+    // found and not a part of a longer one.
     let marked: Vec<String> = bases
         .chain(bare)
         .flat_map(|base| [format!("\n{base}/"), format!("\n{base}\n")])
@@ -186,15 +229,26 @@ pub(super) fn in_their_language(word: &str) -> bool {
     })
 }
 
-/// Whether there is such a list on this computer.
+/// Returns true if the English word list is on this computer. Without it,
+/// `in_their_language` says no to every English word.
 pub(super) fn has_their_words() -> bool {
     std::path::Path::new("/usr/share/hunspell/en_US.dic").exists()
 }
 
+// ============================================================================
+// Internal Helpers
+// ============================================================================
+
+/// Puts together what SPLIT knows as one word ("desk top"), and returns the
+/// whole sentence, or None when it did not get shorter.
+///
+/// The search runs on a copy in small letters, and each change is made in both
+/// copies, so the capitals of the rest survive.
 fn joined(text: &str) -> Option<String> {
     let plain = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut low = format!(" {} ", plain.to_lowercase());
-    // Only where the two have the same length in both cases.
+    // A position in one copy is only right in the other when both have the
+    // same length. A few letters take more bytes in the other case.
     if low.len() != plain.len() + 2 {
         return None;
     }
@@ -210,7 +264,8 @@ fn joined(text: &str) -> Option<String> {
     (new.len() < text.trim().len()).then(|| new.to_string())
 }
 
-/// What each word may have been meant as, the likeliest first.
+/// Returns for each word what it may have been meant as, the likeliest first.
+/// The word as it was typed is always the last option.
 fn options(words: &[&str]) -> Vec<Vec<String>> {
     let low: Vec<String> = words.iter().map(|w| bare(w).to_lowercase()).collect();
     let mut a_name = false;
@@ -237,11 +292,15 @@ fn options(words: &[&str]) -> Vec<Vec<String>> {
     all
 }
 
-/// Every sentence that the options make, the likeliest first.
+/// Returns the sentences that the options make, the likeliest first, and at
+/// most TRIES of them. Empty when no word has a second option.
 fn combined(options: &[Vec<String>]) -> Vec<String> {
     if options.iter().all(|o| o.len() == 1) {
         return Vec::new();
     }
+    // Each word adds its options to all the sentences so far. The place of an
+    // option in its list is its cost, so the sum says how unlikely the whole
+    // is. Cutting after every word keeps the number from exploding.
     let mut all: Vec<(usize, Vec<&str>)> = vec![(0, Vec::new())];
     for option in options {
         let mut next = Vec::new();
@@ -259,10 +318,16 @@ fn combined(options: &[Vec<String>]) -> Vec<String> {
     all.into_iter().map(|(_, words)| words.join(" ")).collect()
 }
 
+/// Returns the word without the punctuation at its two ends.
 fn bare(word: &str) -> &str {
     word.trim_matches(|c: char| !c.is_alphanumeric())
 }
 
+/// Returns what word `i` of the sentence `low` may have been meant as, the
+/// likeliest first. Empty when the word is fine as it is.
+///
+/// It looks at real words in odd places first, then at SHORT, then at the words
+/// of TARGETS that are a slip away, and last at two words typed as one.
 fn meant_by(low: &[String], i: usize) -> Vec<String> {
     let word = low[i].as_str();
     let before = |n: usize| i.checked_sub(n).map_or("", |at| low[at].as_str());
@@ -353,6 +418,10 @@ fn meant_by(low: &[String], i: usize) -> Vec<String> {
     meant
 }
 
+// ============================================================================
+// Internal Helpers: Comparing Words
+// ============================================================================
+
 /// Real words that begin with another one, for a computer without a list.
 const WHOLE: &[&str] = &[
     "invoice",
@@ -366,16 +435,22 @@ const WHOLE: &[&str] = &[
     "turnkey",
 ];
 
+/// Returns true if `word` is one whole word and must not be split after its
+/// first part.
 fn is_whole(word: &str) -> bool {
     WHOLE.contains(&word.trim_end_matches('s')) || in_their_language(word)
 }
 
-/// Same letters first, then fewer slips, the same start, and the likelier word.
+/// How far a word is from what was typed, to sort by. Less is nearer: the same
+/// letters first, then fewer slips, the same start, and the likelier word.
 type Nearness = (usize, usize, bool, usize);
 
-/// Two neighbours the wrong way round, the commonest slip, even in short words.
+/// Returns true if the two words differ only by two neighbours that stand the
+/// wrong way round. It is the commonest slip, so it counts in short words too.
 fn is_swap_of(typed: &str, meant: &str) -> bool {
     typed.len() == meant.len() && edit_distance(typed, meant) == 1 && {
+        // One slip and the same letters can only be a swap. A changed letter
+        // would leave other letters behind.
         let sorted = |word: &str| {
             let mut all: Vec<char> = word.chars().collect();
             all.sort_unstable();
@@ -385,7 +460,8 @@ fn is_swap_of(typed: &str, meant: &str) -> bool {
     }
 }
 
-/// Without doubled letters: "openn", "wiifi".
+/// Returns the word without doubled letters: "openn" gives "open", and
+/// "wiifi" gives "wifi".
 fn single(word: &str) -> String {
     let mut out = String::new();
     for c in word.chars() {
@@ -396,6 +472,8 @@ fn single(word: &str) -> String {
     out
 }
 
+/// Returns true if `word` needs no repair, because it is in TARGETS or in NEAR.
+/// The set of NEAR is built at the first call and kept.
 fn is_a_word(word: &str) -> bool {
     static NEAR_BY: OnceLock<HashSet<&'static str>> = OnceLock::new();
     let near = NEAR_BY.get_or_init(|| {
@@ -407,6 +485,8 @@ fn is_a_word(word: &str) -> bool {
     targets().contains_key(word) || near.contains(word)
 }
 
+/// Returns the words of TARGETS, each with its rank. A lower rank is a likelier
+/// word. The map is built at the first call and kept.
 fn targets() -> &'static HashMap<&'static str, usize> {
     static WORDS: OnceLock<HashMap<&'static str, usize>> = OnceLock::new();
     WORDS.get_or_init(|| {
@@ -418,10 +498,16 @@ fn targets() -> &'static HashMap<&'static str, usize> {
     })
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// "invoice" is not read as "in voice", while "openfirefox" does become two
+    /// words.
     #[test]
     fn a_whole_word_is_not_taken_apart() {
         for whole in ["open my invoice", "find the invoices", "the mouse offset"] {
@@ -430,6 +516,8 @@ mod tests {
         assert_eq!(likeliest("openfirefox").as_deref(), Some("open firefox"));
     }
 
+    /// Typical slips have the right sentence among their readings, and a name
+    /// after "called" keeps its spelling.
     #[test]
     fn slips_are_read_as_what_was_meant() {
         for (typed, meant) in [
@@ -464,6 +552,8 @@ mod tests {
         );
     }
 
+    /// Sentences without a slip get no other reading, also when a word in them
+    /// is close to a known one.
     #[test]
     fn words_that_are_right_are_left_alone() {
         for typed in [
@@ -479,12 +569,15 @@ mod tests {
         }
     }
 
+    /// What comes after "called" or stands in quotes is not repaired.
     #[test]
     fn nothing_that_is_named_is_respelled() {
         assert!(readings("make a folder called Deskotp").is_empty());
         assert!(readings("rename it to \"fodler form\"").is_empty());
     }
 
+    /// No word is both in NEAR and in TARGETS, because then the lists would
+    /// contradict each other.
     #[test]
     fn the_lists_hold_what_they_should() {
         for word in NEAR.lines().filter(|l| !l.starts_with('#')) {
@@ -494,3 +587,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

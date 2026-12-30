@@ -1,9 +1,22 @@
-//! How big everything on the screen is, and how many dots it has: "make the
-//! screen bigger", "set the screen to 1280x800", "put the screen back to
-//! normal".
-//!
-//! A new size is tried first. It goes back by itself, on the screen a question
-//! counts down, and "keep" is meant for that question, here as well as there.
+// ============================================================================
+// File: talkos-core/src/core/assistant/resolution.rs
+// Module: Resolution (screen size and number of dots)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Changes how big everything on the screen is, and how many dots it has:
+// "make the screen bigger", "set the screen to 1280x800", "put the screen
+// back to normal".
+//
+//   - Tried first: a new size goes back by itself. On the screen a question
+//     counts down, and "keep" is meant for that question, here as well as
+//     there. So nobody is left with a screen they can not read.
+//   - How it fits: the engine calls understand() and then resolution(), or
+//     scale() for bigger and smaller. The TalkOS extension on the desktop
+//     does the change, in size.js.
+//   - An older extension is still there after an update until the next
+//     sign-in. scale() has another way for that time.
+// ============================================================================
 
 use super::engine::{Assistant, Pending, Session};
 use super::intent::Zoom;
@@ -13,20 +26,34 @@ use crate::core::desktop::preferences::{Ask, To};
 use crate::core::exec::plan::quote;
 use crate::t;
 
+/// What a click on "keep" says.
 pub(super) const KEEP: &str = "keep";
 
+// ============================================================================
+// Public API
+// ============================================================================
+
+/// What the user wants with the resolution.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Wish {
+    /// This one, as dots across and dots down.
     Set(u32, u32),
     /// What the screen asks for itself, and the usual size on it.
     Normal,
+    /// More dots, so everything gets smaller.
     Finer,
+    /// Fewer dots, so everything gets bigger.
     Coarser,
+    /// Only asks which one it is, or which there are.
     Which,
 }
 
+/// One of these words has to be said, or it is not about the screen.
 const SCREEN: &[&str] = &["screen", "display", "monitor", "resolution", "resolutions"];
 
+/// Finds out what `text` wants with the resolution. None when it is about
+/// something else, or only about bigger and smaller without the word
+/// "resolution".
 pub(super) fn understand(text: &str) -> Option<Wish> {
     let low = text
         .to_lowercase()
@@ -62,6 +89,7 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         return None;
     }
     let dots = has(&["resolution", "resolutions"]);
+    // A question changes nothing, whatever numbers are in it.
     let asks = [
         "what", "whats", "which", "how", "is", "are", "why", "list", "show",
     ]
@@ -113,7 +141,14 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     .then_some(Wish::Finer)
 }
 
+// ============================================================================
+// Internal Helpers
+// ============================================================================
+
 /// "1280x800", "1280 x 800", "1920 by 1080"
+///
+/// `words` is the sentence in small letters. None when there are no two numbers
+/// that a screen can have. The limits keep out things like "2 by 4".
 fn numbers(words: &[&str]) -> Option<(u32, u32)> {
     let fits = |across: &str, down: &str| {
         let size = (across.parse().ok()?, down.parse().ok()?);
@@ -132,8 +167,13 @@ fn numbers(words: &[&str]) -> Option<(u32, u32)> {
 }
 
 /// Try a size, with the words for the question that shows on the screen.
+///
+/// `wish` is a word or a size that the extension knows, like "bigger", "125" or
+/// "1280x800". Returns the command.
 pub(super) fn try_size(wish: &str) -> String {
     let words = [
+        // The extension puts the seconds in while it counts. So here the text
+        // keeps the word {seconds} as it is.
         &t!("windows.size_question", seconds = "{seconds}"),
         t!("windows.keep"),
         t!("windows.go_back"),
@@ -142,16 +182,26 @@ pub(super) fn try_size(wish: &str) -> String {
     slowly(call("Size", &format!(" {wish} {}", words.join(" "))))
 }
 
+/// Returns the command that answers the question on the screen: keep the new
+/// size, or go back.
 fn answer_size(keep: bool) -> String {
     slowly(call("KeepSize", &format!(" {keep}")))
 }
 
 /// A screen may take a few seconds to come back in another size.
+///
+/// Returns `call` with 15 seconds in place of "--timeout 2".
 fn slowly(call: String) -> String {
     call.replacen("--timeout 2 ", "--timeout 15 ", 1)
 }
 
+// ============================================================================
+// Public API: Answers
+// ============================================================================
+
 /// "Keep", and nothing about what.
+///
+/// Lets the engine tell this from a yes.
 pub(super) fn only_keep(text: &str) -> bool {
     let low = text.to_lowercase();
     let words: Vec<&str> = low
@@ -165,6 +215,8 @@ pub(super) fn only_keep(text: &str) -> bool {
 }
 
 /// What someone answers when they see a new size. `None` is no answer to it.
+///
+/// True keeps the new size, false goes back.
 pub(super) fn keeps_the_size(text: &str) -> Option<bool> {
     let low = text.to_lowercase().replace(['\'', '’'], "");
     let words: Vec<&str> = low
@@ -172,6 +224,7 @@ pub(super) fn keeps_the_size(text: &str) -> Option<bool> {
         .filter(|w| !w.is_empty())
         .collect();
     let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
+    // "Still too small" is a new wish and not an answer.
     let sizes = ["bigger", "smaller", "small", "big", "tiny", "huge", "large"];
     let once_more = ["too", "still", "make", "bit", "more", "even", "screen"];
     if words.len() > 9 || numbers(&words).is_some() || has(&sizes) && has(&once_more) {
@@ -198,18 +251,28 @@ pub(super) fn keeps_the_size(text: &str) -> Option<bool> {
     not.then_some(false)
 }
 
-/// `(uint32 125, uint32 100, '1920x1080', '1280x800')`
+// ============================================================================
+// Internal Helpers: What the Desktop Says
+// ============================================================================
+
+/// What the extension answers, sent as
+/// `(uint32 125, uint32 100, '1920x1080', '1280x800')`.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Said {
+    /// How big everything is now, in percent.
     now: u32,
+    /// How big it was before, in percent.
     was: u32,
+    /// The resolution now.
     resolution: String,
     /// Before, or one that would do it, or all there are.
     other: String,
 }
 
+/// What came of asking the extension.
 #[derive(Debug)]
 enum Tried {
+    /// It answered.
     Said(Said),
     /// Why not.
     DidntListen(String),
@@ -217,10 +280,15 @@ enum Tried {
     NotThere,
 }
 
+/// Reads such an answer from `said`. None when there are not exactly two
+/// numbers in front. A resolution that is missing gives an empty text.
 fn read(said: &str) -> Option<Said> {
+    // Cut at the quotes, the numbers are in the first part, the first
+    // resolution in the second and the other one in the fourth.
     let mut parts = said.split('\'');
     let numbers: Vec<u32> = parts
         .next()?
+        // The name of the type has a 32 in it that would be read as a number.
         .replace("uint32", "")
         .split(|c: char| !c.is_ascii_digit())
         .filter_map(|n| n.parse().ok())
@@ -244,8 +312,15 @@ fn in_words(resolution: &str) -> String {
     }
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 impl Assistant {
     /// Make everything on the screen bigger or smaller.
+    ///
+    /// Returns the question whether to keep it. When it can not go further, the
+    /// reply says so.
     pub(super) fn scale(&mut self, session: &mut Session, zoom: Zoom) -> Reply {
         let wish = match zoom {
             Zoom::More => "bigger".to_string(),
@@ -281,11 +356,14 @@ impl Assistant {
         .stepping_aside()
     }
 
+    /// Asks the extension to try `wish` and returns what came of it.
     fn tried(&self, wish: &str) -> Tried {
         let outcome = self.run_quietly(&try_size(wish));
         if let Some(said) = read(&outcome.stdout).filter(|_| outcome.success()) {
             return Tried::Said(said);
         }
+        // These words in the error mean that the extension is not there, or too
+        // old to know this call.
         let not_there = ["UnknownMethod", "ServiceUnknown", "talkos-desktop-key:"];
         match not_there.iter().any(|sign| outcome.stderr.contains(sign)) {
             true => Tried::NotThere,
@@ -293,6 +371,8 @@ impl Assistant {
         }
     }
 
+    /// The reply for when the desktop said no. `why` is its own message and
+    /// goes into the details.
     fn didnt_listen(&self, why: String) -> Reply {
         Reply::sorry(t!("windows.the_size_didnt_listen"))
             .details(why)
@@ -345,6 +425,8 @@ impl Assistant {
         Some(reply)
     }
 
+    /// Carries out `wish`, or tells which resolutions there are. None only when
+    /// the desktop could not tell that.
     pub(super) fn resolution(&mut self, session: &mut Session, wish: &Wish) -> Option<Reply> {
         if *wish == Wish::Which {
             return self.which_resolutions();
@@ -352,6 +434,8 @@ impl Assistant {
         Some(self.another_resolution(session, wish))
     }
 
+    /// Tries another resolution. Returns the question whether to keep it, or
+    /// says why nothing changed.
     fn another_resolution(&mut self, session: &mut Session, wish: &Wish) -> Reply {
         let word = match wish {
             Wish::Set(across, down) => format!("{across}x{down}"),
@@ -385,6 +469,10 @@ impl Assistant {
     }
 
     /// Whether it went to another resolution at the same size.
+    ///
+    /// The size in percent can be the same before and after, so the resolution
+    /// is compared too. For Wish::Set it also has to be the one that was asked
+    /// for, because without a change `other` is only a suggestion.
     fn is_another(&self, wish: &Wish, said: &Said) -> bool {
         match wish {
             Wish::Set(across, down) => {
@@ -395,7 +483,11 @@ impl Assistant {
         }
     }
 
+    /// Asks whether the new size should stay, with a button for each answer and
+    /// for one more step.
     fn keep_it(&mut self, session: &mut Session, said: &Said) -> Reply {
+        // From now on the engine takes "keep" and "go back" as the answer to
+        // this.
         session.pending = Some(Pending::Size);
         let another = !said.other.is_empty() && said.other != said.resolution;
         let mut reply = Reply::ask(
@@ -419,6 +511,8 @@ impl Assistant {
     }
 
     /// The answer to "keep this size?".
+    ///
+    /// With `keep` the change can still be taken back later with "undo that".
     pub(super) fn keep_the_size(&mut self, keep: bool) -> Reply {
         let outcome = self.run_quietly(&answer_size(keep));
         let Some(said) = read(&outcome.stdout).filter(|_| outcome.success()) else {
@@ -432,6 +526,7 @@ impl Assistant {
             true => said.was.to_string(),
             false => said.other.clone(),
         };
+        // The second command says yes at once, so undo does not ask again.
         let undo = vec![try_size(&before), answer_size(true)];
         self.remember_change(
             &t!("windows.it_stays_at", resolution = now, now = said.now),
@@ -442,10 +537,16 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Runs understand() on all lines of a test file. Returns how many lines
+    /// there are and what was wrong.
     fn right_of(all: &str) -> (usize, Vec<String>) {
         let mut wrong = Vec::new();
         for line in all.lines() {
@@ -462,6 +563,7 @@ mod tests {
         (all.lines().count(), wrong)
     }
 
+    /// Proves that every sentence in this file is understood.
     #[test]
     fn it_is_asked_for_in_many_ways() {
         let (_, wrong) = right_of(include_str!("../../../tests/people/resolution.tsv"));
@@ -469,6 +571,8 @@ mod tests {
     }
 
     /// Written before the code had seen them, and never looked at one by one.
+    ///
+    /// At most one of four may be wrong.
     #[test]
     fn ways_to_say_it_that_nobody_looked_at() {
         let all = include_str!("../../../tests/people/resolution_unseen.tsv");
@@ -477,6 +581,7 @@ mod tests {
         assert!(wrong.len() * 4 <= many, "only {} right", many - wrong.len());
     }
 
+    /// Proves what counts as keep, as go back, and as no answer at all.
     #[test]
     fn an_answer_to_a_new_size_is_heard() {
         for text in [
@@ -502,6 +607,8 @@ mod tests {
         }
     }
 
+    /// Proves that the answer of the desktop is read, also the shorter one from
+    /// before an update.
     #[test]
     fn reads_what_the_desktop_says() {
         let said = read("(uint32 125, uint32 100, '1920x1080', '1280x800')\n").unwrap();
@@ -513,3 +620,5 @@ mod tests {
         assert_eq!(read(""), None);
     }
 }
+
+// END OF FILE

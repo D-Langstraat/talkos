@@ -1,14 +1,26 @@
-//! The key that opens TalkOS.
-//!
-//! Super+Space always does. A tap of Super alone does too for whoever wants
-//! it, whatever the desktop looks like: that and the key that opens this window
-//! are two different choices.
+// ============================================================================
+// File: talkos-core/src/core/assistant/open_key.rs
+// Module: Opening Key
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// The key that opens TalkOS.
+//
+//   - Super+Space does it, as long as nobody chose another. A tap of Super
+//     alone does too for whoever wants it, whatever the desktop looks like:
+//     that and the first key are two different choices.
+//   - Super and Tab together can show all windows or switch apps. That is
+//     another choice here.
+//   - How it works: the choices are switches in the settings of the desktop
+//     part (org.talkos.desktop), and each change can be undone.
+// ============================================================================
 
 use super::engine::Assistant;
 use super::reply::Reply;
 use crate::core::desktop::spoken_key;
 use crate::t;
 
+/// What someone wants to know or change about the keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Wish {
     /// Which key is it?
@@ -21,10 +33,18 @@ pub(super) enum Wish {
     Broken,
 }
 
-/// After its desktop crashed once, Ubuntu starts without any add-on until
-/// someone says otherwise. Super is Ubuntu's again then.
+/// The switch that turns all add-ons of the desktop off. After its desktop
+/// crashed once, Ubuntu starts without any add-on until someone says
+/// otherwise. Super is Ubuntu's again then.
 const ADD_ONS: &str = "org.gnome.shell disable-user-extensions";
 
+// ============================================================================
+// Public API: Reading the Request
+// ============================================================================
+
+/// Reads what is wanted about the opening key, or returns None if the text is
+/// about another key or something else. The order of the checks matters: Tab
+/// first, then a key that is broken, then who gets Super.
 pub(super) fn understand(text: &str) -> Option<Wish> {
     let low = text
         .to_lowercase()
@@ -129,7 +149,13 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     ((asks && key && opens && ours) || (asks && named) || how_to).then_some(Wish::Which)
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 impl Assistant {
+    /// Answers the question or makes the change, and returns the answer with
+    /// the way back.
     pub(super) fn open_key(&mut self, wish: Wish) -> Reply {
         match wish {
             Wish::Which => {
@@ -162,7 +188,8 @@ impl Assistant {
                     _ => "super-tab",
                 };
                 let command = |on: bool| format!("gsettings set org.talkos.desktop {key} {on}");
-                // It may have been left without any job.
+                // The key may have been left without any job. Then it gets its
+                // usual one back first.
                 if key == "super-key" {
                     self.look_up(
                         "[ \"$(gsettings get org.gnome.mutter overlay-key 2>/dev/null)\" = \"''\" ] \
@@ -192,6 +219,9 @@ impl Assistant {
                 == "true"
     }
 
+    /// Finds out why the key does nothing and returns the answer. If the
+    /// add-ons are off, they are switched on again. Otherwise it only tells
+    /// which key opens TalkOS.
     fn mend_the_key(&mut self) -> Reply {
         let key = spoken_key(&self.settings.desktop.hotkey);
         if self.add_ons_are_off() {
@@ -217,12 +247,15 @@ impl Assistant {
         Reply::say(t!("open_key.it_should_open_me_if_it", key = key))
     }
 
+    /// Whether TalkOS has this key. `key` is the name of the switch,
+    /// "super-key" or "super-tab".
     pub(super) fn key_is_ours(&self, key: &str) -> bool {
         let now = self.look_up(&format!("gsettings get org.talkos.desktop {key}"));
         now.stdout.trim() == "true"
     }
 
-    /// Which keys open this window, as things are now.
+    /// Returns the sentences that tell which keys open this window and what
+    /// Super and Tab do, as things are now.
     pub(super) fn keys_in_words(&self) -> String {
         let key = spoken_key(&self.settings.desktop.hotkey);
         let opens = match self.key_is_ours("super-key") {
@@ -248,10 +281,16 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A key that does nothing is noticed, and other broken keys are left
+    /// alone.
     #[test]
     fn a_dead_key_is_noticed() {
         for text in [
@@ -266,6 +305,8 @@ mod tests {
         assert_eq!(understand("fix the page about keys"), None);
     }
 
+    /// Questions, both choices and their way back are understood in many
+    /// wordings.
     #[test]
     fn the_key_is_asked_for_in_many_ways() {
         for text in [
@@ -318,3 +359,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

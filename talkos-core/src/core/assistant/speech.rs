@@ -1,8 +1,21 @@
-//! Paco's spoken voice.
-//!
-//! Off until asked for, because most people read faster. The text is always
-//! there first; speech follows in the background, says the short version, and
-//! stops at once when told to.
+// ============================================================================
+// File: talkos-core/src/core/assistant/speech.rs
+// Module: The Spoken Voice
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Says Paco's answers out loud.
+//
+//   - Off until asked for, because most people read faster.
+//   - The text is always there first. Speech follows in the background, says
+//     the short version (`out_loud`), and stops at once when told to.
+//   - Two kinds of voices: one in the cloud, and one on this computer (Piper,
+//     eSpeak, or Ubuntu's speech service). When the cloud doesn't answer, the
+//     voice here says it.
+//   - What goes to the cloud passes `Gate` first, which writes it down.
+//   - Each answer is said by a thread of its own, so nobody waits for it.
+//     Only `try_out` waits until it is over.
+// ============================================================================
 
 use super::gate::Gate;
 use super::reply::Reply;
@@ -19,7 +32,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// About fifteen seconds of speech.
+/// The most bytes that are said out loud, which is about fifteen seconds of
+/// speech.
 const LONGEST: usize = 220;
 /// After no internet, the voice here talks for this long before another try.
 const REST: Duration = Duration::from_secs(120);
@@ -34,11 +48,20 @@ struct Health {
     rests: Option<Rest>,
 }
 
+/// How long nobody asks the cloud voice for anything.
 #[derive(Clone, Copy, PartialEq)]
 enum Rest {
+    /// The internet was the trouble, so another try is worth it after this
+    /// time.
     Until(Instant),
+    /// The key or the account was the trouble. Trying again by itself would get
+    /// the same answer.
     UntilTurnedOn,
 }
+
+// ============================================================================
+// Initialization
+// ============================================================================
 
 /// Whether he talks, and until when he did.
 #[derive(Default)]
@@ -48,20 +71,27 @@ struct Heard {
 }
 
 impl Heard {
+    /// Notes that he starts to talk.
     fn begins(&self) {
         self.now.store(true, Ordering::Relaxed);
     }
 
+    /// Notes that he stopped talking, and when.
     fn ends(&self) {
         self.now.store(false, Ordering::Relaxed);
         *self.until.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
     }
 }
 
-/// What the cloud voice read for trying out its volume, by voice and words.
-/// The same two words aren't paid for again.
+/// The sound that the cloud voice made for trying out its volume, by the name
+/// of the voice and the words. It is kept so that the same few words aren't
+/// paid for again.
 type Clips = Arc<Mutex<HashMap<(String, String), Vec<u8>>>>;
 
+/// Says things out loud, one at a time. There is one of these for the whole
+/// assistant.
+///
+/// `Arc` lets the thread that talks share these fields with the assistant.
 #[derive(Default)]
 pub struct Speaker {
     /// Set to stop what is being said.
@@ -72,8 +102,15 @@ pub struct Speaker {
     clips: Clips,
 }
 
+// ============================================================================
+// Public API
+// ============================================================================
+
 impl Speaker {
-    /// A word or two at the volume that was just set, to hear how loud it is.
+    /// Says a word or two at the volume that was just set, to hear how loud it
+    /// is. `cloud` is the cloud voice when that one is in use.
+    ///
+    /// What the cloud voice said once for this is kept and played again.
     pub fn test(
         &mut self,
         cloud: Option<CloudVoice>,
@@ -110,10 +147,13 @@ impl Speaker {
         Ok(())
     }
 
-    /// Start saying something, in place of whatever was being said.
+    /// Starts to say `text` with the voice on this computer, in place of
+    /// whatever was being said. Returns an error when there is no voice.
     pub fn say(&mut self, text: &str, settings: &VoiceSettings) -> Result<(), String> {
         self.hush();
         let voice = Here::best(settings).ok_or(NO_VOICE)?;
+        // A new flag for the new words. The old thread keeps the old one, which
+        // `hush` has just set, so it stops and these words go on.
         self.stop = Arc::new(AtomicBool::new(false));
         self.volume.set(settings.volume);
         let (stop, volume) = (Arc::clone(&self.stop), Arc::clone(&self.volume));
@@ -126,13 +166,17 @@ impl Speaker {
         Ok(())
     }
 
-    /// The volume of his voice. Heard at once, also in the middle of a word.
+    /// Sets the volume of his voice, in percent. It is heard at once, also in
+    /// the middle of a word.
     pub fn set_volume(&self, percent: u8) {
         self.volume.set(percent);
     }
 
-    /// The same with the cloud voice. When that doesn't work, the voice here
-    /// says it.
+    /// Starts to say `text` with the cloud voice. When that doesn't work, or
+    /// didn't a moment ago, the voice here says it.
+    ///
+    /// `gate` lets the text out and writes that down. `keep` is where the sound
+    /// goes when it should be kept for the next time, with its name there.
     pub fn say_with(
         &mut self,
         cloud: CloudVoice,
@@ -168,6 +212,8 @@ impl Speaker {
             }
             let mut health = health.lock().unwrap_or_else(|e| e.into_inner());
             match done {
+                // It works, so everything about an earlier trouble is
+                // forgotten.
                 Ok(()) => *health = Health::default(),
                 Err(Trouble::Stopped) => {}
                 Err(trouble) => {
@@ -181,6 +227,7 @@ impl Speaker {
                     if first {
                         health.trouble = Some(trouble);
                     }
+                    // Lets others at it again, because talking takes a while.
                     drop(health);
                     // Half a sentence twice is worse than half a sentence.
                     if !heard {
@@ -197,16 +244,19 @@ impl Speaker {
         Ok(())
     }
 
+    /// Returns how the cloud voice is doing, locked for as long as the result
+    /// is used. A lock that a crashed thread left behind is taken anyway.
     fn health(&self) -> std::sync::MutexGuard<'_, Health> {
         self.health.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// What went wrong with the cloud voice, once.
+    /// Returns what went wrong with the cloud voice, once for each trouble.
     pub fn trouble(&self) -> Option<Trouble> {
         self.health().trouble.take()
     }
 
-    /// Say something with the cloud voice and wait for how it went.
+    /// Says something with the cloud voice and waits until it is over. Returns
+    /// what went wrong, if something did. A success ends any rest.
     pub fn try_out(&mut self, cloud: &CloudVoice, gate: &Gate, text: &str) -> Result<(), Trouble> {
         self.hush();
         self.stop = Arc::new(AtomicBool::new(false));
@@ -223,19 +273,30 @@ impl Speaker {
         Ok(())
     }
 
-    /// Stop in the middle of a word.
+    /// Stops in the middle of a word. Without anything being said, nothing
+    /// happens.
     pub fn hush(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
     }
 }
 
 impl Drop for Speaker {
+    /// Stops talking when the assistant goes away.
     fn drop(&mut self) {
         self.hush();
     }
 }
 
-/// Written to the ledger, sent, and played as it comes.
+// ============================================================================
+// Internal Helpers: The Cloud Voice
+// ============================================================================
+
+/// Says `text` with the cloud voice, and returns when it was heard.
+///
+/// The text is written to the ledger, sent, and played as the sound comes in.
+/// `heard` becomes true as soon as something was played, so that the caller
+/// knows after an error whether to start over. `clip` gets a copy of the
+/// sound, when there is one.
 fn aloud(
     cloud: &CloudVoice,
     gate: &Gate,
@@ -275,6 +336,10 @@ fn aloud(
 const NO_VOICE: &str =
     "There's no voice on this computer yet. One comes with: sudo apt install espeak-ng";
 
+// ============================================================================
+// Internal Helpers: The Voice Here
+// ============================================================================
+
 /// The voice on this computer.
 enum Here {
     /// A script that gives the sound of its first argument, to be played at
@@ -288,6 +353,8 @@ enum Here {
 impl Here {
     /// The best there is: the user's own Piper voice, the plain eSpeak one,
     /// or whatever Ubuntu's speech service has.
+    ///
+    /// Returns None when there is none of them.
     fn best(settings: &VoiceSettings) -> Option<Self> {
         let named = |path: PathBuf| quote(&path.display().to_string());
         if !settings.piper_voice.is_empty() {
@@ -301,6 +368,8 @@ impl Here {
             }
         }
         if let Some(espeak) = program("espeak-ng").or_else(|| program("espeak")) {
+            // The text comes in as `$1`, and `--` before it keeps a text that
+            // begins with a dash from being read as an option.
             return Some(Self::Sound(format!(
                 "exec {} --stdout -- \"$1\"",
                 named(espeak)
@@ -309,7 +378,7 @@ impl Here {
         program("spd-say").map(Self::Service)
     }
 
-    /// Say it, and come back when it was said or `stop` is set.
+    /// Says `text` and returns when it was said, or when `stop` is set.
     fn say(&self, text: &str, volume: &Arc<Volume>, stop: &AtomicBool) {
         match self {
             Self::Sound(script) => {
@@ -323,6 +392,9 @@ impl Here {
                 }
             }
             Self::Service(spd) => {
+                // The speech service takes a loudness from -100 to 100. The
+                // usual volume is as loud as it goes, and more than that isn't
+                // possible.
                 let of_usual = f32::from(volume.get().min(USUAL)) / f32::from(USUAL);
                 let how_loud = (of_usual * 200.0) as i32 - 100;
                 let mut say = Command::new(spd);
@@ -336,13 +408,19 @@ impl Here {
     }
 }
 
+/// Starts a program without input and without its errors, or returns None when
+/// that fails.
+///
+/// It gets a process group of its own. That way `silence` can stop it together
+/// with everything that it started.
 fn start(mut command: Command) -> Option<Child> {
     command.stdin(Stdio::null()).stderr(Stdio::null());
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     command.spawn().ok()
 }
 
-/// Play the sound file that a program writes, while it writes it.
+/// Plays the sound file that a program writes, while it writes it. Returns
+/// when all of it was heard or `stop` is set, and the program is gone.
 fn play(mut child: Child, volume: &Arc<Volume>, stop: &AtomicBool) {
     let go_on = || !stop.load(Ordering::Relaxed);
     if let Some(mut sound) = child.stdout.take() {
@@ -372,8 +450,12 @@ fn play(mut child: Child, volume: &Arc<Volume>, stop: &AtomicBool) {
     silence(child);
 }
 
-/// Read the start of a sound file, up to where the sound is. `None` when it
-/// isn't one channel of 16 bits.
+/// Reads the start of a sound file (WAV), up to where the sound is, and
+/// returns how many samples a second it has. Returns None when it isn't one
+/// channel of 16 bits.
+///
+/// Such a file is made of parts, each with a name of four letters and its
+/// size. "fmt " says how the sound is stored, and "data" is the sound.
 fn rate_of(sound: &mut impl Read) -> Option<u32> {
     let mut start = [0u8; 12];
     sound.read_exact(&mut start).ok()?;
@@ -391,12 +473,15 @@ fn rate_of(sound: &mut impl Read) -> Option<u32> {
         let mut part = vec![0u8; size.min(4096) as usize];
         sound.read_exact(&mut part).ok()?;
         if head.starts_with(b"fmt ") && part.len() >= 16 {
+            // Byte 2 is the number of channels after the kind of file, and byte
+            // 14 the number of bits.
             let plain = part[2..4] == [1, 0] && part[14..16] == [16, 0];
             rate = plain.then(|| u32::from_le_bytes([part[4], part[5], part[6], part[7]]));
         }
     }
 }
 
+/// Waits until a program has ended, and stops it when `stop` is set.
 fn wait_for(mut child: Child, stop: &AtomicBool) {
     while matches!(child.try_wait(), Ok(None)) {
         if stop.load(Ordering::Relaxed) {
@@ -406,6 +491,7 @@ fn wait_for(mut child: Child, stop: &AtomicBool) {
     }
 }
 
+/// Stops a program that still talks, and waits until it is gone.
 fn silence(mut child: Child) {
     if matches!(child.try_wait(), Ok(None)) {
         // SAFETY: plain system call. The child leads its own group and has
@@ -418,16 +504,20 @@ fn silence(mut child: Child) {
             let _ = Command::new(spd).arg("--cancel").status();
         }
     }
+    // Without this it would stay in the list of processes after its end.
     let _ = child.wait();
 }
 
+/// Returns the path of a program, or None when it isn't in one of the folders
+/// of PATH.
 fn program(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
         .map(|folder| folder.join(name))
         .find(|path| path.is_file())
 }
 
-/// What is said out loud: the first sentence or two, and never code or output.
+/// Returns what is said out loud of a reply: the first sentence or two, and
+/// never code or output.
 pub fn out_loud(reply: &Reply) -> String {
     let text = reply.aloud.as_deref().unwrap_or(&reply.text);
     let text = text.split("```").next().unwrap_or_default();
@@ -442,10 +532,16 @@ pub fn out_loud(reply: &Reply) -> String {
     crate::core::text::shorten(said.trim(), LONGEST * 2)
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A long reply is cut, code is left out, and so are the signs for bold
+    /// text and the details.
     #[test]
     fn says_the_short_version() {
         let long = "First point. ".repeat(40);
@@ -459,8 +555,11 @@ mod tests {
         );
     }
 
+    /// Stopping when nothing is said does no harm.
     #[test]
     fn hushing_silence_is_fine() {
         Speaker::default().hush();
     }
 }
+
+// END OF FILE

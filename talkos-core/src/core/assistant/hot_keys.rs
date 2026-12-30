@@ -1,9 +1,20 @@
-//! "Make Super and Tab open you", "when I press Ctrl+Alt+M, play music",
-//! "what does Super and L do?"
-//!
-//! Every key is looked up in the settings of the desktop first, so one that
-//! has a job already is never taken without a word. What a key of one's own
-//! says goes through the same door as something typed, and may as much.
+// ============================================================================
+// File: talkos-core/src/core/assistant/hot_keys.rs
+// Module: Hot Keys (assistant)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Keys that are pressed together: "make Super and Tab open you", "when I
+// press Ctrl+Alt+M, play music", "what does Super and L do?"
+//
+//   - Looked up first: every key is looked up in the settings of the desktop,
+//     so one that has a job there already is never taken without a word.
+//   - Same rules: what a key of one's own says goes through the same door as
+//     something typed, and may as much.
+//   - Names: a `Combo` is the keys pressed together, a `Key` is an action of
+//     the desktop with the combos that start it.
+//   - Limit: changes need a desktop whose settings TalkOS knows (GNOME).
+// ============================================================================
 
 use super::engine::{Assistant, Pending, Session};
 use super::reply::Reply;
@@ -12,17 +23,20 @@ use crate::core::desktop::combo::{self, Combo, Said};
 use crate::core::desktop::key_list::{self, Key};
 use crate::t;
 
+/// What someone wants to do with keys, or to know about them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Wish {
     /// These keys open the Smart Terminal.
     Open(Combo),
     /// These keys do something else, in the person's words.
     Does(Combo, String),
+    /// What these keys do now.
     WhatIs(Combo),
     /// They do nothing any more.
     Blank(Combo),
     /// They do what Ubuntu has them do.
     Usual(Combo),
+    /// All keys that do something.
     List,
     /// The keys of the window itself.
     Mine(super::own_keys::Which),
@@ -111,6 +125,9 @@ const ASKS: &[&str] = &[
     "i'd rather have",
 ];
 
+/// Takes words from `starts` off the front of `text`, again and again, and
+/// returns what is left. Only whole words count, and the longest that fits goes
+/// first.
 fn off<'a>(text: &'a str, starts: &[&str]) -> &'a str {
     let mut rest = text.trim();
     loop {
@@ -126,10 +143,14 @@ fn off<'a>(text: &'a str, starts: &[&str]) -> &'a str {
     }
 }
 
+/// What is asked about a key as a whole, when no other job is named.
 enum Whole {
+    /// It should open the Smart Terminal.
     Open,
-    /// Whether it's said that the key should do nothing.
+    /// It should be free. True when it's said that the key should do nothing,
+    /// and not only that its job goes.
     Blank(bool),
+    /// It should do what Ubuntu has it do.
     Usual,
 }
 
@@ -209,13 +230,17 @@ const SMALL: &[&str] = &[
     "again",
     "thing",
 ];
+/// Words for TalkOS itself. "You" stands first, because it alone can also mean
+/// anything else.
 const US: &[&str] = &["you", "your", "yourself", "paco", "talkos", "smart"];
+/// Words for opening the window.
 const OPENS: &[&str] = &[
     "getting", "bringing", "rather", "open", "opens", "opening", "bring", "brings", "pop", "pops",
     "up", "call", "calls", "launch", "launches", "show", "shows", "summon", "summons", "start",
     "starts", "get", "gets", "trigger", "triggers", "window", "terminal", "smart", "your", "paco",
     "talkos", "yourself", "front", "switch", "change", "move", "assign", "bind", "map", "put",
 ];
+/// Words for taking a job away.
 const OFF: &[&str] = &[
     "remove",
     "delete",
@@ -240,13 +265,19 @@ const OFF: &[&str] = &[
     "won't",
     "never",
 ];
+/// Words for how it was before.
 const BACK: &[&str] = &[
     "before", "back", "reset", "usual", "usually", "normal", "default", "again", "restore",
     "original",
 ];
 
-/// What is asked when every word around the keys is about the keys alone.
-/// Anything else is about something they should do.
+// ============================================================================
+// Internal Helpers: Reading the Words
+// ============================================================================
+
+/// Returns what is asked when every word around the keys is about the keys
+/// alone. None when there is another word, because then it is about something
+/// that they should do.
 fn all_about_the_key(before: &str, after: &str) -> Option<Whole> {
     let rest = [before, after].join(" ");
     let words: Vec<&str> = rest
@@ -266,6 +297,7 @@ fn all_about_the_key(before: &str, after: &str) -> Option<Whole> {
     if any(BACK) && only(&[BACK, &back]) {
         return Some(Whole::Usual);
     }
+    // Words like "about" that only count when one from `OFF` is there too.
     let off = [
         "about", "leave", "turn", "get", "anything", "any", "more", "anymore", "doing",
     ];
@@ -273,6 +305,7 @@ fn all_about_the_key(before: &str, after: &str) -> Option<Whole> {
         return Some(Whole::Blank(any(&["nothing", "blank", "empty", "unused"])));
     }
     // "Make it so these open" lacks the one who should come.
+    // "You" needs a word for opening beside it, and the other names don't.
     let ours = any(&US[1..])
         || rest.contains("you")
             && any(&[
@@ -282,7 +315,8 @@ fn all_about_the_key(before: &str, after: &str) -> Option<Whole> {
     (ours && only(&[OPENS])).then_some(Whole::Open)
 }
 
-/// "open you", "opens the smart terminal", "bring up paco"
+/// Returns whether a job only means to open the Smart Terminal: "open you",
+/// "opens the smart terminal", "bring up paco".
 fn is_us(what: &str) -> bool {
     let words: Vec<&str> = what.split_whitespace().collect();
     let opens = [
@@ -302,6 +336,12 @@ fn is_us(what: &str) -> bool {
         && (first || smart || words.len() == 1)
 }
 
+// ============================================================================
+// Public API: Reading the Request
+// ============================================================================
+
+/// Reads a wish about keys, or returns None when it is about something else or
+/// only mentions a key.
 pub(super) fn understand(text: &str) -> Option<Wish> {
     if let Some(mine) = super::own_keys::wish(text) {
         return Some(mine);
@@ -337,6 +377,7 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     if said.power_button {
         return None;
     }
+    // A tap is Super pressed alone, without another key.
     let tap = combo.key.is_empty();
     if ["what", "what's", "whats", "is", "which", "does"].contains(&first) {
         let asks = after.is_empty()
@@ -413,6 +454,12 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     made(combo, what)
 }
 
+// ============================================================================
+// Internal Helpers: Making the Wish
+// ============================================================================
+
+/// Makes the wish out of the keys and the words for their job. None when the
+/// words tell or complain and give no job.
 fn made(combo: Combo, does: &str) -> Option<Wish> {
     // Whether this shows windows or switches apps is asked for elsewhere.
     let tab = combo.sup && combo.key == "Tab";
@@ -443,7 +490,8 @@ fn made(combo: Combo, does: &str) -> Option<Wish> {
     })
 }
 
-/// "When I press m, play music". Only right after the word for it.
+/// Reads a single letter: "when I press m, play music". Only right after the
+/// word for pressing, because one letter alone could be anything.
 fn one_letter(low: &str) -> Option<Said> {
     for press in ["press ", "hit ", "push "] {
         let Some((before, rest)) = low.split_once(press) else {
@@ -473,7 +521,9 @@ fn one_letter(low: &str) -> Option<Said> {
     None
 }
 
-/// Whether one of Ubuntu's keys is for just this.
+/// Returns whether one of Ubuntu's keys is for just this. The words that say
+/// something have to be the same in both, and small words and the plural "s"
+/// don't count.
 fn is_for(key: &Key, does: &str) -> bool {
     const SMALL: &[&str] = &[
         "a", "an", "the", "my", "this", "all", "to", "of", "open", "launch", "start", "show",
@@ -495,11 +545,17 @@ fn is_for(key: &Key, does: &str) -> bool {
         && (asked == content(&key.does) || asked == by_name)
 }
 
+// ============================================================================
+// Integration Points: The Assistant
+// ============================================================================
+
 impl Assistant {
+    /// Reads all keys of the desktop as they are now.
     fn keys(&self) -> Vec<Key> {
         key_list::read(&self.look_up(key_list::LIST).stdout)
     }
 
+    /// Carries out `wish` and returns the answer.
     pub(super) fn hot_keys(&mut self, session: &mut Session, wish: Wish) -> Reply {
         // What is typed here works on any desktop.
         match &wish {
@@ -530,7 +586,8 @@ impl Assistant {
         }
     }
 
-    /// The person said that these keys may lose the job they have.
+    /// Gives these keys a new job after a yes: the person said that they may lose
+    /// the one they have. `does` is None when they should open the Smart Terminal.
     pub(super) fn take_the_key(
         &mut self,
         session: &mut Session,
@@ -541,6 +598,7 @@ impl Assistant {
         self.set_hot_key(session, &all, combo, does, true)
     }
 
+    /// Gives `combo` a job and returns the answer.
     fn set_hot_key(
         &mut self,
         session: &mut Session,
@@ -567,7 +625,8 @@ impl Assistant {
             return Reply::say(t!("hot_keys.does_already", keys = keys));
         }
         let ours_too = combo.sup && combo.key == "Tab" && !combo.ctrl && !combo.alt && !combo.shift;
-        // Both show windows, so losing one of them is no loss of its own.
+        // With the setting of TalkOS on, Super and Tab show all windows. The
+        // question names that job then, and not the one from the list.
         if !may_take && !has_it.is_empty() {
             let job: Vec<&str> = has_it.iter().map(|key| key.does.as_str()).collect();
             let job = match ours_too && self.key_is_ours("super-tab") {
@@ -582,6 +641,8 @@ impl Assistant {
                 "yes",
             );
         }
+        // `set` holds the commands for the change, and `back` those that put
+        // everything back as it is now.
         let mut set: Vec<String> = has_it
             .iter()
             .filter(|key| !key.opens_us())
@@ -632,7 +693,8 @@ impl Assistant {
         if let Err(reply) = self.set_keys(&set, &back) {
             return reply;
         }
-        // What counts is what the desktop says now.
+        // What counts is what the desktop says now. When the keys aren't there,
+        // everything is put back.
         let there = self.keys().iter().any(|key| key.is_on(&combo));
         if !there {
             for command in &back {
@@ -650,6 +712,8 @@ impl Assistant {
         }
     }
 
+    /// Runs the commands in `set`. When one of them fails, all in `back` run,
+    /// and the error is the answer about it.
     #[allow(clippy::result_large_err)]
     fn set_keys(&mut self, set: &[String], back: &[String]) -> Result<(), Reply> {
         for command in set {
@@ -666,7 +730,8 @@ impl Assistant {
         Ok(())
     }
 
-    /// The settings of TalkOS follow what the desktop has.
+    /// Keeps the key that opens TalkOS in its settings, as the desktop has it
+    /// now, so that both agree.
     pub(super) fn keep_our_key(&mut self) {
         let now = self.keys().into_iter().find(Key::opens_us);
         let Some(key) = now.and_then(|key| key.set.into_iter().next()) else {
@@ -680,8 +745,9 @@ impl Assistant {
         }
     }
 
-    /// A letter that did something everywhere could not be typed any more. It
-    /// works as something to type here, and with other keys from anywhere.
+    /// Answers when someone wants a letter alone as a key. A letter that did
+    /// something everywhere could not be typed any more. It works as something to
+    /// type here, and with other keys from anywhere, so both are offered.
     fn only_with_another(&mut self, combo: &Combo, does: Option<&str>) -> Reply {
         let better = Combo {
             ctrl: true,
@@ -708,6 +774,7 @@ impl Assistant {
         )
     }
 
+    /// Answers what these keys do now, or that they are free.
     pub(super) fn what_a_key_does(&mut self, all: &[Key], combo: &Combo) -> Reply {
         let keys = combo.in_words();
         let tab = combo.accelerator() == "<Super>Tab" && self.key_is_ours("super-tab");
@@ -729,6 +796,7 @@ impl Assistant {
         }
     }
 
+    /// Takes the job off these keys and returns the answer with a way back.
     fn blank_a_key(&mut self, all: &[Key], combo: &Combo) -> Reply {
         let keys = combo.in_words();
         // Nothing may listen to Super, not even Ubuntu.
@@ -778,13 +846,15 @@ impl Assistant {
         self.remember_change(&says, t!("hot_keys.the_keys").into(), Vec::new(), back)
     }
 
-    /// Back to the job that Ubuntu ships it with.
+    /// Gives the keys back the job that Ubuntu ships them with.
     fn usual_key(&mut self, all: &[Key], combo: &Combo) -> Reply {
         let keys = combo.in_words();
         let theirs: Vec<Key> = all
             .iter()
             .filter(|key| key.command.is_none())
             .filter(|key| {
+                // With the memory backend, gsettings doesn't see what is saved,
+                // so it prints the value that Ubuntu ships.
                 let usual = self.look_up(&format!(
                     "env GSETTINGS_BACKEND=memory gsettings get {} {}",
                     key.schema, key.name
@@ -821,6 +891,8 @@ impl Assistant {
         self.remember_change(&says, t!("hot_keys.the_keys").into(), Vec::new(), back)
     }
 
+    /// Lists all keys in four groups: the person's own, what is typed here,
+    /// those of the window, and those of Ubuntu.
     fn list_hot_keys(&mut self, all: &[Key]) -> Reply {
         let line = |key: &Key, does: &str| {
             let keys: Vec<String> = key
@@ -868,11 +940,16 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::super::own_keys::Which;
     use super::*;
 
+    /// Proves that a combo and its job are read from everyday sentences.
     #[test]
     fn keys_are_asked_for_in_everyday_words() {
         for (text, keys) in [
@@ -921,6 +998,8 @@ mod tests {
         }
     }
 
+    /// Proves that questions, taking a job off and giving it back are told
+    /// apart.
     #[test]
     fn asked_about_cleared_and_given_back() {
         let l = || Combo::read("<Super>l").unwrap();
@@ -954,6 +1033,7 @@ mod tests {
         ));
     }
 
+    /// Proves that sentences that only mention a key are left alone.
     #[test]
     fn what_only_mentions_a_key_is_left_alone() {
         for text in [
@@ -971,8 +1051,10 @@ mod tests {
         }
     }
 
-    /// Sentences of made-up people, from before the rules were tried on
-    /// them. The number only goes up; a wrong act is worse than none.
+    /// Counts how many sentences of made-up people are read rightly. They are from
+    /// before the rules were tried on them. The number only goes up, and a wrong
+    /// act is worse than none, so not one may be read wrongly. The variable
+    /// KEYS_ASKED can name another file with such sentences.
     #[test]
     fn how_other_people_ask_for_keys() {
         let mut right = 0;
@@ -1009,3 +1091,5 @@ mod tests {
         assert!(right >= 68, "{right}");
     }
 }
+
+// END OF FILE

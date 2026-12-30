@@ -1,10 +1,25 @@
-//! Manual pages, as text. They are written for a printer, in lines that begin
-//! with a dot. Only what a reader needs of that is understood here: titles,
-//! options with what they do, and which words belong together.
+// ============================================================================
+// File: talkos-core/src/core/manual/man.rs
+// Module: Manual Pages (man)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Turns the source of a manual page into plain text.
+//
+//   - The format: manual pages are written for a printer, in lines that begin
+//     with a dot. A line like ".SH NAME" is an order, a macro, and "\fB"
+//     inside a line changes the font.
+//   - Two ways of writing them are read: the usual one, and the one from BSD.
+//   - Limit: only what a reader needs is understood here: titles, options
+//     with what they do, and which words belong together. Tables and macros
+//     that a page makes for itself are left out.
+// ============================================================================
 
 use super::page::one_line;
 use super::Part;
 
+/// A manual page as text. The parts are in the order of the page, without the
+/// one called "name".
 #[derive(Debug, Default, PartialEq)]
 pub struct Page {
     /// "ls, dir"
@@ -14,14 +29,23 @@ pub struct Page {
     pub parts: Vec<Part>,
 }
 
-/// `None` when it only points to another page, or has no name.
+// ============================================================================
+// Public API
+// ============================================================================
+
+/// Reads the source of a manual page.
+///
+/// Returns `None` when it only points to another page, or has no name.
 pub fn read(text: &str) -> Option<Page> {
     let mut page = Page::default();
     let mut now = Part::default();
+    // The big title that we are below. A small title gets it in front of its
+    // own.
     let mut over = String::new();
     // The next line is the name of an option, and what follows says what it does.
     let mut names_one = false;
     let mut as_it_is = false;
+    // The line that ends a block that is skipped, while we are in one.
     let mut skips: Option<String> = None;
     for line in text.lines() {
         if let Some(end) = &skips {
@@ -30,11 +54,15 @@ pub fn read(text: &str) -> Option<Page> {
             }
             continue;
         }
+        // A line that begins with a dot or an apostrophe is an order.
+        // Everything else is text.
         let Some(rest) = line.strip_prefix(['.', '\'']).filter(|_| line.len() > 1) else {
             let words = said(line);
             if words.trim().is_empty() {
                 continue;
             }
+            // `take` returns the flag and sets it back to false in one step, so
+            // only the first line after ".TP" becomes the name of an option.
             let gap = as_it_is || std::mem::take(&mut names_one);
             put(&mut now.text, &words, gap);
             if gap && !as_it_is {
@@ -85,6 +113,8 @@ pub fn read(text: &str) -> Option<Page> {
             "de" | "de1" | "ig" | "am" => skips = Some("..".to_string()),
             "TS" => skips = Some(".TE".to_string()),
             "B" | "I" | "BR" | "RB" | "BI" | "IB" | "IR" | "RI" | "SM" | "SB" | "R" => {
+                // In "BR" and the like the words change their font and are
+                // joined without a space. With one font they stay apart.
                 let joins = name.len() == 2 && name != "SM" && name != "SB";
                 let words = match joins {
                     true => split(args).concat(),
@@ -114,6 +144,13 @@ pub fn read(text: &str) -> Option<Page> {
     (!page.names.is_empty()).then_some(page)
 }
 
+// ============================================================================
+// Internal Helpers: Building the Page
+// ============================================================================
+
+/// Closes the part that was being read, and puts it into the page. `now` is
+/// empty again after it, and `over` is the big title above it. The part called
+/// "name" gives the names and the one line about the page.
 fn finish(page: &mut Page, now: &mut Part, over: &str) {
     let mut done = std::mem::take(now);
     let lines = done.text.lines().map(tidy).filter(|line| !line.is_empty());
@@ -134,6 +171,8 @@ fn finish(page: &mut Page, now: &mut Part, over: &str) {
     page.parts.push(done);
 }
 
+/// Returns the line with single spaces, and without those that the joining of
+/// words has left before a colon or inside brackets.
 fn tidy(line: &str) -> String {
     let line = one_line(line);
     line.replace(" :", ":")
@@ -141,6 +180,8 @@ fn tidy(line: &str) -> String {
         .replace(" )", ")")
 }
 
+/// Adds words to a text, with a space in between, or on a new line if
+/// `own_line` is true.
 fn put(text: &mut String, words: &str, own_line: bool) {
     if own_line && !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
@@ -150,7 +191,8 @@ fn put(text: &mut String, words: &str, own_line: bool) {
     text.push_str(words.trim());
 }
 
-/// "ENVIRONMENT VARIABLES" is shouting.
+/// Turns a title in capitals into plain writing, because "ENVIRONMENT
+/// VARIABLES" is shouting. One that has small letters stays as it is.
 fn calm(title: &str) -> String {
     if title.chars().any(|c| c.is_lowercase()) {
         return title.to_string();
@@ -162,8 +204,14 @@ fn calm(title: &str) -> String {
     })
 }
 
-/// The arguments of a macro: quotes keep words together.
+// ============================================================================
+// Internal Helpers: Macros and Letters
+// ============================================================================
+
+/// Splits the arguments of a macro into words. Quotes keep words together, and
+/// the signs for the printer are taken out of each word.
 fn split(args: &str) -> Vec<String> {
+    // `any` is true once a word has begun, even if it is empty as in "".
     let (mut all, mut one, mut quoted, mut any) = (Vec::new(), String::new(), false, false);
     let mut letters = args.chars().peekable();
     while let Some(c) = letters.next() {
@@ -200,15 +248,18 @@ fn split(args: &str) -> Vec<String> {
     all
 }
 
+/// Returns all arguments of a macro in one line.
 fn words_of(args: &str) -> String {
     split(args).join(" ")
 }
 
+/// Returns the first argument of a macro, or "" if it has none.
 fn first_word(args: &str) -> String {
     split(args).into_iter().next().unwrap_or_default()
 }
 
-/// "Fl v Ar file": in BSD's way a line can name more of these.
+/// Returns the text of a line in BSD's way, where one line can name more
+/// macros: "Fl v Ar file" is "-v file".
 fn mdoc(args: &str) -> String {
     let mut line = String::new();
     let mut minus = false;
@@ -232,7 +283,8 @@ fn mdoc(args: &str) -> String {
     line
 }
 
-/// The letters without what a printer does with them.
+/// Returns the text without what is only for the printer: fonts, sizes and
+/// moves of the pen. Signs that have a name become letters.
 fn said(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut letters = text.chars().peekable();
@@ -245,6 +297,7 @@ fn said(text: &str) -> String {
             break;
         };
         match what {
+            // The rest of the line is a remark.
             '"' | '#' => break,
             '-' => out.push('-'),
             'e' | '\\' => out.push('\\'),
@@ -292,6 +345,9 @@ fn said(text: &str) -> String {
 }
 
 /// "B", "(CW" or "[CB]" after a sign that wants a name.
+///
+/// It takes these letters from the text and returns the name without its
+/// bracket.
 fn named(letters: &mut std::iter::Peekable<std::str::Chars>) -> String {
     match letters.next() {
         Some('(') => letters.by_ref().take(2).collect(),
@@ -301,6 +357,8 @@ fn named(letters: &mut std::iter::Peekable<std::str::Chars>) -> String {
     }
 }
 
+/// Returns the sign for its two-letter name in the printer's language. One that
+/// is not known gives "".
 fn sign_of(name: &str) -> &'static str {
     match name {
         "aq" | "cq" | "oq" => "'",
@@ -326,10 +384,16 @@ fn sign_of(name: &str) -> &'static str {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Names, titles, options and fonts of a usual page come out as plain text,
+    /// and a page that only points to another gives nothing.
     #[test]
     fn a_manual_page_reads_like_a_page() {
         let text = r#".\" A remark
@@ -380,6 +444,7 @@ Never open it.
         assert_eq!(read(".so man1/pot.1\n"), None);
     }
 
+    /// The same for a page in the way of BSD.
     #[test]
     fn and_so_does_one_from_bsd() {
         let text = ".Dd May 1, 2026\n.Dt POT 1\n.Sh NAME\n.Nm pot\n.Nd warm some soup\n\
@@ -396,3 +461,5 @@ Never open it.
         );
     }
 }
+
+// END OF FILE

@@ -1,10 +1,22 @@
-//! What someone can see, they can change by saying so: the words in the
-//! window, like the hint in the box or the name of a button.
-//!
-//! A sentence that quotes something on the screen is about that thing. So this
-//! comes before anything that only sounds alike, needs no model, and takes
-//! quoted words exactly as they were typed. Words that say what a switch does,
-//! or what a yes covers, stay true whatever someone would like to read there.
+// ============================================================================
+// File: talkos-core/src/core/assistant/relabel.rs
+// Module: Relabel (own words in the window)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// What someone can see, they can change by saying so: the words in the
+// window, like the hint in the box or the name of a button.
+//
+//   - Early: a sentence that quotes something on the screen is about that
+//     thing. So this comes before anything that only sounds alike. It needs
+//     no model and takes quoted words exactly as they were typed.
+//   - Honest: words that say what a switch does, or what a yes covers, stay
+//     true, whatever someone would like to read there.
+//   - How it fits: the engine calls understand() and then relabel(). Which
+//     pieces there are is in WORDS in theme.rs, and the new words are saved
+//     with the rest of the look.
+//   - Limit: only sentences in English are understood.
+// ============================================================================
 
 use super::engine::{Assistant, Session};
 use super::reply::Reply;
@@ -13,6 +25,11 @@ use crate::core::theme::{fit_to_show, true_words, Shown, Theme, WORDS};
 use crate::core::undo::LOOK;
 use crate::t;
 
+// ============================================================================
+// Public API: What Can Be Wished
+// ============================================================================
+
+/// What should happen to words on the screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Wish {
     /// Other words for this piece. Empty takes it away, and `None` brings back
@@ -26,6 +43,10 @@ pub(super) enum Wish {
     Elsewhere(String),
 }
 
+// ============================================================================
+// Internal Helpers: Reading Words and Quotes
+// ============================================================================
+
 /// A part of the sentence: quoted, or plain.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Bit {
@@ -34,8 +55,12 @@ struct Bit {
 }
 
 /// The sentence with each quote in one piece.
+///
+/// Returns the bits in their order. Plain ones that are empty are left out.
 fn bits(text: &str) -> Vec<Bit> {
     let letters: Vec<char> = text.trim().chars().collect();
+    // Which signs close a quote that begins with `open`. The curly ones come in
+    // pairs, the straight ones close themselves.
     let closes = |open: char| match open {
         '"' => &['"'][..],
         '\'' => &['\''],
@@ -43,6 +68,8 @@ fn bits(text: &str) -> Vec<Bit> {
         '\u{2018}' => &['\u{2019}'],
         _ => &[],
     };
+    // True where no letter or digit stands, which also means the start and the
+    // end of the text.
     let edge = |at: Option<&char>| at.is_none_or(|c| !c.is_alphanumeric());
     let (mut all, mut plain, mut at) = (Vec::new(), String::new(), 0);
     while at < letters.len() {
@@ -54,6 +81,8 @@ fn bits(text: &str) -> Vec<Bit> {
             .filter(|_| starts_here)
             .find(|&i| ends.contains(&letters[i]) && i > at + 1 && edge(letters.get(i + 1)));
         match end {
+            // mem::take moves the plain text out and leaves an empty string for
+            // what comes after the quote.
             Some(end) => {
                 all.push(Bit {
                     text: std::mem::take(&mut plain),
@@ -79,6 +108,8 @@ fn bits(text: &str) -> Vec<Bit> {
     all
 }
 
+/// The words of `text` in small letters. A dot inside a word stays, so that the
+/// name of a file can be told.
 fn words(text: &str) -> Vec<String> {
     text.to_lowercase()
         .replace('\u{2019}', "'")
@@ -88,22 +119,29 @@ fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// The same words with one blank between them, for comparing.
 fn plain(text: &str) -> String {
     words(text).join(" ")
 }
 
+/// Whether somebody means what is `shown` with what they `said`. In longer
+/// words a typing mistake is forgiven.
 fn same(said: &str, shown: &str) -> bool {
     let (said, shown) = (plain(said), plain(shown));
     said == shown || shown.len() >= 8 && is_typo_of(&said, &shown)
 }
 
 /// The piece that shows these words now, or did as it was made.
+///
+/// None when nothing in the window says that.
 fn showing(said: &str, look: &Theme) -> Option<&'static Shown> {
     let now = WORDS.iter().find(|w| same(said, look.says(w)));
     now.or_else(|| WORDS.iter().find(|w| same(said, w.usual())))
 }
 
 /// What the plain words around a quote call it: "the typing hint".
+///
+/// `said` is a part of the sentence. None when no piece has such a name.
 fn called(said: &str) -> Option<&'static Shown> {
     let said = words(said);
     let fits = |name: &str| {
@@ -129,11 +167,14 @@ const TURNS: &[&str] = &[
     "read",
     "as",
 ];
+/// Words that ask for a change.
 const VERBS: &[&str] = &[
     "change", "rename", "replace", "make", "turn", "set", "call", "let", "have", "swap", "switch",
     "edit", "label", "want", "instead", "relabel", "should", "when",
 ];
+/// Words that take a piece away.
 const AWAY: &[&str] = &["hide", "remove", "drop", "lose", "delete"];
+/// Words that bring the usual words back.
 const BACK: &[&str] = &["back", "restore", "show", "reset", "unhide"];
 /// These are about files, names, chats and the like, and not about the window.
 const OTHER: &[&str] = &[
@@ -154,12 +195,13 @@ const OTHER: &[&str] = &[
     "find",
 ];
 
-/// What it is about when only "that" or "there" is said, and the sentence is
-/// no longer than that.
+/// Words that want nothing to be there. They count only in a sentence that
+/// has nothing else to say, see AROUND.
 const EMPTY: &[&str] = &[
     "blank", "empty", "nothing", "clear", "gone", "without", "hide", "remove", "drop", "lose",
     "delete", "erase",
 ];
+/// Words that want the usual text again.
 const AS_IT_WAS: &[&str] = &[
     "back",
     "restore",
@@ -286,15 +328,27 @@ const AROUND: &[&str] = &[
     "you",
 ];
 
+// ============================================================================
+// Internal Helpers: Pointing at Words
+// ============================================================================
+
 /// "Where it says start just leave that blank": points at words on the screen,
 /// quoted or not, or at what was changed a moment ago, and says what has to
 /// come of them.
+///
+/// `look` is how the window looks now, `last` the piece that was changed a
+/// moment ago, and `quotes` how many quotes are in the text. None when nothing
+/// is pointed at, or when a word is left that does not belong to such a
+/// sentence.
 fn pointed_at(
     text: &str,
     look: &Theme,
     last: Option<&'static Shown>,
     quotes: usize,
 ) -> Option<Wish> {
+    // `low` has one entry for each entry of `whole`, also an empty one. So a
+    // position means the same word in both, and the new text can be cut from
+    // what was really typed.
     let whole: Vec<&str> = text.split_whitespace().collect();
     let low: Vec<String> = whole.iter().map(|w| plain(w)).collect();
     if whole.len() > 24 {
@@ -308,6 +362,8 @@ fn pointed_at(
     {
         return None;
     }
+    // Whether something right before this word points to it: "it says ...",
+    // "the word ...".
     let points = |at: usize| {
         let before = |back: usize| at.checked_sub(back).map_or("", |i| low[i].as_str());
         match before(1) {
@@ -325,6 +381,8 @@ fn pointed_at(
                 .iter()
                 .any(|place| after.starts_with(place))
     };
+    // Every place in the sentence is tried, and at each one the longest text
+    // first. So "new chat" is found before "chat" could be.
     let found = (0..low.len()).find_map(|at| {
         (1..=6.min(low.len() - at)).rev().find_map(|many| {
             let end = at + many;
@@ -340,6 +398,8 @@ fn pointed_at(
         Some(found) => found,
         None => {
             let named = called(text);
+            // The piece can also be meant by its own name, or be the last one
+            // that was changed. Then no words of the sentence belong to it.
             (named.or(last)?, 0, 0)
         }
     };
@@ -353,6 +413,7 @@ fn pointed_at(
     };
     let has = |some: &[&str]| rest.iter().any(|i| some.contains(&low[*i].as_str()));
     let two = |a: &str, b: &str| {
+        // Whether these two words follow each other in what is left.
         let pair = |w: &[usize]| low[w[0]] == a && low[w[1]] == b;
         rest.windows(2).any(pair)
     };
@@ -375,6 +436,8 @@ fn pointed_at(
         }
     }
     // Other words for it, and only for what was pointed at.
+    // A `?` alone on a line: without words that were pointed at, the function
+    // ends here.
     found?;
     let from = (end..low.len()).find(|i| {
         ["to", "say", "read", "put", "write", "with", "into"].contains(&low[*i].as_str())
@@ -383,6 +446,8 @@ fn pointed_at(
         return None;
     }
     let mut new: Vec<&str> = whole[from + 1..].to_vec();
+    // "To start instead please": what only rounds off the sentence is not part
+    // of the new words.
     while new
         .last()
         .is_some_and(|w| ["there", "instead", "please", "now"].contains(&plain(w).as_str()))
@@ -395,8 +460,15 @@ fn pointed_at(
     Some(Wish::Say(piece, Some(fit_to_show(new)?)))
 }
 
-/// `shown` is what else can be seen: the last answer and the buttons under it.
-/// `last` is what was changed a moment ago.
+// ============================================================================
+// Public API
+// ============================================================================
+
+/// Finds out whether `text` wants other words in the window, and which.
+///
+/// `look` is how the window looks now. `shown` is what else can be seen: the
+/// last answer and the buttons under it. `last` is what was changed a moment
+/// ago. None means that the sentence is for other code.
 pub(super) fn understand(
     text: &str,
     look: &Theme,
@@ -421,6 +493,8 @@ pub(super) fn understand(
         .map(|b| b.text.as_str())
         .collect();
     let first = around_words.first().map_or("", String::as_str);
+    // First what points at words, then a sentence without quotes, and only then
+    // the quotes. The first two are more exact about the rest of the sentence.
     if let Some(wish) = pointed_at(text, look, last, quotes.len()) {
         return Some(wish);
     }
@@ -484,6 +558,14 @@ pub(super) fn understand(
     known(old, new, look, shown)
 }
 
+// ============================================================================
+// Internal Helpers: From the Old Words to the New
+// ============================================================================
+
+/// Decides what happens when `old` should become `new`.
+///
+/// The result says whether it is a piece that can change, words that have to
+/// stay true, or a part of an answer. None when `old` is nowhere on the screen.
 fn known(old: &str, new: &str, look: &Theme, shown: &[String]) -> Option<Wish> {
     if let Some(piece) = showing(old, look) {
         return Some(Wish::Say(piece, Some(fit_to_show(new)?)));
@@ -494,6 +576,8 @@ fn known(old: &str, new: &str, look: &Theme, shown: &[String]) -> Option<Wish> {
     let old = plain(old);
     let there = shown.iter().any(|s| {
         let s = plain(s);
+        // A single word is found in many answers by chance, so only several
+        // words count as a part of one.
         s == old || old.contains(' ') && s.contains(&old)
     });
     there.then_some(Wish::Elsewhere(old))
@@ -502,6 +586,8 @@ fn known(old: &str, new: &str, look: &Theme, shown: &[String]) -> Option<Wish> {
 /// "Change say what you want to ask me anything", "call the box ask me
 /// anything": most people type no quotes. What stands on the screen, word for
 /// word where the old words belong, tells just as much.
+///
+/// Returns the piece and its new words, or None when it is not that clear.
 fn without_quotes(text: &str, look: &Theme) -> Option<(&'static Shown, String)> {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let text = text.trim_end_matches(" please").trim();
@@ -514,6 +600,8 @@ fn without_quotes(text: &str, look: &Theme) -> Option<(&'static Shown, String)> 
     if ["call", "name", "label"].contains(&verb.as_str()) {
         let rest = rest.strip_prefix("the ")?;
         let low = rest.to_lowercase();
+        // The longest name that fits wins, so a name is not cut by a shorter
+        // one.
         let (piece, name) = WORDS
             .iter()
             .flat_map(|w| w.called().iter().map(move |name| (w, name.as_str())))
@@ -524,6 +612,8 @@ fn without_quotes(text: &str, look: &Theme) -> Option<(&'static Shown, String)> 
     if !["change", "rename", "replace", "make", "turn", "swap"].contains(&verb.as_str()) {
         return None;
     }
+    // Every "to" in the sentence could be the turn. Only one that has the words
+    // of a piece right before it counts, and of those the first.
     [" to say ", " to read ", " to ", " into ", " with "]
         .iter()
         .flat_map(|turn| rest.match_indices(turn))
@@ -536,6 +626,8 @@ fn without_quotes(text: &str, look: &Theme) -> Option<(&'static Shown, String)> 
             let only = [plain(look.says(piece)), plain(piece.usual())]
                 .iter()
                 .any(|shown| {
+                    // "?" is in no list, so it stands for "does not end with
+                    // these words".
                     let before = said.strip_suffix(shown.as_str()).unwrap_or("?").trim();
                     [
                         "",
@@ -555,6 +647,9 @@ fn without_quotes(text: &str, look: &Theme) -> Option<(&'static Shown, String)> 
 }
 
 /// "Change where it says Paco to": the words on the screen, without quotes.
+///
+/// `before` is the text up to the new words. None when it does not end with
+/// words that the window shows.
 fn ends_in_a_piece(before: &str, look: &Theme) -> Option<&'static Shown> {
     let mut said = words(before);
     while said.last().is_some_and(|w| {
@@ -572,12 +667,19 @@ fn ends_in_a_piece(before: &str, look: &Theme) -> Option<&'static Shown> {
 }
 
 /// "the hint to type here": what it's about, and the new words.
+///
+/// None when there is no such word in between, or nothing behind it.
 fn split_at_turn(text: &str) -> Option<(String, String)> {
     let low = text.to_lowercase();
+    // The positions found in the small letters are used in the original. That
+    // works only when both have the same length, and a few letters of the world
+    // change theirs.
     if low.len() != text.len() {
         return None;
     }
     let mut turns: Vec<&&str> = TURNS.iter().collect();
+    // Of two turns at the same place the longer one counts: "to say" before
+    // "to".
     turns.sort_by_key(|t| std::cmp::Reverse(t.len()));
     let (at, end) = turns
         .iter()
@@ -595,6 +697,10 @@ fn split_at_turn(text: &str) -> Option<(String, String)> {
     (!new.is_empty()).then(|| (text[..at].to_string(), new.to_string()))
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 impl Assistant {
     /// What else can be read in the window: the last answer and its buttons.
     pub(super) fn on_the_screen(&self, session: &Session) -> Vec<String> {
@@ -603,6 +709,11 @@ impl Assistant {
         buttons.chain(last.map(|turn| turn.text.clone())).collect()
     }
 
+    /// Carries out `wish`: saves the new words with the look, or explains why
+    /// they can not change.
+    ///
+    /// The reply comes with an undo. The piece is remembered, so that "make
+    /// that blank" right after it is understood.
     pub(super) fn relabel(&mut self, wish: Wish) -> Reply {
         let (piece, new) = match wish {
             Wish::Say(piece, new) => (piece, new),
@@ -623,6 +734,8 @@ impl Assistant {
         let before = Theme::load();
         let mut look = before.clone();
         match &new {
+            // The usual words are not saved. The piece then follows the
+            // language again.
             Some(new) if new != piece.usual() => {
                 look.words.insert(piece.id.to_string(), new.clone());
             }
@@ -656,10 +769,16 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Runs understand() on the usual look with one answer on the screen, and
+    /// puts the result into two short texts for comparing.
     fn u(text: &str) -> Option<(String, String)> {
         let shown = ["I can start a new chat for you.".to_string()];
         Some(match understand(text, &Theme::default(), &shown, None)? {
@@ -670,6 +789,8 @@ mod tests {
         })
     }
 
+    /// Proves what is changed by many sentences, and that others are left
+    /// alone.
     #[test]
     fn what_is_seen_can_be_said_another_way() {
         for (text, piece, new) in [
@@ -733,6 +854,8 @@ mod tests {
     }
 
     /// Only the number, so that nobody writes code for these.
+    ///
+    /// At least 8 of 10 sentences in the file have to be right.
     #[test]
     fn others_can_too() {
         let all = include_str!("../../../tests/people/words_unseen.tsv");
@@ -752,6 +875,9 @@ mod tests {
     }
 
     /// After the hint was made to say "Start".
+    ///
+    /// Runs all lines of a test file. Returns how many are right, and a line
+    /// about each wrong one.
     fn points(all: &str) -> (usize, Vec<String>) {
         let mut look = Theme::default();
         look.words.insert("hint".into(), "Start".into());
@@ -778,6 +904,7 @@ mod tests {
         (right, wrong)
     }
 
+    /// Proves that every sentence in this file about pointing is understood.
     #[test]
     fn words_on_the_screen_are_pointed_at() {
         let (_, wrong) = points(include_str!("../../../tests/people/pointing.tsv"));
@@ -785,6 +912,8 @@ mod tests {
     }
 
     /// Only the number, so that nobody writes code for these.
+    ///
+    /// At least 21 lines of the file have to be right.
     #[test]
     fn others_point_too() {
         let (right, wrong) = points(include_str!("../../../tests/people/pointing_unseen.tsv"));
@@ -792,3 +921,5 @@ mod tests {
         assert!(right >= 21, "{right} of {}", right + wrong.len());
     }
 }
+
+// END OF FILE

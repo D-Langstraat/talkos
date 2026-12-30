@@ -1,13 +1,30 @@
-//! "Home", "downloads", "trash": only a name, like in a search box, and it
-//! opens. And a browser in a private window, which must never turn into a
-//! normal one.
+// ============================================================================
+// File: talkos-core/src/core/assistant/names.rs
+// Module: Names (of things and of the usual folders)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Two things about names: where a name in a sentence ends, and which usual
+// folder a name alone means.
+//
+//   - "Home", "downloads", "trash": only a name, like in a search box, and it
+//     opens.
+//   - "Call it Repairs for me so I can sort my bills": the name is Repairs.
+//     The code that makes, moves and renames files asks here for that.
+//   - Limit: the word lists are English.
+// ============================================================================
 
 use super::engine::Assistant;
 use super::reply::Reply;
 use crate::core::text::is_typo_of;
 
-/// "Repairs for me so I can sort my bills" is called Repairs. People go on
-/// talking after a name, and a name ends where that starts.
+// ============================================================================
+// Public API: Names in a Sentence
+// ============================================================================
+
+/// Returns the name at the beginning of what was said. "Repairs for me so I
+/// can sort my bills" is called Repairs: people go on talking after a name,
+/// and a name ends where that starts. A name in quotes is returned whole.
 pub(super) fn only_the_name(said: &str) -> String {
     const ENDS: &[&str] = &[
         "so", "because", "since", "cause", "cos", "please", "yeah", "um", "uh", "okay", "ok",
@@ -47,9 +64,11 @@ pub(super) fn only_the_name(said: &str) -> String {
     }
 }
 
-/// Whether the rest of a sentence can be the name of something. Said with
-/// "called", or in quotes, anything is a name. Otherwise a name is a few words
-/// that name a thing, and no talk about one: "to the list you can see".
+/// Whether the rest of a sentence can be the name of something.
+///
+/// Said with "called", or in quotes, anything is a name, and nobody has to ask
+/// here. Otherwise a name is a few words that name a thing, and no talk about
+/// one: "to the list you can see".
 pub(super) fn reads_like_a_name(name: &str) -> bool {
     const LEADS_ON: &[&str] = &[
         "to", "where", "that", "which", "so", "if", "when", "from", "with", "of", "by", "as",
@@ -107,7 +126,11 @@ pub(super) fn reads_like_a_name(name: &str) -> bool {
             && !words.iter().any(|w| TALKS.contains(w))
 }
 
-/// What people call the usual folders.
+// ============================================================================
+// Public API: The Usual Folders
+// ============================================================================
+
+/// What people call the usual folders, and the name that TalkOS has for each.
 const FOLDERS: &[(&str, &str)] = &[
     ("home", "home"),
     ("home folder", "home"),
@@ -137,7 +160,8 @@ const FOLDERS: &[(&str, &str)] = &[
     ("rubbish", "trash"),
 ];
 
-/// The usual folder that a name alone means.
+/// Returns the usual folder that a name alone means, or None. It may have a
+/// slip of the finger in it, and "please" or "folder" after it.
 pub(super) fn folder_named(text: &str) -> Option<&'static str> {
     let low = text.trim().trim_end_matches(['.', '!']).to_lowercase();
     let low = low.trim_end_matches(" please");
@@ -154,6 +178,8 @@ pub(super) fn folder_named(text: &str) -> Option<&'static str> {
                 letters.sort_unstable();
                 letters
             };
+            // `sorted` has the letters in order, so two words with the same
+            // letters are equal. The first letter has to be right.
             said.len() == name.len() && sorted(said) == sorted(name) && said[..1] == name[..1]
         };
         FOLDERS.iter().find(|(said, _)| {
@@ -169,7 +195,13 @@ pub(super) fn folder_named(text: &str) -> Option<&'static str> {
     exact.or_else(near).map(|(_, folder)| *folder)
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 impl Assistant {
+    /// Opens one of the folders from `folder_named`. Returns None if this
+    /// computer has no such folder.
     pub(super) fn open_named_folder(&mut self, folder: &str) -> Option<Reply> {
         if folder == "trash" {
             return Some(self.launch_target("the trash", "trash:///"));
@@ -179,10 +211,16 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Names of folders are read, also with a slip in them, and other short
+    /// words are left alone.
     #[test]
     fn a_name_alone_is_a_folder() {
         for (said, folder) in [
@@ -209,3 +247,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

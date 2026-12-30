@@ -1,5 +1,20 @@
-//! After something was let go over the taco, TalkOS comes up, or they stay
-//! where they are. What was dropped lies here either way.
+// ============================================================================
+// File: talkos-core/src/core/assistant/after_drop.rs
+// Module: After a Drop (reading a wish)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Understands what people say about dropping something on the taco: whether
+// TalkOS should come up afterwards, or they stay where they are. What was
+// dropped lies here either way.
+//
+//   - How it fits in: the engine asks understand() about each message and
+//     hands the answer, through ask(), to the settings of the desktop.
+//   - A rule and not one drop: "I dropped a file on the taco" tells about one
+//     drop and is left alone. Only a sentence with a word like "when" or
+//     "always" is a wish.
+//   - Limit: it reads English sentences of up to 24 words.
+// ============================================================================
 
 use super::again::CHATTER;
 use crate::core::desktop::preferences::{Ask, To};
@@ -8,6 +23,9 @@ use crate::core::desktop::preferences::{Ask, To};
 pub(super) const NAME: &str = "coming to me after a drop on the taco";
 
 /// Whether a drop brings them here, when that is what they decide.
+///
+/// Returns true to come here, false to stay, and None when the text is about
+/// something else.
 pub(super) fn understand(text: &str) -> Option<bool> {
     let low = text.to_lowercase().replace('\u{2019}', "'");
     let words: Vec<&str> = low
@@ -45,6 +63,9 @@ pub(super) fn understand(text: &str) -> Option<bool> {
         "show",
     ]);
     let not = has(&["don't", "dont", "not", "never", "stop", "without", "no"]);
+    // "Don't stay where I am" says stay and not, so it means go. With a word
+    // for going in it too ("stay here, don't switch") the "not" belongs to the
+    // going, and they stay.
     match (stays, goes) {
         (true, _) => Some(not && !goes),
         (false, true) => Some(!not),
@@ -52,6 +73,7 @@ pub(super) fn understand(text: &str) -> Option<bool> {
     }
 }
 
+/// Makes the request that sets this: on when `goes`, else off.
 pub(super) fn ask(goes: bool) -> Ask {
     Ask {
         setting: NAME.to_string(),
@@ -59,10 +81,16 @@ pub(super) fn ask(goes: bool) -> Ask {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Checks rules in both directions, and that one drop or a question is no
+    /// rule.
     #[test]
     fn a_drop_brings_them_here_or_leaves_them() {
         for (said, goes) in [
@@ -96,3 +124,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

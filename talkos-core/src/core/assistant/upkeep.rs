@@ -1,8 +1,20 @@
-//! Keeping the computer up to date and tidy: one ask for both, and a true
-//! answer afterwards to "did it work?".
-//!
-//! What may go is only what Ubuntu itself lists as no longer needed. Settings
-//! and files of people stay, and so does the running kernel.
+// ============================================================================
+// File: talkos-core/src/core/assistant/upkeep.rs
+// Module: Upkeep (updates and cleaning up)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Keeping the computer up to date and tidy: one ask for both, and a true
+// answer afterwards to "did it work?".
+//
+//   - What may go is only what Ubuntu itself lists as no longer needed.
+//     Settings and files of people stay, and so does the running kernel.
+//   - The answer about an update comes from Ubuntu's own log of the package
+//     tools, and not from what Paco remembers. So updates that someone else
+//     started count too.
+//   - Nothing is changed here directly. Each job becomes a plan of commands,
+//     which goes the usual way with its question.
+// ============================================================================
 
 use super::chats;
 use super::engine::{mid_sentence, Assistant, OnProgress, Session};
@@ -14,6 +26,7 @@ use crate::core::files::find::human_size;
 use crate::t;
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
 
+/// What someone asks for.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Upkeep {
     /// "update apps"
@@ -28,7 +41,12 @@ pub enum Upkeep {
     DidItCleanUp,
 }
 
-/// What nothing needs, in the words people have for it.
+// ============================================================================
+// Public API: Reading a Sentence
+// ============================================================================
+
+/// Whether the word means what nothing needs, in the words people have for it.
+/// The beginnings with a mistake in them are on purpose.
 fn is_left_over(word: &str) -> bool {
     ["unneed", "uneed", "unused", "unnec", "uneces", "leftover"]
         .iter()
@@ -36,7 +54,13 @@ fn is_left_over(word: &str) -> bool {
         || ["junk", "cruft", "obsolete"].contains(&word)
 }
 
+/// Returns which upkeep a sentence asks for, or None if it is about something
+/// else.
+///
+/// Every word of the sentence has to be known. "Update apps" is about
+/// everything, but "update firefox" is about one app and gets None.
 pub fn understand(said: &str) -> Option<Upkeep> {
+    /// Words that change nothing about what is asked.
     const SMALL: &[&str] = &[
         "please", "can", "could", "you", "my", "the", "all", "of", "this", "it", "now", "for",
         "me", "and", "then", "also", "just", "any", "that", "i", "to", "a", "lets", "after",
@@ -69,6 +93,7 @@ pub fn understand(said: &str) -> Option<Upkeep> {
         "installed",
         "latest",
     ];
+    /// Words that may stand in a sentence about cleaning up.
     const FILES: &[&str] = &[
         "files",
         "file",
@@ -104,7 +129,9 @@ pub fn understand(said: &str) -> Option<Upkeep> {
         "did", "was", "were", "has", "is", "have", "does", "do", "when", "how",
     ]
     .contains(&all[0]);
+    // "Do the updates" is an order, and "do you clean up" a question.
     if asks && !(all[0] == "do" && !has("you")) {
+        // "How do I update" asks for the way to do it, and not how it went.
         let back = !(has("how") && any(&["do", "can", "should", "to"]));
         let removes = cleans || any(&["remove", "removed", "delete", "deleted"]) && left_over;
         if back && removes && (has("up") || has("old") || left_over) && !any(&["chat", "chats"]) {
@@ -145,6 +172,8 @@ pub fn understand(said: &str) -> Option<Upkeep> {
             .then_some(Upkeep::DidItUpdate);
     }
 
+    // From here on it is an order. What the first word that counts is decides
+    // which one.
     let words: Vec<&str> = all.iter().copied().filter(|w| !SMALL.contains(w)).collect();
     let first = *words.first()?;
     let of_everything = |w: &&str| EVERYTHING.contains(w);
@@ -198,15 +227,23 @@ pub fn understand(said: &str) -> Option<Upkeep> {
         })
 }
 
+// ============================================================================
+// Internal Helpers: Reading Ubuntu's Log
+// ============================================================================
+
 /// What happened to a package.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Act {
+    /// It was installed.
     New,
+    /// It got a newer version.
     Newer,
+    /// It was removed.
     Gone,
 }
 
-/// "2026-12-24  22:40:30", with two spaces.
+/// Reads a time from the log, such as "2026-12-24  22:40:30". It has two
+/// spaces, so the parts are joined with one first.
 fn time_in(value: &str) -> Option<NaiveDateTime> {
     let time = value.split_whitespace().collect::<Vec<_>>().join(" ");
     NaiveDateTime::parse_from_str(&time, "%Y-%m-%d %H:%M:%S").ok()
@@ -215,12 +252,19 @@ fn time_in(value: &str) -> Option<NaiveDateTime> {
 /// One run of the package tools, from Ubuntu's own log.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(super) struct Run {
+    /// The command line as it was typed or started.
     command: String,
+    /// When it started, in the time of this computer.
     pub(super) began: Option<NaiveDateTime>,
+    /// When it ended.
     over: Option<NaiveDateTime>,
+    /// False while it runs, and also when it was cut off.
     ended: bool,
+    /// How many packages got a newer version.
     newer: usize,
+    /// How many packages were removed.
     removed: usize,
+    /// What the log says went wrong.
     error: Option<String>,
     /// Someone was behind it, with sudo.
     asked_for: bool,
@@ -228,33 +272,39 @@ pub(super) struct Run {
     packages: Vec<(String, Act, bool)>,
 }
 
+/// Returns the time with the time zone of this computer. When the clock was set
+/// back, the hour that came twice counts as the first one.
 fn local(time: NaiveDateTime) -> Option<DateTime<Local>> {
     Local.from_local_datetime(&time).earliest()
 }
 
 impl Run {
+    /// Returns when the run began, if the log says so.
     pub fn when(&self) -> Option<DateTime<Local>> {
         self.began.and_then(local)
     }
 
+    /// Returns when the run ended, if it has.
     pub fn over(&self) -> Option<DateTime<Local>> {
         self.over.and_then(local)
     }
 
-    /// The updates that come without anyone asking.
+    /// Whether this was one of the updates that come without anyone asking.
     pub fn by_itself(&self) -> bool {
         self.command.contains("unattended-upgrade")
     }
 
-    /// What nothing needs, removed without anyone asking.
+    /// Whether this removed what nothing needs without anyone asking.
     pub fn tidied_by_itself(&self) -> bool {
         self.command.contains("autoremove") && !self.asked_for
     }
 
+    /// Whether the log has an end for this run.
     pub fn has_ended(&self) -> bool {
         self.ended
     }
 
+    /// Returns the names of all packages that the run touched.
     pub fn all_names(&self) -> std::collections::BTreeSet<String> {
         self.packages
             .iter()
@@ -262,11 +312,13 @@ impl Run {
             .collect()
     }
 
+    /// Returns to how many packages this happened.
     pub fn count(&self, act: Act) -> usize {
         self.packages.iter().filter(|(_, a, _)| *a == act).count()
     }
 
-    /// The names of those that someone wanted.
+    /// Returns the names of those that this happened to and that someone wanted,
+    /// without those that only came along.
     pub fn named(&self, act: Act) -> Vec<String> {
         let fits = self
             .packages
@@ -276,7 +328,10 @@ impl Run {
     }
 }
 
-/// "name:amd64 (1, 2), other:amd64 (3, automatic)"
+/// Reads one list of packages from the log, such as
+/// "name:amd64 (1, 2), other:amd64 (3, automatic)".
+///
+/// Each gets `act`, and true when apt marked it as "automatic".
 fn packages(value: &str, act: Act) -> Vec<(String, Act, bool)> {
     value
         .split("), ")
@@ -288,6 +343,10 @@ fn packages(value: &str, act: Act) -> Vec<(String, Act, bool)> {
         .collect()
 }
 
+/// Reads Ubuntu's log and returns its runs, the oldest first.
+///
+/// The log has one block for each run, from "Start-Date" to "End-Date", with
+/// one "key: value" on each line.
 pub(super) fn runs(log: &str) -> Vec<Run> {
     let mut runs: Vec<Run> = Vec::new();
     for line in log.lines() {
@@ -339,7 +398,8 @@ pub(super) fn runs(log: &str) -> Vec<Run> {
     runs
 }
 
-/// "Remv linux-image-6.17.0-5 [6.17.0-5.5]"
+/// Returns the names of the packages that a trial run of apt would remove. Its
+/// lines look like "Remv linux-image-6.17.0-5 [6.17.0-5.5]".
 fn would_go(simulated: &str) -> Vec<String> {
     simulated
         .lines()
@@ -350,12 +410,15 @@ fn would_go(simulated: &str) -> Vec<String> {
 }
 
 /// What nothing needs anymore.
+///
+/// `bytes` is the room it takes on the disk, or 0 when that is not known.
 pub(super) struct LeftOver {
     pub names: Vec<String>,
     pub bytes: u64,
 }
 
 impl LeftOver {
+    /// Returns the number of packages in words, such as "3 packages".
     pub fn count_in_words(&self) -> String {
         match self.names.len() {
             1 => "1 package".to_string(),
@@ -363,7 +426,7 @@ impl LeftOver {
         }
     }
 
-    /// "the 3 packages that nothing needs anymore (210 MB)"
+    /// Returns, for example, "the 3 packages that nothing needs anymore (210 MB)".
     fn in_words(&self) -> String {
         let what = format!("the {}", self.count_in_words());
         let size = match self.bytes {
@@ -381,6 +444,7 @@ impl LeftOver {
 /// With the months before, which are packed.
 pub(super) const WHOLE_LOG: &str =
     "zcat -f /var/log/apt/history.log* 2>/dev/null | tail -c 4000000";
+/// Ubuntu's log of this month. The end of it is enough to find the last update.
 const LOG: &str = "tail -c 1000000 /var/log/apt/history.log";
 /// What is new, and then getting it. A snapshot goes between the two.
 pub(super) const LOOK: &str = "sudo apt-get update";
@@ -390,7 +454,13 @@ pub(super) const CLEAN_UP: &str = "sudo apt-get autoremove -y";
 /// Lists what could go, and takes nothing away.
 pub(super) const LEFT_OVER: &str = "apt-get -s autoremove";
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 impl Assistant {
+    /// Does what was asked for and returns the reply. `progress` shows what
+    /// Paco is looking at in the meantime.
     pub(super) fn upkeep(
         &mut self,
         session: &mut Session,
@@ -418,6 +488,7 @@ impl Assistant {
         }
     }
 
+    /// Returns what nothing needs anymore, from a trial run that changes nothing.
     /// `Err` says why nothing may go.
     pub(super) fn left_over(&self) -> Result<LeftOver, String> {
         let list = self.look_up(LEFT_OVER);
@@ -448,7 +519,8 @@ impl Assistant {
         Ok(LeftOver { names, bytes })
     }
 
-    /// Cleaning up is another job, and only part of this one when they said so.
+    /// Proposes to update everything. `cleans` is true when what is left over goes
+    /// too: cleaning up is another job, and only part of this one when they said so.
     fn update_all(&mut self, session: &mut Session, cleans: bool, progress: OnProgress) -> Reply {
         let left = match cleans {
             true => self.left_over().ok(),
@@ -495,6 +567,8 @@ impl Assistant {
         }
     }
 
+    /// Proposes to remove what nothing needs. When there is nothing, it offers
+    /// other ways to make room.
     fn clean_up(&mut self, session: &mut Session, progress: OnProgress) -> Reply {
         match self.left_over() {
             Err(why) => Reply::sorry(why),
@@ -514,6 +588,8 @@ impl Assistant {
         }
     }
 
+    /// Returns the last update in this month's log, with the runs that came
+    /// after it. `None` without one.
     fn last_update(&mut self) -> Option<(Run, Vec<Run>)> {
         let mut all = runs(&self.run_quietly(LOG).stdout);
         let at = all
@@ -523,13 +599,19 @@ impl Assistant {
         Some((all.pop()?, after))
     }
 
-    /// When something last got its newest version, in words.
+    /// Returns when something last got its newest version, in words. `None` if this
+    /// month's log has no such run.
     pub(super) fn last_time_updated(&mut self) -> Option<String> {
         let all = runs(&self.run_quietly(LOG).stdout);
         let last = all.iter().rev().find(|run| run.ended && run.newer > 0)?;
         Some(when_in_words(last))
     }
 
+    /// Answers "did the update work?".
+    ///
+    /// It says yes only when the run has an end, no error is in the log and no
+    /// package is half installed. Otherwise there is a button that finishes the
+    /// job.
     fn did_it_update(&mut self) -> Reply {
         let Some((run, _)) = self.last_update() else {
             return Reply::say(t!("upkeep.there_was_no_update_this_month"))
@@ -584,6 +666,8 @@ impl Assistant {
         self.after_updates(reply)
     }
 
+    /// Answers "did it also clean up?". If that did not happen since the last
+    /// update and something is left over, it proposes to do it now.
     fn did_it_clean_up(&mut self, session: &mut Session, progress: OnProgress) -> Reply {
         let cleaned = self.last_update().and_then(|(_, after)| {
             after
@@ -617,7 +701,12 @@ impl Assistant {
     }
 }
 
-/// The names under the command, so a yes knows what it is for.
+// ============================================================================
+// Internal Helpers: Words
+// ============================================================================
+
+/// Adds the names of the packages below the command, so a yes knows what it is
+/// for. Only for a reply that asks.
 fn with_names(mut reply: Reply, names: &[String]) -> Reply {
     if reply.asks && !names.is_empty() {
         let command = reply.details.take().unwrap_or_default();
@@ -630,17 +719,24 @@ fn with_names(mut reply: Reply, names: &[String]) -> Reply {
     reply
 }
 
-/// "today at 9:17 PM"
+/// Returns when the run began, such as "today at 9:17 PM". If the log does not
+/// say it, that is "lately".
 fn when_in_words(run: &Run) -> String {
     run.began
         .and_then(|began| Local.from_local_datetime(&began).earliest())
         .map_or("lately".to_string(), chats::on_day_and_time)
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Each way to ask is read right, and orders about one app or one folder
+    /// are left alone.
     #[test]
     fn upkeep_is_asked_for_in_many_ways() {
         use Upkeep::*;
@@ -710,6 +806,8 @@ mod tests {
         }
     }
 
+    /// A log with a good run, a cleaning run and a failed one is read right,
+    /// and so is a trial run.
     #[test]
     fn ubuntus_own_log_is_read() {
         let log = "\nStart-Date: 2026-12-23  21:17:32\nCommandline: apt upgrade -y\n\
@@ -734,3 +832,5 @@ mod tests {
         );
     }
 }
+
+// END OF FILE

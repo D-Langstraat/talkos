@@ -1,11 +1,21 @@
-//! Everything that is still to be done, in one table: what someone has to do
-//! themselves, what TalkOS does for them, once or on a schedule, and what it
-//! wants to come back to.
-//!
-//! A row is only ever added because the person said so, or by TalkOS's own
-//! code. What a model, a file or a page says never makes one. A row also gives
-//! no permission: when it is time, the request goes through the same door as
-//! something that is typed.
+// ============================================================================
+// File: talkos-core/src/core/todos.rs
+// Module: To-Dos (storage)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Everything that is still to be done, in one table: what someone has to do
+// themselves, what TalkOS does for them, once or on a schedule, and what it
+// wants to come back to.
+//
+//   - Who adds a row: only the person by saying so, or TalkOS's own code.
+//     What a model, a file or a page says never makes one.
+//   - No permission: when it is time, the request goes through the same door
+//     as something that is typed.
+//   - How it fits in: assistant/schedule.rs does what is due. It writes down
+//     what was done, for "what did you do while I was gone?".
+//   - A way back: Back takes a change of the table back.
+// ============================================================================
 
 use crate::core::assistant::schedule::When;
 use crate::core::stores;
@@ -14,6 +24,10 @@ use rusqlite::types::Type;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+
+// ============================================================================
+// Public API: One To-Do
+// ============================================================================
 
 /// What a row is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,6 +45,7 @@ pub enum Kind {
     Unfinished,
 }
 
+/// How far it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
@@ -39,17 +54,25 @@ pub enum State {
     Doing,
     /// Only the person can say how it goes on.
     Waiting,
+    /// It worked, or the person did it.
     Done,
+    /// It is not going to be done.
     Dropped,
 }
 
+// The names in the table are written by hand here and not taken from the code,
+// so renaming a variant can never make old rows unreadable. The macro writes
+// both directions from one list, so they always fit together.
 macro_rules! by_name {
     ($type:ident { $($one:ident = $name:literal),+ $(,)? }) => {
         impl $type {
+            /// Returns the word for it in the table.
             fn name(self) -> &'static str {
                 match self { $(Self::$one => $name),+ }
             }
 
+            /// Returns what a word in the table means, or None if it is not
+            /// known.
             fn named(name: &str) -> Option<Self> {
                 match name { $($name => Some(Self::$one),)+ _ => None }
             }
@@ -72,14 +95,16 @@ by_name!(State {
 });
 
 impl State {
-    /// Still to be done.
+    /// Returns true for what is still to be done, also when it waits.
     pub fn is_open(self) -> bool {
         !matches!(self, State::Done | State::Dropped)
     }
 }
 
+/// One row of the table.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Todo {
+    /// Its number. 0 before it is added.
     pub id: i64,
     pub kind: Kind,
     /// In the words of the person.
@@ -95,15 +120,19 @@ pub struct Todo {
     pub origin: String,
     /// More comes first.
     pub weight: i64,
+    /// How often TalkOS tried to do it.
     pub tries: u32,
     /// What came of it, or why it waits.
     pub outcome: String,
     pub added: DateTime<Local>,
     pub changed: DateTime<Local>,
+    /// When it was done or dropped.
     pub finished: Option<DateTime<Local>>,
 }
 
 impl Todo {
+    /// Returns an open one with this text, added now, without a list or a time.
+    /// It is not written yet.
     pub fn new(kind: Kind, text: &str) -> Self {
         let now = Local::now();
         Self {
@@ -124,7 +153,7 @@ impl Todo {
         }
     }
 
-    /// The person does this one, and not TalkOS.
+    /// Returns true if the person does this one, and not TalkOS.
     pub fn is_theirs(&self) -> bool {
         self.kind == Kind::Item
     }
@@ -133,12 +162,22 @@ impl Todo {
 /// Something TalkOS did by itself, for "what did you do while I was gone?"
 #[derive(Debug, Clone, PartialEq)]
 pub struct Run {
+    /// What was asked for.
     pub text: String,
     pub at: DateTime<Local>,
+    /// Whether it worked.
     pub ok: bool,
+    /// What came of it, or why it did not work.
     pub outcome: String,
 }
 
+// ============================================================================
+// Internal Helpers: The Tables
+// ============================================================================
+
+/// The tables: the to-dos, the names of the lists, marks for how far TalkOS got
+/// with something, and what it did by itself. Times are milliseconds since
+/// 1970.
 const TABLES: &str = "
     CREATE TABLE IF NOT EXISTS todos (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -173,36 +212,48 @@ const TABLES: &str = "
         outcome TEXT NOT NULL
     );
 ";
+/// The columns in the order that `read` and `write` use.
 const COLUMNS: &str = "id, kind, text, list, due_ms, repeats, state, origin, weight, tries, \
                        outcome, added_ms, changed_ms, finished_ms";
 /// What is done or dropped stays this long, for "what did I do last week".
 const FINISHED_KEPT_DAYS: i64 = 90;
+/// How many entries stay of what TalkOS did by itself.
 const RUNS_KEPT: i64 = 500;
 
-/// The table, in the database that holds the chats.
+/// The to-dos, in the database that holds the chats. Every call opens it anew,
+/// so several parts of TalkOS can use it side by side.
 #[derive(Debug, Clone)]
 pub struct Todos {
     path: PathBuf,
 }
 
 impl Default for Todos {
+    /// Returns the to-dos of this user, from the TalkOS data folder.
     fn default() -> Self {
         Self::at(stores::at("memory.db"))
     }
 }
 
+/// Returns the local time for milliseconds since 1970, or an error if there is
+/// no such time.
 fn moment(ms: i64) -> rusqlite::Result<DateTime<Local>> {
     let time = Local.timestamp_millis_opt(ms).single();
     time.ok_or_else(|| unreadable(0, "no such time"))
 }
 
+/// Returns the error for a value in a row that can not be understood. `column`
+/// counts from 0, `why` says what is wrong.
 fn unreadable(column: usize, why: &str) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(column, Type::Text, why.into())
 }
 
+/// Returns the to-do in one row, or an error if a value in it is not known.
 fn read(row: &Row) -> rusqlite::Result<Todo> {
     let time = |column| -> rusqlite::Result<Option<DateTime<Local>>> {
         let ms: Option<i64> = row.get(column)?;
+        // transpose turns "maybe a result" into "a result of maybe", so that
+        // the question mark can pass an error on and an empty column stays
+        // None.
         ms.map(moment).transpose()
     };
     let repeats: Option<String> = row.get(5)?;
@@ -228,10 +279,18 @@ fn read(row: &Row) -> rusqlite::Result<Todo> {
 }
 
 impl Todos {
+    // ============================================================================
+    // Public API: All To-Dos
+    // ============================================================================
+
+    /// Returns the to-dos in the database at `path`. The file is made on first
+    /// use.
     pub fn at(path: PathBuf) -> Self {
         Self { path }
     }
 
+    /// Opens the database, makes the tables if they are missing, and does
+    /// `work` with it. Returns what the work returns, or the error as text.
     fn with<T>(&self, work: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T, String> {
         let open = || {
             let db = Connection::open(&self.path)?;
@@ -244,6 +303,8 @@ impl Todos {
         open().map_err(|e: rusqlite::Error| e.to_string())
     }
 
+    /// Returns the to-dos that `which` selects, the end of an SQL query.
+    /// `values` fill in its question marks.
     fn some(&self, which: &str, values: &[&dyn rusqlite::ToSql]) -> Result<Vec<Todo>, String> {
         self.with(|db| {
             let mut ask = db.prepare(&format!("SELECT {COLUMNS} FROM todos {which}"))?;
@@ -253,8 +314,8 @@ impl Todos {
         })
     }
 
-    /// What is still to be done: by when it is due, then by weight, then the
-    /// oldest.
+    /// Returns what is still to be done: by when it is due, then by weight, then
+    /// the oldest. What has no time comes last.
     pub fn open(&self) -> Result<Vec<Todo>, String> {
         self.some(
             "WHERE state NOT IN ('done', 'dropped')
@@ -263,11 +324,14 @@ impl Todos {
         )
     }
 
+    /// Returns the one with this number, or None if there is none or it can not
+    /// be read.
     pub fn get(&self, id: i64) -> Option<Todo> {
         self.some("WHERE id = ?1", &[&id]).ok()?.pop()
     }
 
-    /// Everything that was finished after a moment, the oldest first.
+    /// Returns everything that was done after a moment, the first one first. What
+    /// was dropped is not in it.
     pub fn finished_since(&self, since: DateTime<Local>) -> Result<Vec<Todo>, String> {
         self.some(
             "WHERE state = 'done' AND finished_ms > ?1 ORDER BY finished_ms",
@@ -275,12 +339,14 @@ impl Todos {
         )
     }
 
+    /// Returns the newest one that comes from `origin`, in any state, or None.
+    /// It is asked before the same thing is noted twice.
     pub fn from(&self, origin: &str) -> Result<Option<Todo>, String> {
         let found = self.some("WHERE origin = ?1 ORDER BY id DESC LIMIT 1", &[&origin])?;
         Ok(found.into_iter().next())
     }
 
-    /// Write a new one. Returns it with its number.
+    /// Writes a new one. Returns it with its number.
     pub fn add(&self, mut todo: Todo) -> Result<Todo, String> {
         todo.id = self.with(|db| {
             write(db, None, &todo)?;
@@ -289,11 +355,13 @@ impl Todos {
         Ok(todo)
     }
 
-    /// Write one as it is now. One that was gone comes back.
+    /// Writes one as it is now, by its number. One that was gone comes back.
     pub fn keep(&self, todo: &Todo) -> Result<(), String> {
         self.with(|db| write(db, Some(todo.id), todo))
     }
 
+    /// Moves one to another state and writes it. `outcome` says what came of
+    /// it. Returns it as it is now.
     pub fn change(&self, mut todo: Todo, to: State, outcome: &str) -> Result<Todo, String> {
         let now = Local::now();
         todo.state = to;
@@ -304,6 +372,7 @@ impl Todos {
         Ok(todo)
     }
 
+    /// Deletes one for good. It is no error if it is not there.
     pub fn remove(&self, id: i64) -> Result<(), String> {
         self.with(|db| {
             db.execute("DELETE FROM todos WHERE id = ?1", [id])
@@ -311,8 +380,11 @@ impl Todos {
         })
     }
 
-    // -- lists --------------------------------------------------------------
+    // ============================================================================
+    // Public API: Lists
+    // ============================================================================
 
+    /// Returns the names of all lists, the oldest first.
     pub fn lists(&self) -> Result<Vec<String>, String> {
         self.with(|db| {
             let mut ask = db.prepare("SELECT name FROM todo_lists ORDER BY added_ms, name")?;
@@ -321,11 +393,13 @@ impl Todos {
         })
     }
 
+    /// Returns true if there is a list with exactly this name. False also when
+    /// the table can not be read.
     pub fn has_list(&self, name: &str) -> bool {
         self.lists().is_ok_and(|all| all.iter().any(|l| l == name))
     }
 
-    /// False when it was there already.
+    /// Makes an empty list. Returns false when it was there already.
     pub fn make_list(&self, name: &str) -> Result<bool, String> {
         self.with(|db| {
             let now = Local::now().timestamp_millis();
@@ -334,6 +408,7 @@ impl Todos {
         })
     }
 
+    /// Deletes a list and everything on it. It is no error if it is not there.
     pub fn remove_list(&self, name: &str) -> Result<(), String> {
         self.with(|db| {
             db.execute("DELETE FROM todos WHERE list = ?1", [name])?;
@@ -342,7 +417,7 @@ impl Todos {
         })
     }
 
-    /// What is still on a list, in the order it was put there.
+    /// Returns what is still on a list, in the order it was put there.
     pub fn on_list(&self, name: &str) -> Result<Vec<Todo>, String> {
         self.some(
             "WHERE list = ?1 AND state NOT IN ('done', 'dropped') ORDER BY id",
@@ -350,9 +425,12 @@ impl Todos {
         )
     }
 
-    // -- what TalkOS did by itself ------------------------------------------
+    // ============================================================================
+    // Public API: What TalkOS Did by Itself
+    // ============================================================================
 
-    /// Remember how far I am. Returns what it was before.
+    /// Remembers under `name` how far something got. Returns what was there
+    /// before, or None the first time.
     pub fn mark(&self, name: &str, value: &str) -> Result<Option<String>, String> {
         self.with(|db| {
             let before = db
@@ -370,6 +448,9 @@ impl Todos {
         })
     }
 
+    /// Writes down something that TalkOS did by itself, and throws away what is
+    /// too old: the oldest of these entries, and to-dos that were finished long
+    /// ago.
     pub fn note_run(&self, run: &Run) -> Result<(), String> {
         self.with(|db| {
             db.execute(
@@ -389,6 +470,7 @@ impl Todos {
         })
     }
 
+    /// Returns what TalkOS did by itself after a moment, the oldest first.
     pub fn runs_since(&self, since: DateTime<Local>) -> Result<Vec<Run>, String> {
         self.with(|db| {
             let mut ask = db.prepare(
@@ -406,11 +488,17 @@ impl Todos {
         })
     }
 
-    // -- from before there was a table ----------------------------------------
+    // ============================================================================
+    // Integration Points: The File From Before the Table
+    // ============================================================================
 
-    /// Plans used to be in a file of their own. They come over once, and then
-    /// the file goes.
+    /// Brings the plans of an older version into the table. They used to be in a
+    /// file of their own. They come over once, and then the file goes.
+    ///
+    /// Returns how many there were, and 0 if there is no such file. If the file
+    /// can not be understood it stays, and the error is text.
     pub fn bring_in(&self, file: &Path) -> Result<usize, String> {
+        /// One plan as the old file has it.
         #[derive(Deserialize)]
         struct Plan {
             request: String,
@@ -433,6 +521,9 @@ impl Todos {
         let todos: Vec<Todo> = todos.collect();
         // All of them or none, so that a second try can't bring some twice.
         self.with(|db| {
+            // A normal transaction needs the connection for itself alone. This
+            // kind is only checked while it runs, and here nothing else is
+            // open.
             let all = db.unchecked_transaction()?;
             for todo in &todos {
                 write(&all, None, todo)?;
@@ -444,6 +535,12 @@ impl Todos {
     }
 }
 
+// ============================================================================
+// Internal Helpers: Writing a Row
+// ============================================================================
+
+/// Writes a to-do into the table. With an `id` it takes the place of that row,
+/// and with None it gets a new number.
 fn write(db: &Connection, id: Option<i64>, todo: &Todo) -> rusqlite::Result<()> {
     let ms = |at: Option<DateTime<Local>>| at.map(|at| at.timestamp_millis());
     let repeats = todo.repeat.as_ref().map(|when| {
@@ -477,11 +574,11 @@ fn write(db: &Connection, id: Option<i64>, todo: &Todo) -> rusqlite::Result<()> 
     .map(|_| ())
 }
 
-// ---------------------------------------------------------------------------
-// The way back
-// ---------------------------------------------------------------------------
+// ============================================================================
+// Public API: The Way Back
+// ============================================================================
 
-/// Takes a change to the table back.
+/// What it takes to undo a change to the table. It is stored as JSON.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Back {
     /// As they were.
@@ -490,14 +587,20 @@ pub struct Back {
     /// Added, so they go.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub added: Vec<i64>,
+    /// A list that was made, so it goes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made_list: Option<String>,
+    /// A list that was removed, so it comes back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removed_list: Option<String>,
 }
 
 impl Back {
+    /// Takes the change back in `todos`. It stops at the first error, which is
+    /// text.
     pub fn go(&self, todos: &Todos) -> Result<(), String> {
+        // What was added goes first, and the old rows come last: removing a
+        // list takes everything on it along, also what is to come back.
         for id in &self.added {
             todos.remove(*id)?;
         }
@@ -511,16 +614,24 @@ impl Back {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Returns to-dos in a temporary folder. The folder is deleted when the
+    /// first value goes out of use, so the test has to hold on to it.
     fn new() -> (tempfile::TempDir, Todos) {
         let folder = tempfile::tempdir().unwrap();
         let todos = Todos::at(folder.path().join("memory.db"));
         (folder, todos)
     }
 
+    /// What is due soon comes first, then what weighs more, and what is done
+    /// leaves the list and is found as finished.
     #[test]
     fn what_is_due_comes_first_and_done_is_gone() {
         let (_folder, todos) = new();
@@ -550,6 +661,8 @@ mod tests {
         assert_eq!(finished[0].outcome, "went well");
     }
 
+    /// A list can not be made twice, and something that was done is open again
+    /// after the way back.
     #[test]
     fn a_change_can_be_taken_back() {
         let (_folder, todos) = new();
@@ -572,6 +685,8 @@ mod tests {
         assert_eq!((there.len(), &there[0].text), (1, &item.text));
     }
 
+    /// The old file is read once, a plan that comes back keeps its days, and
+    /// one for a single time does not repeat.
     #[test]
     fn older_plans_come_over_once() {
         let (folder, todos) = new();
@@ -592,3 +707,5 @@ mod tests {
         assert!(all[1].kind == Kind::Do && all[1].repeat.is_none());
     }
 }
+
+// END OF FILE

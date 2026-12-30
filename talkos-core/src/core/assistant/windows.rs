@@ -1,8 +1,20 @@
-//! Open windows by name: show, minimize, close and put them side by side.
-//!
-//! GNOME lets no program touch another's windows, so the TalkOS extension does
-//! it, from a fixed list of actions. Closing asks the app, which can still ask
-//! about unsaved work. Stopping one by force is separate and always asks.
+// ============================================================================
+// File: talkos-core/src/core/assistant/windows.rs
+// Module: Open Windows (assistant)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Works with open windows by name: show, minimize, maximize, close, stop by
+// force and put them side by side.
+//
+//   - How: GNOME lets no program touch another's windows, so the TalkOS
+//     extension does it, from a fixed list of actions. This file only builds
+//     the D-Bus calls to it and reads its answers.
+//   - Closing asks the app, which can still ask about unsaved work.
+//   - Stopping an app by force is separate and always asks first.
+//   - Limit: without the extension there is no list of windows, and the
+//     reply says that they can not be reached.
+// ============================================================================
 
 use crate::t;
 use serde::{Deserialize, Serialize};
@@ -31,6 +43,7 @@ pub enum Move {
 }
 
 impl Move {
+    /// Returns the word that the extension knows this action by.
     fn name(self) -> &'static str {
         match self {
             Move::Minimize => "minimize",
@@ -55,12 +68,15 @@ pub enum Which {
     AllBut(String),
 }
 
+/// What was asked for: one action on some windows, or two windows (left, right)
+/// beside each other.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Order {
     Do(Move, Which),
     SideBySide(String, String),
 }
 
+/// One open window, as the extension lists it.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Window {
     pub(super) id: u64,
@@ -70,6 +86,7 @@ pub(super) struct Window {
 }
 
 impl Window {
+    /// Returns true if the window is on the screen, so not minimized.
     pub(super) fn is_showing(&self) -> bool {
         !self.hidden
     }
@@ -84,7 +101,16 @@ impl Window {
     }
 }
 
+/// Builds the shell command that calls one method of the TalkOS extension over
+/// D-Bus.
+///
+/// `method` is the name of the method. `rest` is added after the key as it is,
+/// so it starts with a space, and text from a person has to be quoted by the
+/// caller.
 pub(super) fn call(method: &str, rest: &str) -> String {
+    // The extension only listens to a caller that knows its key. The shell
+    // reads the key from the file when the command runs, so the key itself is
+    // never part of the command text.
     format!(
         "key=\"$(cat \"$XDG_RUNTIME_DIR/talkos-desktop-key\")\" && gdbus call --session \
          --timeout 5 --dest org.talkos.Desktop --object-path /org/talkos/Desktop \
@@ -103,18 +129,20 @@ pub(super) fn in_short(command: &str) -> String {
     }
 }
 
-/// Brings the TalkOS window to the front. Says true when it wasn't there yet.
+/// Returns the command that brings the TalkOS window to the front. The
+/// command answers true when the window wasn't there yet.
 pub fn front_command() -> String {
     place_command("front")
 }
 
-/// Something for the window of TalkOS itself, in a word that the extension
-/// knows.
+/// Returns the command that does something with the window of TalkOS itself.
+/// `how` is a word that the extension knows, like "front" or "settings".
 pub fn place_command(how: &str) -> String {
     call("Place", &format!(" {how}"))
 }
 
-/// Its key is there for as long as it runs.
+/// Returns whether the TalkOS extension runs. Its key file is there for as
+/// long as it does.
 pub fn extension_runs() -> bool {
     std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|dir| {
         std::path::Path::new(&dir)
@@ -123,14 +151,21 @@ pub fn extension_runs() -> bool {
     })
 }
 
-/// Lists the open windows, and shows that the extension runs.
+/// Returns the command that lists the open windows. When it works, that also
+/// shows that the extension runs.
 pub fn list_command() -> String {
     call("Windows", "")
 }
 
+/// Returns the command that does `action` with the window `id`. `action` is a
+/// name from `Move::name`, or "show".
 pub(super) fn act_command(id: u64, action: &str) -> String {
     call("Act", &format!(" {id} {action}"))
 }
+
+// ============================================================================
+// Public API: Orders for Windows
+// ============================================================================
 
 impl Assistant {
     /// Open windows, the last used first. Empty when the desktop won't say.
@@ -145,11 +180,15 @@ impl Assistant {
         read_windows(&outcome.stdout)
     }
 
+    /// Does `action` with the window `id` and returns whether the extension did
+    /// it. It answers "false" when it could not.
     pub(super) fn act_on(&self, id: u64, action: &str) -> bool {
         let outcome = self.run_quietly(&act_command(id, action));
         outcome.success() && !outcome.stdout.contains("false")
     }
 
+    /// Answers "which windows are open?" with a button for each, or says that
+    /// there are none.
     pub(super) fn show_windows(&mut self) -> Reply {
         let open = self.windows();
         if open.is_empty() {
@@ -158,6 +197,9 @@ impl Assistant {
         which_one(&open, |id| format!("show window {id}"))
     }
 
+    /// Brings the window that `said` means to the front. Returns None if there
+    /// is no such window or it didn't listen, so the caller can try something
+    /// else.
     pub(super) fn switch_window(&mut self, said: &str) -> Option<Reply> {
         let open = self.windows();
         let window = self.named(&open, said).into_iter().next()?;
@@ -167,6 +209,9 @@ impl Assistant {
 
     /// The windows someone means by a name: a number from a list, an app, an
     /// app by its everyday name ("the browser"), or words in a title.
+    ///
+    /// The four ways are tried in this order, and the first that finds anything
+    /// wins. The list is empty when nothing fits.
     pub(super) fn named<'w>(&self, open: &'w [Window], said: &str) -> Vec<&'w Window> {
         let lower = said.to_lowercase();
         let fits = |test: &dyn Fn(&Window) -> bool| -> Vec<&'w Window> {
@@ -187,6 +232,12 @@ impl Assistant {
         found
     }
 
+    /// Carries out an order for windows and returns what to tell the person.
+    ///
+    /// Special cases come first: a media player, the window of TalkOS itself,
+    /// and an app that isn't open yet. Closing several windows and stopping by
+    /// force don't happen here. They leave a question in `session.pending`, and
+    /// the action follows after a yes.
     pub(super) fn order_windows(
         &mut self,
         session: &mut Session,
@@ -303,7 +354,10 @@ impl Assistant {
         }
     }
 
-    /// "This window", typed here, is the one it is typed in. "The terminal" is this one when no other is open.
+    /// Returns whether the order is about the window of TalkOS itself.
+    ///
+    /// "This window", typed here, is the one it is typed in. "The terminal" is
+    /// this one when no other is open.
     fn is_my_window(&self, which: &Which, open: &[Window]) -> bool {
         match which {
             Which::This => true,
@@ -315,6 +369,8 @@ impl Assistant {
         }
     }
 
+    /// Does `action` with the window of TalkOS itself and returns the reply. To
+    /// close it only hides it, so the reply names the key that brings it back.
     pub(super) fn with_my_window(&mut self, action: Move) -> Reply {
         let how = match action {
             Move::Maximize => "whole",
@@ -361,6 +417,10 @@ impl Assistant {
         self.open_in_parts(&parts)
     }
 
+    /// Does `action` with every window in `ids` and returns the reply, with a
+    /// way to undo it where there is one.
+    ///
+    /// Also called after a yes to a question that `order_windows` left open.
     pub(super) fn finish_windows(&mut self, ids: &[u64], action: Move) -> Reply {
         let before = self.windows();
         let done: Vec<u64> = ids
@@ -385,6 +445,8 @@ impl Assistant {
         } else {
             "back"
         };
+        // Undone in the reverse order, so the windows end up stacked as they
+        // were.
         let undo = done.iter().rev().map(|id| act_command(*id, way_back));
         self.remember_change(
             voice::done(),
@@ -394,8 +456,12 @@ impl Assistant {
         )
     }
 
-    /// Asked to close is not closed yet: an app may want to know what to do
-    /// with unsaved work.
+    /// Looks for up to 1.2 seconds whether the windows in `ids` are gone, and
+    /// returns the reply that fits.
+    ///
+    /// Asked to close is not closed yet: an app may want to know what to do with
+    /// unsaved work. Then its window is shown. `before` holds the windows from
+    /// before, because a closed one can't be asked for its name any more.
     fn see_what_closed(&self, before: &[Window], ids: &[u64]) -> Reply {
         let mut left = Vec::new();
         for _ in 0..8 {
@@ -420,6 +486,9 @@ impl Assistant {
         }
     }
 
+    /// Puts two windows next to each other. `left` and `right` are the names
+    /// that were said. The second has to be another window than the first, so
+    /// "terminal and terminal" takes two of them.
     fn side_by_side(&mut self, open: &[Window], left: &str, right: &str) -> Reply {
         let Some(first) = self.named(open, left).first().map(|w| w.id) else {
             return Reply::sorry(t!("windows.i_see_no_open_window_for_2", left = left));
@@ -441,6 +510,12 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Internal Helpers
+// ============================================================================
+
+/// Returns a question with a button for each of the first nine windows. `say`
+/// makes the sentence that a button sends, from the id of its window.
 fn which_one<'w>(
     windows: impl IntoIterator<Item = &'w Window>,
     say: impl Fn(u64) -> String,
@@ -453,8 +528,14 @@ fn which_one<'w>(
         })
 }
 
-/// Read `([(uint64 7, 'Files', 'Home', ''), (9, "it's", 'x', 'hidden')],)`.
+/// Reads the list of windows as `gdbus` prints it:
+/// `([(uint64 7, 'Files', 'Home', ''), (9, "it's", 'x', 'hidden')],)`.
+///
+/// Each window has four values: id, app, title and "hidden" or nothing. A
+/// group that doesn't look like that is left out.
 pub(super) fn read_windows(text: &str) -> Vec<Window> {
+    // Every value is kept with a mark in front, "=" for a text and "#" for a
+    // number. So a title like "12" is never taken for an id.
     let mut words: Vec<String> = Vec::new();
     // The type stands in front of the first number, as in "uint64 7".
     let text = text.replace("uint64 ", "");
@@ -479,6 +560,8 @@ pub(super) fn read_windows(text: &str) -> Vec<Window> {
             _ => {}
         }
     }
+    // `as_chunks` cuts the list into groups of exactly four. `.0` are the whole
+    // groups, `.1` would be what is left at the end.
     words
         .as_chunks::<4>()
         .0
@@ -494,10 +577,16 @@ pub(super) fn read_windows(text: &str) -> Vec<Window> {
         .collect()
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Quotes, brackets and escapes in a title are read right, and an empty
+    /// list gives no windows.
     #[test]
     fn reads_the_windows_the_desktop_lists() {
         let text = r#"([(uint64 64, 'Files', 'Home', ''), (9, 'Text Editor', "it's \"x\" (1).txt", 'hidden'), (12, '', '', '')],)"#;
@@ -509,3 +598,5 @@ mod tests {
         assert!(read_windows("(@a(tsss) [],)").is_empty());
     }
 }
+
+// END OF FILE

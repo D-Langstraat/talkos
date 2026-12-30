@@ -1,10 +1,24 @@
-//! "Why did you do that?"
-//!
-//! It is about something he did, so the answer comes from what he did: the
-//! words he took it from, what came of it, and what made him ask or stop. No
-//! word in the question decides anything before that, or "why did you make me
-//! sign in to the voice again?" is answered with how a voice works. When
-//! nothing on record fits, he says that he doesn't know.
+// ============================================================================
+// File: talkos-core/src/core/assistant/did_that.rs
+// Module: Why Did You Do That (assistant)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Answers "Why did you do that?" and "What did you just do?".
+//
+//   - Where the answer comes from: it is about something he did, so it comes
+//     from what he did: the words he took it from, what came of it, and what
+//     made him ask or stop. When nothing on record fits, he says that he
+//     doesn't know.
+//   - Why this goes first: no word in the question decides anything before
+//     that, or "why did you make me sign in to the voice again?" is answered
+//     with how a voice works.
+//   - How it fits in: `note_the_deed` keeps each answer as a Deed.
+//     `understand` reads the question, `which` finds the deed that is meant,
+//     and `why_i_did_that` tells about it.
+//   - Limits: only English questions are understood. The last KEPT deeds are
+//     kept in memory. Older ones come from the list of changes and the chat.
+// ============================================================================
 
 use super::brain::Source;
 use super::engine::{Assistant, Session};
@@ -33,6 +47,7 @@ pub(super) struct Deed {
     pub failed: bool,
 }
 
+/// A question about a deed, as far as it says which one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Asked {
     /// What he is said to have done. Empty for "that" and "it".
@@ -45,6 +60,9 @@ pub(super) struct Asked {
 const KEPT: usize = 60;
 
 /// Different words for the same doing.
+///
+/// The first DOING lists are verbs, and the rest are things. The number behind
+/// DOING has to fit when a list is added.
 const SAME: &[&[&str]] = &[
     &[
         "delete", "remove", "trash", "erase", "throw", "threw", "bin", "rid", "lose", "lost",
@@ -89,9 +107,11 @@ const SAME: &[&[&str]] = &[
     &["alarm", "wake", "ring", "timer", "remind", "reminder"],
 ];
 
-/// Doing words. They say less than what something was done to.
+/// How many of the lists in SAME hold doing words. They stand first there, and
+/// say less than what something was done to.
 const DOING: usize = 9;
 
+/// Words that say nothing about which deed is meant.
 const SMALL: &[&str] = &[
     "a",
     "again",
@@ -198,6 +218,12 @@ const AND_THEN: &[&str] = &[
     " lol",
 ];
 
+// ============================================================================
+// Internal Helpers: Reading the Question
+// ============================================================================
+
+/// Returns `text` in small letters, without punctuation and with one space
+/// between words.
 fn plain(text: &str) -> String {
     let low = text.to_lowercase().replace('\u{2019}', "'");
     let kept: String = low
@@ -210,8 +236,11 @@ fn plain(text: &str) -> String {
     kept.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Is this about something he did? "Why do you need a password?" is about how
-/// he works, and "why did it crash?" about a program.
+/// Reads a question about something he did. Returns None if it's about anything
+/// else.
+///
+/// "Why do you need a password?" is about how he works, and "why did it crash?"
+/// about a program. So it needs a word for why, him, and something in the past.
 pub(super) fn understand(text: &str) -> Option<Asked> {
     // A new sentence is a thought of its own.
     let first = text.split_inclusive(['?', '\n']).next()?;
@@ -278,6 +307,8 @@ pub(super) fn understand(text: &str) -> Option<Asked> {
     let mut past = why == " why'd ";
     let mut not = false;
     let mut he = false;
+    // Takes the words in front of the verb away one by one, and learns from
+    // them whether it is about him, about the past, or about what he didn't do.
     while let Some(word) = rest.first().copied() {
         match word {
             "did" | "have" | "had" | "were" | "would" | "was" | "didja" => past = true,
@@ -329,7 +360,9 @@ pub(super) fn understand(text: &str) -> Option<Asked> {
     Some(Asked { words, not })
 }
 
-/// "What did you just do?", "what have you done to my letter?"
+/// Reads "what did you just do?" and "what have you done to my letter?".
+/// Returns what it was done to, with no words if they didn't say, or None if it
+/// is another question.
 pub(super) fn asks_what_he_did(text: &str) -> Option<Asked> {
     let low = plain(text.split_inclusive(['?', '\n']).next()?);
     let words: Vec<&str> = low.split_whitespace().collect();
@@ -382,6 +415,8 @@ pub(super) fn asks_what_he_did(text: &str) -> Option<Asked> {
     Some(Asked { words, not: false })
 }
 
+/// Returns whether `verb` is one of the common past forms that don't end in
+/// "ed".
 fn is_past(verb: &str) -> bool {
     [
         "made", "put", "took", "sent", "said", "told", "went", "gave", "ran", "got", "chose",
@@ -391,7 +426,8 @@ fn is_past(verb: &str) -> bool {
     .contains(&verb)
 }
 
-/// The word without its ending, so that "moved" and "move" are one.
+/// Returns the word without its ending, so that "moved" and "move" are one. The
+/// result is for comparing only and needn't be a real word.
 fn stem(word: &str) -> String {
     let mut word = word.trim_end_matches("'s").to_string();
     for (end, least) in [("ing", 5), ("ed", 4), ("es", 5), ("s", 4), ("e", 4)] {
@@ -411,7 +447,12 @@ fn stem(word: &str) -> String {
     word
 }
 
-/// Which lists of doing words this one is on.
+// ============================================================================
+// Internal Helpers: Finding the Deed
+// ============================================================================
+
+/// Returns the places of all lists in SAME that this word is on. `stemmed` is a
+/// word that went through `stem`.
 fn kinds(stemmed: &str) -> Vec<usize> {
     SAME.iter()
         .enumerate()
@@ -420,8 +461,9 @@ fn kinds(stemmed: &str) -> Vec<usize> {
         .collect()
 }
 
-/// How well this fits, from 0 to 100. What it was done to counts most, so
-/// "why did you delete my music?" isn't about the invoices.
+/// Returns how well this fits, from 0 to 100, where 0 is not at all. What it was
+/// done to counts most, so "why did you delete my music?" isn't about the
+/// invoices.
 fn fits(asked: &Asked, deed: &Deed) -> u32 {
     let own = |text: &str| -> Vec<String> {
         plain(text)
@@ -440,6 +482,8 @@ fn fits(asked: &Asked, deed: &Deed) -> u32 {
         let word = stem(word);
         let kinds = kinds(&word);
         let exactly =
+            // A longer word may also be the beginning of one of theirs, as in
+            // "print" and "printer".
             theirs.contains(&word) || word.len() > 4 && theirs.iter().any(|t| t.starts_with(&word));
         let alike = kinds.iter().any(|kind| their_kinds.contains(kind));
         if kinds.iter().any(|kind| *kind < DOING) {
@@ -450,6 +494,9 @@ fn fits(asked: &Asked, deed: &Deed) -> u32 {
             found += if exactly { 2 } else { u32::from(alike) };
         }
     }
+    // No words at all fit everything a little, and the newest deed wins. With
+    // only a verb, that has to fit. With things named, at least one has to be
+    // found, and more than that may be needed if the verb doesn't fit.
     match (things, doings) {
         (0, 0) => 1,
         (0, _) if done == 0 => 0,
@@ -461,7 +508,11 @@ fn fits(asked: &Asked, deed: &Deed) -> u32 {
     }
 }
 
-/// The one that is meant: the best fit, and the newest of those.
+/// Returns the deed that is meant: the best fit, and the newest of those. None
+/// if nothing fits.
+///
+/// `deeds` go from the oldest to the newest. The `'a` says that the result is
+/// borrowed from them.
 pub(super) fn which<'a>(asked: &Asked, deeds: &'a [Deed]) -> Option<&'a Deed> {
     let mut best: Option<(u32, &Deed)> = None;
     for deed in deeds.iter().rev() {
@@ -473,7 +524,8 @@ pub(super) fn which<'a>(asked: &Asked, deeds: &'a [Deed]) -> Option<&'a Deed> {
     best.map(|(_, deed)| deed)
 }
 
-/// "Why?", right after he asked something himself.
+/// Returns whether this only asks "why?" or "what for?", right after he asked
+/// something himself. Any word about another subject makes it false.
 pub(super) fn asks_what_for(text: &str) -> bool {
     let low = plain(text);
     let words: Vec<&str> = low.split_whitespace().collect();
@@ -530,13 +582,19 @@ pub(super) fn asks_what_for(text: &str) -> bool {
     asks && words.len() <= 9 && words.iter().all(|w| KNOWN.contains(w))
 }
 
+// ============================================================================
+// Integration Points: The Assistant
+// ============================================================================
+
 impl Assistant {
-    /// Say why something goes the way it goes, for whoever asks later.
+    /// Notes why something goes the way it goes, for whoever asks later.
+    /// `note_the_deed` puts it into the next deed.
     pub(super) fn because(&self, why: impl Into<String>) {
         *self.because.borrow_mut() = Some(why.into());
     }
 
-    /// Put on record what was just done.
+    /// Puts on record what was just done. `asked` are their words and `reply` is
+    /// what he said to them. An answer about an earlier deed is none itself.
     pub(super) fn note_the_deed(&mut self, session: &Session, asked: &str, reply: &Reply) {
         let because = self.because.borrow_mut().take();
         if std::mem::take(&mut self.told_why) {
@@ -585,9 +643,11 @@ impl Assistant {
         }
     }
 
-    /// Everything there is on record, oldest first: what was changed on this
-    /// computer, this chat, and what was done since the start.
+    /// Returns everything there is on record, oldest first: what was changed on
+    /// this computer, this chat, and what was done since the start.
     fn all_deeds(&self) -> Vec<Deed> {
+        // The deeds in memory know the most. From the other two sources only
+        // what is older than those is taken, so nothing is in it twice.
         let since = self.deeds.first().and_then(|deed| deed.at);
         let before = |at: Option<i64>| since.is_none() || at.is_some_and(|at| Some(at) < since);
         let changes = self.parts.undo.all();
@@ -626,8 +686,8 @@ impl Assistant {
         all
     }
 
-    /// "What did you just do?" is about the last thing he did, and not about
-    /// what was only said since.
+    /// Answers "what did you just do?". That is about the last thing he did, and
+    /// not about what was only said since.
     pub(super) fn what_i_just_did(&mut self, asked: &Asked) -> Reply {
         if asked.words.is_empty() {
             let newest = self.deeds.iter().rev().take(4);
@@ -646,7 +706,8 @@ impl Assistant {
         self.why_i_did_that(asked)
     }
 
-    /// "Why did you ...?", from what is on record.
+    /// Answers "why did you ...?" from what is on record, or says that he doesn't
+    /// know. If the deed was the last change, a button takes it back.
     pub(super) fn why_i_did_that(&mut self, asked: &Asked) -> Reply {
         self.told_why = true;
         let all = self.all_deeds();
@@ -692,11 +753,16 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// How many there are, and those that are wrong.
+    /// Reads test lines of deeds, a question and the deed that is meant, with tabs
+    /// between them. Returns how many there are, and a message for each wrong one.
     fn right_of(all: &str) -> (usize, Vec<String>) {
         let lines: Vec<&str> = all.lines().filter(|l| !l.starts_with('#')).collect();
         let mut wrong = Vec::new();
@@ -729,12 +795,15 @@ mod tests {
         (lines.len(), wrong)
     }
 
+    /// Every question in the test list finds the deed that is meant.
     #[test]
     fn the_right_deed_is_found() {
         let (_, wrong) = right_of(include_str!("../../../tests/people/did_that.tsv"));
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
+    /// Questions about what he just did are understood, and those about a
+    /// longer time or other people are not.
     #[test]
     fn what_he_just_did_is_asked_in_many_ways() {
         let words = |text: &str| asks_what_he_did(text).map(|asked| asked.words.join(" "));
@@ -769,3 +838,5 @@ mod tests {
         assert!(wrong.len() * 4 <= many, "only {} right", many - wrong.len());
     }
 }
+
+// END OF FILE

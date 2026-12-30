@@ -1,6 +1,20 @@
-//! What there is to write down, read without a password. What can't be read is
-//! `None`, so that a program that didn't answer never looks like everything is
-//! gone.
+// ============================================================================
+// File: talkos-core/src/core/day_by_day/reads.rs
+// Module: Day by Day: Reads
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Reads how the computer is set up right now, one area at a time, for the
+// record in day_by_day/mod.rs.
+//
+//   - Everything is read without a password, from files in /proc, /sys and
+//     /etc and from a few commands that only read.
+//   - A command that didn't answer gives None. So it never looks as if all
+//     programs or settings were gone.
+//   - A file that can't be read is left out of its picture.
+//   - What sounds like a secret, and what apps remember by themselves, is
+//     left out before anything is written down.
+// ============================================================================
 
 use super::{Area, Picture};
 use crate::core::exec::journal::redact;
@@ -9,10 +23,18 @@ use std::fs;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
-/// Runs a command, and gives what it printed when it went well.
+/// Runs a command and returns what it printed, or None if it did not go well.
+/// The caller hands it in, so tests can answer without running anything.
 pub type Ask<'a> = &'a dyn Fn(&str) -> Option<String>;
 
-/// One area as it is now. `root` is "/" everywhere but in tests.
+// ============================================================================
+// Public API: One Area
+// ============================================================================
+
+/// Returns one area as it is now, or None if a command did not answer.
+///
+/// `root` is "/" everywhere but in tests, which use a folder of their own.
+/// `home` is the user's home folder.
 pub fn picture(area: Area, root: &Path, home: &Path, ask: Ask) -> Option<Picture> {
     match area {
         Area::Settings => ask("dconf dump /").map(|text| settings(&text)),
@@ -24,12 +46,20 @@ pub fn picture(area: Area, root: &Path, home: &Path, ask: Ask) -> Option<Picture
     }
 }
 
+// ============================================================================
+// Internal Helpers: The Areas
+// ============================================================================
+
+/// Returns the first line of a file without spaces around it, or None if it is
+/// empty or can't be read.
 fn line_of(path: impl AsRef<Path>) -> Option<String> {
     let text = fs::read_to_string(path).ok()?;
     let line = text.lines().next()?.trim();
     (!line.is_empty()).then(|| line.to_string())
 }
 
+/// Returns the names in a folder in alphabetical order. A folder that can't be
+/// read gives an empty list.
 fn names_in(folder: impl AsRef<Path>) -> Vec<String> {
     let there = fs::read_dir(folder).into_iter().flatten().flatten();
     let mut names: Vec<String> = there
@@ -39,8 +69,10 @@ fn names_in(folder: impl AsRef<Path>) -> Vec<String> {
     names
 }
 
-/// What apps write down by themselves about the last time, and what may hold
-/// a secret or something that was typed. Nobody set those.
+/// Returns true if this is a setting that belongs into the record.
+///
+/// False for what apps write down by themselves about the last time, and for
+/// what may hold a secret or something that was typed. Nobody set those.
 fn is_a_setting(name: &str, value: &str) -> bool {
     const PARTS: &[&str] = &[
         "recent",
@@ -70,12 +102,17 @@ fn is_a_setting(name: &str, value: &str) -> bool {
         "credential",
         "api-key",
     ];
+    // Only the last part of the name counts. A group such as "org/gnome/shell"
+    // says nothing about the single setting.
     let last = name.rsplit('/').next().unwrap_or(name).to_lowercase();
     !PARTS.iter().any(|part| last.contains(part)) && value.len() < 2000 && redact(value) == value
 }
 
-/// The settings that somebody or something set. One that isn't here is as it
-/// comes.
+/// Turns the text of `dconf dump` into settings by name.
+///
+/// The text has a line like "[org/gnome/shell]" for each group and then lines
+/// like "key=value". Only settings that somebody or something set are in it.
+/// One that isn't here is as it comes.
 fn settings(dump: &str) -> Picture {
     let mut all = Picture::new();
     let mut group = "";
@@ -98,13 +135,18 @@ fn settings(dump: &str) -> Picture {
     all
 }
 
-/// "deb firefox" and its version. The other two kinds of apps when there are
-/// any.
+/// Returns every installed program and its version, under names such as "deb
+/// firefox". Snaps and flatpaks are in it when the computer has any.
+///
+/// Returns None if one of the commands did not answer.
 fn programs(ask: Ask) -> Option<Picture> {
     let debs = ask("dpkg-query -W -f '${db:Status-Abbrev} ${binary:Package} ${Version}\\n'")?;
     let mut all = Picture::new();
     for line in debs.lines() {
         let mut words = line.split_whitespace();
+        // "ii" is an installed package. "hi" is one that is installed and held
+        // at its version. The other marks stand for packages that are not fully
+        // there.
         if let (Some("ii" | "hi"), Some(name), Some(version)) =
             (words.next(), words.next(), words.next())
         {
@@ -124,6 +166,8 @@ fn programs(ask: Ask) -> Option<Picture> {
                     timeout 10 flatpak list --app --columns=application,version")?;
     for line in flat.lines() {
         let mut words = line.split('\t');
+        // The id of an app always has a dot in it, like org.app.Draw. That
+        // keeps a line with headings out.
         if let Some(name) = words
             .next()
             .map(str::trim)
@@ -136,7 +180,15 @@ fn programs(ask: Ask) -> Option<Picture> {
     (!all.is_empty()).then_some(all)
 }
 
-/// When a package was put here or changed last, to the second.
+// ============================================================================
+// Public API: When a Package Came
+// ============================================================================
+
+/// Returns when a package was put here or changed last, in milliseconds.
+///
+/// `name` is a name from `programs`. dpkg writes a list of files for each
+/// package, and the date of that list is the answer. None for snaps and
+/// flatpaks, and when there is no such list.
 pub fn package_came(root: &Path, name: &str) -> Option<i64> {
     let name = name.strip_prefix("deb ")?;
     let info = root.join("var/lib/dpkg/info");
@@ -145,7 +197,12 @@ pub fn package_came(root: &Path, name: &str) -> Option<i64> {
     i64::try_from(since.as_millis()).ok()
 }
 
-/// The parts of the computer and what drives them. No serial numbers.
+// ============================================================================
+// Internal Helpers: The Areas, Continued
+// ============================================================================
+
+/// Returns the parts of the computer and what drives them, read below `root`.
+/// No serial numbers.
 fn parts(root: &Path) -> Picture {
     let mut all = Picture::new();
     let mut add = |name: &str, value: Option<String>| {
@@ -171,19 +228,24 @@ fn parts(root: &Path) -> Picture {
         .lines()
         .find_map(|l| l.strip_prefix("MemTotal:"))
         .and_then(|l| l.split_whitespace().next()?.parse().ok());
-    // What the system keeps for itself changes a little with each kernel.
+    // MemTotal is a little less than what is built in, and that share changes
+    // with each kernel. Rounding up to whole GB hides both.
     add(
         "memory",
         kb.map(|kb| [(kb / 1024.0 / 1024.0).ceil().to_string(), "GB".into()].join(" ")),
     );
     for disk in names_in(root.join("sys/block")) {
         let there = root.join("sys/block").join(&disk);
+        // "0" means that it is built in. A USB stick would come and go. Only a
+        // real drive has "device", a loop device has none.
         let fixed = line_of(there.join("removable")).as_deref() == Some("0");
         if fixed && there.join("device").exists() {
             let model = line_of(there.join("device/model")).unwrap_or_default();
             let blocks: u64 = line_of(there.join("size"))
                 .and_then(|size| size.parse().ok())
                 .unwrap_or(0);
+            // The size is given in blocks of 512 bytes, whatever the drive
+            // itself uses.
             let size = (blocks * 512 / 1_000_000_000).to_string();
             let value = [model.as_str(), &size, "GB"].join(" ").trim().to_string();
             add(&["drive", &disk].join(" "), Some(value));
@@ -197,7 +259,8 @@ fn parts(root: &Path) -> Picture {
                 .unwrap_or_default()
                 .replace("0x", "")
         };
-        // Bridges and the like are nobody's question.
+        // The first two digits are the kind of card. Bridges and the like are
+        // nobody's question.
         let class = id("class");
         let kind = match class.get(..2) {
             Some("01") => "storage",
@@ -221,18 +284,23 @@ fn parts(root: &Path) -> Picture {
     all
 }
 
-/// What other computers could reach. Numbers that a program picks for a while
-/// say nothing.
+/// Returns the ports that other computers could reach, such as "tcp 22".
+///
+/// `text` is what `ss -H -lntu` printed. Ports from 32768 on are left out: a
+/// program gets those for a while, so they say nothing.
 fn listens(text: &str) -> Picture {
     let mut all = Picture::new();
     for line in text.lines() {
         let words: Vec<&str> = line.split_whitespace().collect();
+        // The fifth word is the address and port on this computer.
         let (Some(kind), Some(local)) = (words.first(), words.get(4)) else {
             continue;
         };
         let Some((address, port)) = local.rsplit_once(':') else {
             continue;
         };
+        // Addresses that only this computer can use, and those that are tied to
+        // one network device, like "127.0.0.53%lo".
         let at_home = address.starts_with("127.") || address == "[::1]" || address.contains('%');
         if !at_home && port.parse::<u16>().is_ok_and(|port| port < 32_768) {
             all.insert([*kind, port].join(" "), "open".into());
@@ -241,7 +309,8 @@ fn listens(text: &str) -> Picture {
     all
 }
 
-/// Who may do what, and what guards the computer.
+/// Returns who may do what, and what guards the computer: the firewall, the
+/// administrators, the accounts, secure boot and an encrypted drive.
 fn safety(root: &Path) -> Picture {
     let mut all = Picture::new();
     let read = |path: &str| fs::read_to_string(root.join(path)).unwrap_or_default();
@@ -260,10 +329,14 @@ fn safety(root: &Path) -> Picture {
     for line in read("etc/passwd").lines() {
         let words: Vec<&str> = line.split(':').collect();
         let number: u32 = words.get(2).and_then(|n| n.parse().ok()).unwrap_or(0);
+        // Accounts of people have numbers from 1000 on. Those below belong to
+        // the system.
         if (1000..60_000).contains(&number) {
             all.insert(["account", words[0]].join(" "), "yes".into());
         }
     }
+    // The name of this file ends in a long id, so it is found by how it begins.
+    // Its last byte is 1 when secure boot is on.
     let boot = root.join("sys/firmware/efi/efivars");
     let secure = names_in(&boot)
         .into_iter()
@@ -284,6 +357,8 @@ fn safety(root: &Path) -> Picture {
     all
 }
 
+/// Returns what starts by itself: services of the system, the user's own
+/// services, and apps at sign-in. None if systemctl did not answer.
 fn startup(home: &Path, ask: Ask) -> Option<Picture> {
     let mut all = Picture::new();
     for (whose, list) in [
@@ -316,8 +391,16 @@ fn startup(home: &Path, ask: Ask) -> Option<Picture> {
     Some(all)
 }
 
-/// What moves all the time: how warm it is, how full the drives are, how much
-/// of the battery is left of when it was new.
+// ============================================================================
+// Public API: Numbers
+// ============================================================================
+
+/// Returns what moves all the time: how warm it is, how full the drives are,
+/// how much of the swap is used, and how much of the battery is left of when
+/// it was new.
+///
+/// The names are like "warm coretemp" or "full /". All but the temperatures
+/// are in percent. What this computer doesn't have is left out.
 pub fn numbers(root: &Path) -> Vec<(String, f64)> {
     let mut all: BTreeMap<String, f64> = BTreeMap::new();
     let sensors = root.join("sys/class/hwmon");
@@ -332,9 +415,12 @@ pub fn numbers(root: &Path) -> Vec<(String, f64)> {
             }
             let value: Option<f64> = line_of(there.join(file)).and_then(|t| t.parse().ok());
             if let Some(warm) = value
+                // The files count in thousandths of a degree. A value outside
+                // of this range is a sensor that isn't connected.
                 .map(|v| v / 1000.0)
                 .filter(|v| (1.0..150.0).contains(v))
             {
+                // A chip can have many sensors. The warmest one counts.
                 let most = all.entry(["warm", &name].join(" ")).or_insert(warm);
                 *most = most.max(warm);
             }
@@ -344,6 +430,8 @@ pub fn numbers(root: &Path) -> Vec<(String, f64)> {
     for battery in names_in(&power) {
         let number =
             |name: &str| -> Option<f64> { line_of(power.join(&battery).join(name))?.parse().ok() };
+        // Some batteries count energy and some count charge. The share is the
+        // same.
         let whole = number("energy_full").or_else(|| number("charge_full"));
         let new = number("energy_full_design").or_else(|| number("charge_full_design"));
         if let (Some(whole), Some(new)) = (whole, new.filter(|new| *new > 0.0)) {
@@ -368,11 +456,14 @@ pub fn numbers(root: &Path) -> Vec<(String, f64)> {
         else {
             continue;
         };
+        // squashfs and iso9660 can't be written to, so they are always full.
         let real = device.starts_with("/dev/") && !["squashfs", "iso9660"].contains(kind);
+        // One drive can be mounted at several places. The first one is enough.
         if !real || seen.contains(device) {
             continue;
         }
         seen.push(*device);
+        // The kernel writes a space in a path as \040.
         if let Some(used) = used(&place.replace("\\040", " ")) {
             all.insert(["full", place].join(" "), used);
         }
@@ -380,7 +471,8 @@ pub fn numbers(root: &Path) -> Vec<(String, f64)> {
     all.into_iter().collect()
 }
 
-/// How full the drive at this place is, in percent, the way `df` counts it.
+/// Returns how full the drive at this place is, in percent, the way `df`
+/// counts it. None if the system doesn't say.
 fn used(place: &str) -> Option<f64> {
     let place = std::ffi::CString::new(place).ok()?;
     // SAFETY: plain system call on one local.
@@ -388,15 +480,24 @@ fn used(place: &str) -> Option<f64> {
         let mut stat: libc::statvfs = std::mem::zeroed();
         (libc::statvfs(place.as_ptr(), &mut stat) == 0).then_some(stat)
     }?;
+    // `f_bfree` counts the blocks that are kept for the administrator as free,
+    // and `f_bavail` does not. A full drive for a user is therefore 100
+    // percent.
     let used = stat.f_blocks.checked_sub(stat.f_bfree)? as f64;
     let whole = used + stat.f_bavail as f64;
     (whole > 0.0).then_some(100.0 * used / whole)
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Checks that settings get their full names, and that what apps remember
+    /// and passwords are left out.
     #[test]
     fn settings_without_what_apps_remember() {
         let all = settings(
@@ -418,6 +519,8 @@ mod tests {
         assert_eq!(all["org/gnome/desktop/session/idle-delay"], "uint32 900");
     }
 
+    /// Checks that a missing answer gives None, and that the three kinds of
+    /// programs are read.
     #[test]
     fn a_program_that_does_not_answer_says_nothing() {
         let debs = |c: &str| -> Option<String> {
@@ -447,6 +550,8 @@ mod tests {
         );
     }
 
+    /// Checks that only ports with a fixed number that others can reach are
+    /// kept.
     #[test]
     fn only_what_others_can_reach_listens() {
         let all = listens(
@@ -460,6 +565,8 @@ mod tests {
         assert_eq!(names, ["tcp 22"]);
     }
 
+    /// Checks the areas and numbers that are read from files, with a small
+    /// made-up computer.
     #[test]
     fn a_computer_is_read_from_its_files() {
         let folder = tempfile::tempdir().unwrap();
@@ -505,3 +612,5 @@ mod tests {
         );
     }
 }
+
+// END OF FILE

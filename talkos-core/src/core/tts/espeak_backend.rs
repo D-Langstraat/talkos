@@ -1,54 +1,28 @@
 // ============================================================================
 // File: talkos-core/src/core/tts/espeak_backend.rs
-// Module: Espeak TTS Backend Implementation
+// Module: eSpeak Voice (backend)
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
-// Implements TtsBackend trait using espeak-ng (or espeak) as external binary.
+// Speaks through the program espeak-ng, or the older espeak if that is what
+// there is. It implements TtsBackend.
 //
-// This backend calls espeak-ng via std::process::Command, making it:
-//   - Simple - no FFI bindings needed
-//   - Cross-platform - works wherever espeak-ng is installed
-//   - Lightweight - minimal dependencies
-//
-// Requirements:
-//   - espeak-ng (recommended) or espeak must be in PATH
-//   - Windows: choco install espeak-ng
-//   - Linux: sudo apt install espeak-ng
-//   - macOS: brew install espeak-ng
+//   - Good for: a small voice (about 5 MB) without model files, whose speed,
+//     pitch and language can be set.
+//   - Limits: it sounds like a robot, and the caller waits until the last
+//     word is spoken. Every call starts the program anew.
+//   - Needs one of the two programs in PATH: "sudo apt install espeak-ng" on
+//     Linux, "choco install espeak-ng" on Windows, "brew install espeak-ng"
+//     on macOS.
+//   - How it fits in: nothing in TalkOS uses this backend now. The assistant
+//     calls eSpeak by itself, in assistant/speech.rs.
 // ============================================================================
 
 use super::{TtsBackend, TtsError};
 use std::process::Command;
 use std::sync::Mutex;
 
-// ----------------------------------------------------------------------------
-// EspeakTtsBackend
-// ----------------------------------------------------------------------------
-//
-// Simple TTS backend using espeak-ng (or espeak) command-line tool.
-//
-// Features:
-//   - Cross-platform
-//   - Actively maintained (espeak-ng)
-//   - Lightweight (~5MB)
-//   - No model files needed
-//   - Adjustable speed, pitch, voice
-//
-// Implementation Details:
-//   - Prefers espeak-ng (newer, better quality, actively maintained)
-//   - Falls back to espeak (legacy, but still works)
-//   - Calls external binary via std::process::Command
-//   - Blocks until speech completes
-//
-// Limitations:
-//   - Robotic voice quality (compared to neural TTS)
-//   - No GPU acceleration
-//   - Blocking playback (can wrap in async if needed)
-//   - External process overhead (~50-100ms)
-//
-// ----------------------------------------------------------------------------
-
+/// The eSpeak voice with its settings.
 pub struct EspeakTtsBackend {
     initialized: Mutex<bool>,
     voice: String, // e.g., "en-us", "en-gb", "es", "fr"
@@ -57,12 +31,8 @@ pub struct EspeakTtsBackend {
 }
 
 impl EspeakTtsBackend {
-    /// Create a new espeak backend with default settings.
-    ///
-    /// Defaults:
-    ///   - Voice: en-us (US English)
-    ///   - Speed: 175 words per minute
-    ///   - Pitch: 50 (neutral)
+    /// Returns a voice with the default settings: US English, 175 words a minute
+    /// and a pitch of 50, which is in the middle.
     pub fn new() -> Self {
         Self {
             initialized: Mutex::new(false),
@@ -72,17 +42,11 @@ impl EspeakTtsBackend {
         }
     }
 
-    /// Create with custom settings.
+    /// Returns a voice with other settings.
     ///
-    /// Args:
-    ///   voice - Voice identifier (e.g., "en-us", "en-gb", "es")
-    ///   speed - Words per minute (80-450, typical: 150-200)
-    ///   pitch - Pitch adjustment (0-99, 50 is neutral)
-    ///
-    /// Example:
-    /// ```ignore
-    /// let tts = EspeakTtsBackend::with_settings("en-gb", 160, 55);
-    /// ```
+    /// `voice` is a name that eSpeak knows, like "en-us", "en-gb" or "es". `speed`
+    /// is in words a minute, from 80 to 450. `pitch` goes from 0 to 99. They are
+    /// not checked here.
     pub fn with_settings(voice: &str, speed: u32, pitch: u32) -> Self {
         Self {
             initialized: Mutex::new(false),
@@ -92,18 +56,17 @@ impl EspeakTtsBackend {
         }
     }
 
-    /// Check if espeak-ng or espeak is available in PATH.
-    ///
-    /// Tries espeak-ng first (recommended), then espeak (legacy).
+    /// Returns Ok if espeak-ng or espeak can be started, and an error that says how
+    /// to install it if not.
     fn check_espeak_available() -> Result<(), TtsError> {
-        // Try espeak-ng first (recommended - actively maintained, better quality)
+        // Try espeak-ng first: it sounds better, and someone still works on it
         let result = Command::new("espeak-ng").arg("--version").output();
 
         if result.is_ok() {
             return Ok(());
         }
 
-        // Fall back to espeak (legacy, but still works)
+        // Fall back to the older espeak
         let result = Command::new("espeak").arg("--version").output();
 
         match result {
@@ -115,10 +78,8 @@ impl EspeakTtsBackend {
         }
     }
 
-    /// Get the espeak command name (prefers espeak-ng, falls back to espeak).
-    ///
-    /// Returns:
-    ///   "espeak-ng" if available, otherwise "espeak"
+    /// Returns the name of the program to call: "espeak-ng" if it can be started,
+    /// otherwise "espeak".
     fn get_espeak_command() -> String {
         if Command::new("espeak-ng").arg("--version").output().is_ok() {
             "espeak-ng".to_string()
@@ -129,12 +90,14 @@ impl EspeakTtsBackend {
 }
 
 impl Default for EspeakTtsBackend {
+    /// Returns the same as `new`.
     fn default() -> Self {
         Self::new()
     }
 }
 
 impl TtsBackend for EspeakTtsBackend {
+    /// Checks that the program is there. Returns an error if it is not.
     fn initialize(&self) -> Result<(), TtsError> {
         // Check that espeak-ng or espeak is available
         Self::check_espeak_available()?;
@@ -146,6 +109,11 @@ impl TtsBackend for EspeakTtsBackend {
         Ok(())
     }
 
+    /// Speaks the text and returns when the last word is out.
+    ///
+    /// An empty text is no error and says nothing. Returns NotInitialized
+    /// before `initialize`, or an error if the program can not be started or
+    /// fails.
     fn speak(&self, text: &str) -> Result<(), TtsError> {
         // Ensure backend is initialized
         if !self.is_initialized() {
@@ -162,6 +130,8 @@ impl TtsBackend for EspeakTtsBackend {
 
         // Execute espeak with configured settings
         // Example: espeak-ng -v en-us -s 175 -p 50 "Hello world"
+        // `output` waits until the program is done and collects what it prints,
+        // which is where the error text comes from.
         let result = Command::new(&espeak_cmd)
             .arg("-v")
             .arg(&self.voice)
@@ -191,41 +161,15 @@ impl TtsBackend for EspeakTtsBackend {
         }
     }
 
+    /// Returns true after `initialize` worked.
     fn is_initialized(&self) -> bool {
         *self.initialized.lock().unwrap()
     }
 
+    /// Returns the name of this backend.
     fn name(&self) -> &str {
         "espeak-ng"
     }
 }
 
-// ============================================================================
-// USAGE EXAMPLES
-// ============================================================================
-//
-// Basic usage:
-// ```
-// let tts = EspeakTtsBackend::new();
-// tts.initialize()?;
-// tts.speak("Hello, world!")?;
-// ```
-//
-// Custom settings:
-// ```
-// let tts = EspeakTtsBackend::with_settings("en-gb", 160, 55);
-// tts.initialize()?;
-// tts.speak("Good day, mate!")?;
-// ```
-//
-// Error handling:
-// ```
-// match tts.speak("Hello") {
-//     Ok(()) => println!("Speech completed"),
-//     Err(e) => eprintln!("TTS error: {}", e),
-// }
-// ```
-//
-// ============================================================================
 // END OF FILE
-// ============================================================================

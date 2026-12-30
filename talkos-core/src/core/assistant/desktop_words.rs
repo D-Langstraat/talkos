@@ -1,10 +1,27 @@
-//! What someone wants with their desktops, in whatever words they have.
-//!
-//! A sentence is taken apart into which desktop, what to do with it, where it
-//! goes and what it's called. Every word has to find its place in that. When
-//! one is left over, the sentence is about something else, or about something
-//! more, and nothing here takes it.
+// ============================================================================
+// File: talkos-core/src/core/assistant/desktop_words.rs
+// Module: Desktop Words (sentence reader)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Reads what someone wants with their desktops, in whatever words they have.
+//
+//   - How: a sentence is taken apart into which desktop, what to do with it,
+//     where it goes and what it's called. Every word has to find its place
+//     in that.
+//   - Why so strict: when a word is left over, the sentence is about
+//     something else, or about something more, and nothing here takes it.
+//   - How it fits in: `understand` turns the sentence into a Deed, and the
+//     file `desktops` next to this one carries that out. Nothing here looks
+//     at the real desktops, so all of it can be tested with plain text.
+// ============================================================================
 
+// ============================================================================
+// Public API: What Can Be Asked
+// ============================================================================
+
+/// Which desktop is meant, as it was said. Which one that is right now is
+/// worked out in `desktops`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Which {
     /// The number that a desktop keeps, wherever it stands.
@@ -25,6 +42,7 @@ pub(super) enum Which {
     Unsaid,
 }
 
+/// The place between the other desktops where one goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Spot {
     Start,
@@ -34,6 +52,7 @@ pub(super) enum Spot {
     Between(Which, Which),
 }
 
+/// The part of the screen that a window gets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Half {
     Left,
@@ -43,6 +62,7 @@ pub(super) enum Half {
     Split,
 }
 
+/// One understood wish about the desktops.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Deed {
     List,
@@ -78,6 +98,10 @@ pub(super) enum Deed {
     For(Option<Which>, &'static str),
 }
 
+// ============================================================================
+// Internal Helpers: Words and Names
+// ============================================================================
+
 /// Words that hold a sentence together and add nothing to it.
 const AROUND: &[&str] = &[
     "please", "can", "could", "would", "will", "you", "i", "i'd", "id", "i'm", "want", "wanna",
@@ -90,6 +114,7 @@ const AROUND: &[&str] = &[
     "mind", "let", "nice", "clean", "just",
 ];
 
+/// Returns whether `word`, in small letters, means a desktop.
 pub(super) fn is_space(word: &str) -> bool {
     [
         "desktop",
@@ -102,6 +127,8 @@ pub(super) fn is_space(word: &str) -> bool {
     .contains(&word)
 }
 
+/// Reads the number of a desktop: "two", "2nd", "#2". Returns None for other
+/// words and for numbers outside 1 to 36.
 fn number(word: &str) -> Option<u32> {
     let word = word.trim_end_matches("'s");
     const WORDS: &[&[&str]] = &[
@@ -125,10 +152,13 @@ struct Word {
     typed: String,
 }
 
+/// A sentence as a list of words, so that parts of it can be taken out.
 #[derive(Debug, Clone)]
 struct Words(Vec<Word>);
 
 impl Words {
+    /// Splits `text` into words without the punctuation around them. "Desktop2"
+    /// becomes two words.
     fn read(text: &str) -> Self {
         let mut all = Vec::new();
         for typed in text.split_whitespace() {
@@ -151,19 +181,24 @@ impl Words {
         Self(all)
     }
 
+    /// Returns all words in small letters, for comparing.
     fn low(&self) -> Vec<&str> {
         self.0.iter().map(|w| w.low.as_str()).collect()
     }
 
+    /// Returns the words from the place `from` on as a name, the way they were
+    /// typed. None if they can't be a name.
     fn typed(&self, from: usize) -> Option<String> {
         a_name(self.0.get(from..)?.iter().map(|w| w.typed.as_str()))
     }
 
+    /// Removes the word at the place `from` and all after it.
     fn cut(&mut self, from: usize) {
         self.0.truncate(from);
     }
 
-    /// Without these words, and the way they lie.
+    /// Returns a copy without the words from `from` up to `to`. The one at `to`
+    /// itself stays.
     fn without(&self, from: usize, to: usize) -> Self {
         let mut rest = self.0.clone();
         rest.drain(from..to);
@@ -171,7 +206,9 @@ impl Words {
     }
 }
 
-/// What a desktop can be called: a few words on one line.
+/// Returns what a desktop can be called, made of `words`: a few words on one
+/// line, with a capital at the front. None if they are too many or if they hold
+/// one more wish. Polite words at the end are left out.
 fn a_name<'a>(words: impl Iterator<Item = &'a str>) -> Option<String> {
     let words: Vec<&str> = words.map(|w| w.trim_matches('\'')).collect();
     let mut words = &words[..];
@@ -202,7 +239,10 @@ fn a_name<'a>(words: impl Iterator<Item = &'a str>) -> Option<String> {
     })
 }
 
-/// Which desktop is named at this place, and how many words that takes.
+/// Returns which desktop is named at the beginning of `words`, and how many
+/// words that takes. None if no desktop is named there.
+///
+/// `known` are the names that they gave to theirs.
 fn which_at(words: &[&str], known: &[String]) -> Option<(Which, usize)> {
     let skip = usize::from(matches!(words.first(), Some(&("the" | "my" | "a" | "an"))));
     let rest = &words[skip..];
@@ -221,6 +261,8 @@ fn which_at(words: &[&str], known: &[String]) -> Option<(Which, usize)> {
             ));
         }
     }
+    // A slice pattern: each line shows how the words have to begin. The first
+    // line that fits wins, so the longer forms stand before the shorter ones.
     let (which, len) = match rest {
         [a, "number", n, ..] if is_space(a) && number(n).is_some() => {
             (Which::Number(number(n)?), 3)
@@ -247,15 +289,21 @@ fn which_at(words: &[&str], known: &[String]) -> Option<(Which, usize)> {
     Some((which, skip + len))
 }
 
-/// Whether nothing is left that says something.
+/// Returns whether nothing is left that says something of its own.
 fn nothing_left(words: &[&str]) -> bool {
     words.iter().all(|w| AROUND.contains(w))
 }
 
-/// "... and take me there", "... but stay here": a wish of its own at the end.
+/// Reads a wish of its own at the end: "... and take me there", "... but stay
+/// here".
+///
+/// Returns whether they want to go there, and takes those words out. None if
+/// nothing was said about it, and then `words` stay as they are.
 fn whether_to_go(words: &mut Words) -> Option<bool> {
     let low = words.low();
     let links = ["and", "then", "but", "without"];
+    // From the end to the beginning, so that the last "and" is tried first. The
+    // words after it must all belong to such a wish.
     for at in (1..low.len()).rev() {
         if !links.contains(&low[at]) {
             continue;
@@ -327,8 +375,13 @@ fn whether_to_go(words: &mut Words) -> Option<bool> {
     None
 }
 
-/// Where a new or moved one goes, and the words of that taken out.
+/// Reads where a new or moved desktop goes, and takes the words of that out.
+///
+/// Returns None if no place is named. A side without a desktop beside it, like
+/// "to the left", is meant from the one they look at.
 fn spot_in(words: &mut Words, known: &[String]) -> Option<Spot> {
+    // The braces end the use of `low` before `words` is changed below. Rust
+    // doesn't allow a change while something still points into it.
     let found = {
         let low = words.low();
         low.iter().enumerate().find_map(|(at, word)| {
@@ -427,7 +480,8 @@ fn spot_in(words: &mut Words, known: &[String]) -> Option<Spot> {
     Some(spot)
 }
 
-/// "Called school", "and name it school": the name, taken out.
+/// Returns the name in "called school" or "and name it school", and takes it
+/// out together with everything behind it. None if no name is given.
 fn name_in(words: &mut Words) -> Option<String> {
     let found = {
         let low = words.low();
@@ -448,7 +502,8 @@ fn name_in(words: &mut Words) -> Option<String> {
     Some(name)
 }
 
-/// "A desktop for school" is called School.
+/// Returns the name for a desktop that is for something: "a desktop for school"
+/// is called School. Takes those words out. None for "for me" and the like.
 fn made_for(words: &mut Words) -> Option<String> {
     let at = words.low().iter().rposition(|w| *w == "for")?;
     let first = words.0.get(at + 1)?.low.clone();
@@ -465,8 +520,15 @@ fn made_for(words: &mut Words) -> Option<String> {
     Some(name)
 }
 
-/// What is wanted, when all of it is about desktops. `known` are the names
-/// they gave to theirs.
+// ============================================================================
+// Public API: Understanding
+// ============================================================================
+
+/// Reads what is wanted, when all of it is about desktops. `known` are the
+/// names they gave to theirs. None if any word is about something else.
+///
+/// The order matters. What lasts and what is only asked goes first, so that a
+/// question never makes, moves or closes a desktop.
 pub(super) fn understand(text: &str, known: &[String]) -> Option<Deed> {
     let mut words = Words::read(text);
     if words.0.is_empty() || words.0.len() > 24 {
@@ -512,7 +574,13 @@ pub(super) fn understand(text: &str, known: &[String]) -> Option<Deed> {
         .or_else(|| goes(&words.low(), known))
 }
 
-/// "Hide the dock on desktop 1 but not on any other."
+// ============================================================================
+// Internal Helpers: One Reader for Each Wish
+// ============================================================================
+
+/// Reads "hide the dock on desktop 1 but not on any other". Returns the piece
+/// of the desktop, and whether it should be gone there. None if no single
+/// desktop is named.
 fn a_piece(low: &[&str], known: &[String]) -> Option<(&'static str, bool)> {
     const ALSO: &[&str] = &[
         "hide",
@@ -608,8 +676,9 @@ fn a_piece(low: &[&str], known: &[String]) -> Option<(&'static str, bool)> {
     Some((piece, low[..at].iter().any(|w| hides.contains(w))))
 }
 
-/// "Keep an empty desktop ready", "I don't want an extra empty desktop at the
-/// end". To close the ones that are empty now is something else.
+/// Reads "keep an empty desktop ready" and "I don't want an extra empty desktop
+/// at the end". Returns whether one should be kept. To close the ones that are
+/// empty now is something else and gives None.
 fn keeps_one_ready(low: &[&str]) -> Option<bool> {
     const NOT: &[&str] = &["don't", "dont", "never", "not", "no", "stop", "without"];
     const PART: &[&str] = &[
@@ -623,6 +692,9 @@ fn keeps_one_ready(low: &[&str]) -> Option<bool> {
     (one && lasting && low.iter().all(fits)).then(|| !has(NOT))
 }
 
+/// Reads "always take me there when you open something on another desktop".
+/// Returns whether they want to go along from now on, or None if it is no such
+/// rule.
 fn follows(low: &[&str]) -> Option<bool> {
     let has = |any: &[&str]| low.iter().any(|w| any.contains(w));
     let lasting = has(&["always", "never", "from", "whenever", "when"]);
@@ -700,8 +772,9 @@ fn follows(low: &[&str]) -> Option<bool> {
     ((goes || stays) && all).then_some(goes && !not || stays && not)
 }
 
-/// "What desktops do I have?", "what's on desktop 2?", "which desktop is
-/// firefox on?"
+/// Reads a question about the desktops: "what desktops do I have?", "what's on
+/// desktop 2?", "which desktop is firefox on?". None if it is no question that
+/// can be answered here.
 fn asked(low: &[&str], known: &[String]) -> Option<Deed> {
     const ASKS: &[&str] = &[
         "what",
@@ -808,6 +881,9 @@ fn asked(low: &[&str], known: &[String]) -> Option<Deed> {
     (about_content && left(&rest) && has(&["on", "in"])).then_some(Deed::WhatIsOn(which))
 }
 
+/// Reads a wish to name a desktop, such as "rename desktop 3 to garden". If no
+/// new name is given, the Deed holds None for it. Returns None if it is about
+/// something else.
 fn renamed(words: &Words, known: &[String]) -> Option<Deed> {
     let low = words.low();
     let verb = low.iter().position(|w| {
@@ -892,7 +968,8 @@ fn renamed(words: &Words, known: &[String]) -> Option<Deed> {
     }
 }
 
-/// "On the left half", "full screen", "next to files".
+/// Reads which part of the screen a window gets, and takes the words of that
+/// out: "on the left half", "full screen". None if nothing was said about it.
 fn half_in(words: &mut Words) -> Option<Half> {
     let found = {
         let low = words.low();
@@ -949,7 +1026,8 @@ fn half_in(words: &mut Words) -> Option<Half> {
     Some(half)
 }
 
-/// "Next to files": what goes beside it, taken out.
+/// Returns what it goes beside in "next to files", and takes those words out.
+/// None if nothing like that was said.
 fn beside_in(words: &mut Words, known: &[String]) -> Option<String> {
     let (from, to, name) = {
         let low = words.low();
@@ -975,6 +1053,7 @@ fn beside_in(words: &mut Words, known: &[String]) -> Option<String> {
     Some(name)
 }
 
+/// Returns whether "side by side" was said, and takes it out.
 fn side_by_side(words: &mut Words) -> bool {
     let at = words
         .low()
@@ -986,7 +1065,11 @@ fn side_by_side(words: &mut Words) -> bool {
     at.is_some()
 }
 
-/// "Open firefox on desktop 2", "on desktop 2 I want files and the calendar".
+/// Reads a wish to open something on a desktop: "open firefox on desktop 2",
+/// "on desktop 2 I want files and the calendar".
+///
+/// `go` is what they said about going there. Returns None if there is no
+/// desktop, nothing to open, or more in the sentence than that.
 fn open_on(words: &Words, known: &[String], go: Option<bool>) -> Option<Deed> {
     const OPENS: &[&str] = &[
         "open", "launch", "start", "run", "load", "show", "fire", "bring", "pull", "get", "put",
@@ -1074,6 +1157,8 @@ fn open_on(words: &Words, known: &[String], go: Option<bool>) -> Option<Deed> {
     fine.then_some(Deed::Open { what, on, half, go })
 }
 
+/// Reads a wish for a new desktop, with its name, its place and how many. `go`
+/// is what they said about going there. None if no new one is wanted.
 fn made(words: &Words, known: &[String], go: Option<bool>) -> Option<Deed> {
     const MAKES: &[&str] = &[
         "make",
@@ -1173,6 +1258,8 @@ fn made(words: &Words, known: &[String], go: Option<bool>) -> Option<Deed> {
     })
 }
 
+/// Reads a wish to close, swap or move desktops. None if it is about something
+/// else.
 fn changed(words: &Words, known: &[String]) -> Option<Deed> {
     const CLOSES: &[&str] = &[
         "close", "remove", "delete", "kill", "drop", "ditch", "rid", "lose", "shut", "trash",
@@ -1283,7 +1370,8 @@ fn changed(words: &Words, known: &[String]) -> Option<Deed> {
     nothing_left(&rest.low()).then_some(Deed::Move(which, spot))
 }
 
-/// To one that they named. The ones with a number are known elsewhere.
+/// Reads a wish to go to a desktop that they named, or to the one of TalkOS.
+/// The ones with a number are known elsewhere, so those give None.
 fn goes(low: &[&str], known: &[String]) -> Option<Deed> {
     const GOES: &[&str] = &[
         "go", "switch", "take", "jump", "show", "head", "bring", "open", "move", "change", "back",
@@ -1300,8 +1388,11 @@ fn goes(low: &[&str], known: &[String]) -> Option<Deed> {
     (left && (goes || low.iter().any(|w| is_space(w)))).then_some(Deed::Go(which))
 }
 
-/// "Open web pages on desktop 3", "use desktop 1 for my apps", "make desktop 2
-/// yours": from now on, and not one thing once.
+/// Reads what a desktop is for from now on, and not one thing once: "open web
+/// pages on desktop 3", "use desktop 1 for my apps", "make desktop 2 yours".
+///
+/// Returns the desktop and what it is for: "web", "work" or "paco". No desktop
+/// means that the web should have none of its own. None if it is no such rule.
 fn meant_for(low: &[&str], known: &[String]) -> Option<(Option<Which>, &'static str)> {
     const WEB: &[&str] = &[
         "web", "browser", "browsers", "browsing", "internet", "pages", "webpages", "websites",
@@ -1408,7 +1499,12 @@ fn meant_for(low: &[&str], known: &[String]) -> Option<(Option<Which>, &'static 
     (rest.iter().all(known_word) && (lasting || many)).then_some((Some(which), role))
 }
 
-/// "Go there", "call it school": only right after one was talked about.
+// ============================================================================
+// Public API: What It Refers To
+// ============================================================================
+
+/// Returns whether the wish is about "it" or "that one", as in "call it
+/// school". That makes sense only right after a desktop was talked about.
 pub(super) fn leans_on_the_last(deed: &Deed) -> bool {
     match deed {
         Deed::Rename(which, _) | Deed::Close(which) | Deed::Move(which, _) => *which == Which::That,
@@ -1416,19 +1512,26 @@ pub(super) fn leans_on_the_last(deed: &Deed) -> bool {
     }
 }
 
-/// "My usual desktop", "the browser's desktop": one of the three by what it is
-/// for, and where in the text that stands. A name of its own goes before it.
+/// Finds a desktop that is named by what it is for: "my usual desktop", "the
+/// browser's desktop".
+///
+/// Returns one of "work" and "web", and the places in `text`, in bytes, where
+/// those words begin and end. The caller puts the number of the desktop there.
 pub(super) fn what_it_is_for(text: &str) -> Option<(&'static str, usize, usize)> {
     const WORK: &[&str] = &[
         "normal", "usual", "regular", "ordinary", "standard", "main", "work", "ubuntu",
     ];
     const WEB: &[&str] = &["web", "browser", "browser's", "internet", "browsing"];
     let low = text.to_lowercase().replace('\u{2019}', "'");
+    // The places are measured in the small letters and used in the text as it
+    // was typed. That only works when both are equally long.
     if low.len() != text.len() {
         return None;
     }
     let mut words = Vec::new();
     for part in low.split_whitespace() {
+        // Each part is a piece of `low`, so the difference of the two addresses
+        // is the place where it begins.
         let from = part.as_ptr() as usize - low.as_ptr() as usize;
         let word = part.trim_matches(|c: char| !c.is_alphanumeric());
         let from = from + part.find(word).unwrap_or(0);
@@ -1467,19 +1570,27 @@ pub(super) fn what_it_is_for(text: &str) -> Option<(&'static str, usize, usize)>
     None
 }
 
-/// Read without anything that was said or named before.
+/// Reads a sentence without anything that was said or named before. None if it
+/// needs that, or if it isn't about desktops.
 pub(super) fn on_its_own(text: &str) -> Option<Deed> {
     understand(text, &[]).filter(|deed| !leans_on_the_last(deed))
 }
+
+// ============================================================================
+// Testing
+// ============================================================================
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Reads `text` as someone would mean it who has a desktop School and a
+    /// desktop Web.
     fn read(text: &str) -> Option<Deed> {
         understand(text, &["School".to_string(), "Web".to_string()])
     }
 
+    /// Returns the wish for one new desktop at `spot`, as short test data.
     fn make(spot: Spot, name: Option<&str>) -> Option<Deed> {
         Some(Deed::Make {
             spot,
@@ -1489,6 +1600,7 @@ mod tests {
         })
     }
 
+    /// What a desktop is for is told apart from a wish for this one time.
     #[test]
     fn what_a_desktop_is_for() {
         for (said, meant) in [
@@ -1555,6 +1667,7 @@ mod tests {
         }
     }
 
+    /// A new desktop gets the place, the name and the number that were said.
     #[test]
     fn a_new_one_goes_where_they_say() {
         use Which::*;
@@ -1601,6 +1714,8 @@ mod tests {
         assert!(matches!(two, Some(Deed::Make { count: 2, .. })), "{two:?}");
     }
 
+    /// Listing, naming, closing, moving and the other wishes are each
+    /// understood.
     #[test]
     fn what_is_done_with_one() {
         use Which::*;
@@ -1678,6 +1793,8 @@ mod tests {
         }
     }
 
+    /// What opens, where, and on which half of the screen is read from the
+    /// sentence.
     #[test]
     fn something_opens_on_one() {
         let open = |what: &[&str], on: Which, half: Option<Half>| {
@@ -1747,6 +1864,7 @@ mod tests {
         }
     }
 
+    /// Sentences that only mention a desktop are left for others to answer.
     #[test]
     fn the_rest_is_about_something_else() {
         for said in [
@@ -1774,3 +1892,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

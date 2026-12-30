@@ -1,26 +1,27 @@
 // ============================================================================
 // File: talkos-core/src/core/inference_router.rs
-// Module: Inference Router (v2 - Deterministic + Semantic Fusion)
+// Module: Inference Router
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
-// The Inference Router is the core decision engine of TalkOS. It receives
-// normalized user input and determines what the system should do next.
+// Decides what happens with a line of text in the older shell of TalkOS
+// (talkos-shell): run a skill, give a fixed answer, or ask the language model.
 //
-// The router supports:
-//   - System shortcuts (rule-based)
-//   - Deterministic multi-argument extraction
-//   - Semantic skill matching (embeddings)
-//   - Confidence fusion (deterministic + semantic)
-//   - Inference calls (local / cloud / auto)
+// The order in which a text is looked at:
+//   1. An action that waits for a "yes" or a "no"
+//   2. Words that ask for an action, like "delete all files"
+//   3. Canon: questions that have one fixed, true answer
+//   4. Short system phrases, like "repeat that" and "open ..."
+//   5. Common phrases that belong to one skill
+//   6. Skills by the score of their words, together with their arguments
+//   7. The language model, for everything else
 //
-// Design goals:
-//   - Deterministic when possible (skills + args)
-//   - Semantic when helpful
-//   - Inference as a safe fallback
-//
-// THIS FILE IS THE ROUTING SPINE OF TALKOS.
-// Everything else connects here.
+//   - Why this order: rules come first, because they always do the same. The
+//     model is only asked when no rule fits.
+//   - Used by: the message bus and talkos-shell. The desktop assistant in
+//     `assistant/` does not go through here.
+//   - Limit: the actions of step 2 are recognized, but none is carried out.
+//     The model is told to explain that.
 // ============================================================================
 
 use crate::core::ai_router::arg_extract::{extract_args, ArgExtractionResult};
@@ -37,10 +38,13 @@ use serde_json::Value;
 use std::sync::{Arc, Mutex};
 
 // ============================================================================
-// Helper Functions
+// Internal Helpers: Math
 // ============================================================================
 
-/// Detects if text looks like a math problem or calculation request.
+/// Returns true if the text looks like something to calculate.
+///
+/// It is a rough guess: a word like "calculate" at the start, or a sign or word
+/// of arithmetic anywhere in the text, is enough.
 fn is_likely_math_expression(text: &str) -> bool {
     let lower = text.trim().to_lowercase();
 
@@ -78,52 +82,42 @@ fn is_likely_math_expression(text: &str) -> bool {
 }
 
 // ============================================================================
-// Routing Output Types
+// Integration Points: What the Router Decides
 // ============================================================================
 
-/// Canon source identifies which layer of the canon hierarchy answered.
+/// Says which source gave a fixed answer, for logs and for finding mistakes.
 ///
-/// This enables diagnostics and future features like "why did you say that?"
-///
-/// Hierarchy (highest authority first):
-///   1. OsCanon - Universal truths about TalkOS
-///   2. CharacterCanon - Character-specific personality facts
-///   3. UserCorrection - Explicit user corrections (future)
-///   4. PinnedMemory - User-confirmed persistent facts (future)
-///   5. Memory - Non-pinned conversational memory (future)
-///   6. Context - Recent conversation context (future)
+/// The order is the order of trust. Only the first two are used now. The others
+/// are planned, and nothing returns them yet.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum CanonSource {
-    /// Layer 1: OS-level universal truths (highest authority)
+    /// Layer 1: What is true about TalkOS itself
     OsCanon,
 
-    /// Layer 2: Character-specific personality facts
+    /// Layer 2: What is true about the character
     CharacterCanon,
 
-    /// Layer 3: Explicit user corrections (session-scoped) - FUTURE
+    /// Layer 3: Something that the user has corrected (planned)
     #[allow(dead_code)]
     UserCorrection,
 
-    /// Layer 4: User-confirmed persistent (pinned) memory - FUTURE
+    /// Layer 4: Something that the user wants to be kept for good (planned)
     #[allow(dead_code)]
     PinnedMemory,
 
-    /// Layer 5: Non-pinned conversational memory - FUTURE
+    /// Layer 5: Something remembered from a conversation (planned)
     #[allow(dead_code)]
     Memory,
 
-    /// Layer 6: Recent conversation context - FUTURE
+    /// Layer 6: What was said just before (planned)
     #[allow(dead_code)]
     Context,
 }
 
-/// Canonical response from the truth hierarchy.
+/// A fixed answer to a question.
 ///
-/// When a question has a deterministic, authoritative answer in the canon
-/// system, this variant is returned. The shell MUST return this answer
-/// directly without calling the LLM.
-///
-/// This is the foundation of TalkOS's anti-hallucination system.
+/// The shell has to show it as it is and must not send it to the language
+/// model. That is how questions about TalkOS itself get no invented answers.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CanonResponse {
     /// The deterministic answer to return
@@ -133,6 +127,8 @@ pub struct CanonResponse {
     pub source: CanonSource,
 }
 
+/// What should happen with a text. This goes back to the shell, which carries
+/// it out.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum RouteDecision {
     SkillCall(SkillCall),
@@ -149,12 +145,16 @@ pub enum RouteDecision {
     },
 }
 
+/// How sure the router was, from 0 to 1: about the skill, and about its
+/// arguments.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SemanticConfidence {
     pub skill_score: f32,
     pub arg_confidence: f32,
 }
 
+/// A skill to run, with its arguments as JSON. `semantic` is empty when a fixed
+/// rule has chosen the skill.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkillCall {
     pub skill_id: String,
@@ -162,12 +162,15 @@ pub struct SkillCall {
     pub semantic: Option<SemanticConfidence>,
 }
 
+/// A text for the language model, and which model it is meant for.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InferenceCall {
     pub prompt: String,
     pub mode: InferenceMode,
 }
 
+/// Which model to use. With `Auto` the choice is left to the part that sends
+/// the request.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum InferenceMode {
     Local,
@@ -176,9 +179,11 @@ pub enum InferenceMode {
 }
 
 // ============================================================================
-// Normalized UserRequest
+// Integration Points: What the Router Gets
 // ============================================================================
 
+/// A text to route. `meta` is JSON with what is known about it, such as where
+/// it came from.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserRequest {
     pub text: String,
@@ -189,6 +194,11 @@ pub struct UserRequest {
 // InferenceRouter
 // ============================================================================
 
+/// The router. It holds what the rules need: memory, skills, canon and
+/// characters.
+///
+/// `pending_action` has a lock, because `route` only borrows the router and
+/// still has to change it.
 pub struct InferenceRouter {
     memory: MemoryCache,
     skills: Arc<SkillRegistry>,
@@ -200,10 +210,10 @@ pub struct InferenceRouter {
 }
 
 // ============================================================================
-// Action Intent Detection (Gate 0)
+// Internal Helpers: Types for Actions
 // ============================================================================
 
-/// Represents a destructive action awaiting user confirmation.
+/// An action that could destroy something and waits for the user's answer.
 #[derive(Debug, Clone)]
 struct PendingAction {
     /// The original user input that triggered this action
@@ -216,7 +226,7 @@ struct PendingAction {
     action_target: String,
 }
 
-/// Represents detected action intent from user input.
+/// An action that was recognized in what the user typed.
 #[derive(Debug, Clone)]
 struct ActionIntent {
     /// The action verb (delete, move, create, etc.)
@@ -232,7 +242,7 @@ struct ActionIntent {
     original_text: String,
 }
 
-/// Result of confirmation detection.
+/// What an answer to a waiting action means.
 #[derive(Debug, Clone, PartialEq)]
 enum ConfirmationResult {
     /// User confirmed the action
@@ -246,11 +256,13 @@ enum ConfirmationResult {
 }
 
 impl InferenceRouter {
-    /// Create an InferenceRouter using the internal default AI configuration.
+    // ============================================================================
+    // Initialization
+    // ============================================================================
+
+    /// Makes a router with the default AI settings, which only use rules.
     ///
-    /// This keeps TalkOS deterministic and rule-based by default. AI routing
-    /// can later be upgraded by using `new_with_ai` from an external crate that
-    /// owns an actual LLM client implementation.
+    /// A program that has a language model can use `new_with_ai` instead.
     pub fn new(memory: MemoryCache, skills: Arc<SkillRegistry>) -> Self {
         let ai_config = ai_router::default_config();
         let ai_backend = ai_router::build_backend(ai_config.clone());
@@ -266,15 +278,11 @@ impl InferenceRouter {
         }
     }
 
-    /// Create an InferenceRouter with a caller-provided AI configuration and
-    /// backend. This is the main entry point for wiring in local or cloud LLMs
-    /// from outside talkos-core.
+    /// Makes a router with AI settings and a backend from the caller.
     ///
-    /// Typical usage (in another crate):
-    ///
-    ///   let ai_config = AiRouterConfig { backend: AiBackendKind::LlmLocal, ... };
-    ///   let backend = build_llm_backend_with_client(ai_config.clone(), client);
-    ///   let router = InferenceRouter::new_with_ai(memory, skills, ai_config, backend);
+    /// This is how a local or cloud model is connected from another crate, because
+    /// talkos-core has no client of its own. The backend is asked for the texts
+    /// that no rule has decided.
     pub fn new_with_ai(
         memory: MemoryCache,
         skills: Arc<SkillRegistry>,
@@ -293,12 +301,14 @@ impl InferenceRouter {
     }
 
     // ========================================================================
-    // Action Intent Detection Methods (Gate 0)
+    // Internal Helpers: Finding Actions
     // ========================================================================
 
-    /// Detects if the input contains action intent (imperative verb + target).
-    /// This runs BEFORE canon matching to prevent dangerous actions from being
-    /// misrouted to informational responses.
+    /// Looks for an action in a text: a verb like "delete" together with a target
+    /// like "folder", or a word like "all" or "yesterday".
+    ///
+    /// Returns `None` for no action, and for a question about how to do one. It
+    /// runs before canon, so that a command is not answered like a question.
     fn detect_action_intent(&self, text: &str) -> Option<ActionIntent> {
         let lower = text.to_lowercase();
 
@@ -364,7 +374,7 @@ impl InferenceRouter {
             "preference",
         ];
 
-        // Dangerous scope words that amplify action intent
+        // Words for how much is meant. One of them alone counts as an action.
         let scopes = [
             "all",
             "everything",
@@ -400,8 +410,7 @@ impl InferenceRouter {
             .find(|target| lower.contains(*target))
             .map(|s| s.to_string());
 
-        // Action intent detection logic from docs:
-        // (imperative_verb AND target) OR scope
+        // An action needs a verb and a target, or one of the scope words.
         if (has_imperative && has_target) || has_scope {
             // Special handling for ambiguous "memory" term
             if let Some(intent) = self.resolve_memory_ambiguity(
@@ -412,7 +421,7 @@ impl InferenceRouter {
                 return Some(intent);
             }
 
-            // Check if it's actually a question about how to do an action
+            // A question about how to do it is no action
             if self.is_question_about_action(&lower) {
                 return None; // Route to canon instead
             }
@@ -431,9 +440,12 @@ impl InferenceRouter {
         }
     }
 
-    /// Resolves ambiguity for "memory" / "memories" which can mean:
-    /// 1. Filesystem operations (memories folder, files)
-    /// 2. Memory feature queries (how does memory work?)
+    /// Decides what "memory" or "memories" means: files with that name, or what
+    /// TalkOS remembers.
+    ///
+    /// `lower` is the text in small letters, and `verb` and `target` are what was
+    /// found in it. Returns an action on files if words like "folder" are there. In
+    /// any other case it returns `None`, and the caller goes on with its own checks.
     fn resolve_memory_ambiguity(
         &self,
         lower: &str,
@@ -468,7 +480,7 @@ impl InferenceRouter {
         let has_memory_context = memory_indicators.iter().any(|ind| lower.contains(ind));
 
         if has_filesystem_context {
-            // Filesystem operation
+            // It is about files
             Some(ActionIntent {
                 action_type: verb.unwrap_or("delete").to_string(),
                 target: "filesystem".to_string(),
@@ -476,16 +488,16 @@ impl InferenceRouter {
                 original_text: lower.to_string(),
             })
         } else if has_memory_context {
-            // This is a query about the memory feature - route to canon
+            // It is about what TalkOS remembers: the caller decides
             None
         } else {
-            // Ambiguous - route to LLM for disambiguation
+            // Nobody can tell: the caller decides
             None
         }
     }
 
-    /// Checks if the text is asking HOW to do an action (tutorial/informational)
-    /// rather than requesting the action be performed.
+    /// Returns true if the text asks how something is done and does not ask to do
+    /// it. `lower` is the text in small letters.
     fn is_question_about_action(&self, lower: &str) -> bool {
         let question_starters = [
             "what can",
@@ -505,7 +517,7 @@ impl InferenceRouter {
             .any(|starter| lower.starts_with(starter))
     }
 
-    /// Checks if a verb represents a destructive operation.
+    /// Returns true for a verb that can destroy something. No verb gives false.
     fn is_destructive_verb(&self, verb: &Option<String>) -> bool {
         if let Some(v) = verb {
             let destructive_verbs = [
@@ -517,7 +529,7 @@ impl InferenceRouter {
         }
     }
 
-    /// Detects if the input is a confirmation for a pending action.
+    /// Reads an answer to a waiting action: yes, no, or something else.
     fn detect_confirmation(&self, text: &str) -> ConfirmationResult {
         let lower = text.trim().trim_end_matches(['.', '!']).to_lowercase();
 
@@ -525,6 +537,8 @@ impl InferenceRouter {
         if crate::core::assistant::has_a_no(&lower) || lower.starts_with("never mind") {
             return ConfirmationResult::Cancelled;
         }
+        // Only an answer that is exactly one of these is a yes. Anything longer
+        // is treated as something new.
         let confirmations = [
             "confirm delete",
             "confirm",
@@ -543,8 +557,11 @@ impl InferenceRouter {
     }
 
     // ========================================================================
-    // IPC Integration
+    // Integration Points: Messages
     // ========================================================================
+    /// Routes a message from the shell and returns the message to send back.
+    ///
+    /// Only `UserText` is routed. Any other message gives an error message.
     pub fn route_shell_message(&self, msg: ShellToCoreMessage) -> CoreToShellMessage {
         match msg {
             ShellToCoreMessage::UserText {
@@ -595,8 +612,13 @@ impl InferenceRouter {
     }
 
     // ========================================================================
-    // Public API
+    // Public API: Routing
     // ========================================================================
+    /// Decides what should happen with a text.
+    ///
+    /// The rules go first. What they leave for the language model is given to
+    /// the AI backend, if that is turned on, and the backend may decide
+    /// something else.
     pub fn route(&self, req: UserRequest) -> RouteDecision {
         let baseline = self.route_rule_based(&req);
 
@@ -624,9 +646,12 @@ impl InferenceRouter {
     }
 
     // ========================================================================
-    // Routing Logic (Deterministic + Semantic Fusion)
+    // Internal Helpers: The Rules in Their Order
     // ========================================================================
 
+    /// Goes through all the rules and returns the first decision. This is the
+    /// order from the file header. An empty text gives an empty request to the
+    /// model.
     fn route_rule_based(&self, req: &UserRequest) -> RouteDecision {
         let raw_text = req.text.trim().to_string();
         if raw_text.is_empty() {
@@ -650,7 +675,7 @@ impl InferenceRouter {
 
                 // Clone pending data for use after unlocking
                 let pending_clone = pending.clone();
-                drop(pending_guard); // Release lock before recursive calls
+                drop(pending_guard); // The lock is taken again below
 
                 match confirmation {
                     ConfirmationResult::Confirmed => {
@@ -701,13 +726,10 @@ impl InferenceRouter {
         }
 
         // ====================================================================
-        // GATE 0: ACTION INTENT DETECTION (runs BEFORE canon)
+        // GATE 0: LOOK FOR AN ACTION (runs BEFORE canon)
         // ====================================================================
-        // Check if the input contains action intent. This prevents dangerous
-        // commands like "delete all files" from being misrouted to canon
-        // responses about file operations.
-        //
-        // Per docs: "ACTION INTENT CHECK RUNS FIRST, BEFORE CANON"
+        // This keeps a command like "delete all files" from being answered like
+        // a question about files.
         // ====================================================================
         if let Some(action_intent) = self.detect_action_intent(&raw_text) {
             log::debug!(
@@ -759,14 +781,9 @@ impl InferenceRouter {
         // ====================================================================
         // CANON RESOLUTION (Layer 1: OS Canon -> Layer 2: Character Canon)
         // ====================================================================
-        // Certain questions must return deterministic, authoritative answers
-        // without LLM involvement. This prevents hallucination of foundational
-        // truths about TalkOS and character identity.
-        //
-        // Resolution order:
-        //   1. OS Canon (universal truths, highest authority)
-        //   2. Character Canon (personality-specific facts)
-        //   3. None (continue to normal routing)
+        // Some questions have one true answer, and that is given without the
+        // model, so that nothing about TalkOS or the character is invented.
+        // What is true about TalkOS goes before what the character says.
         // ====================================================================
 
         log::debug!("[CANON DEBUG] Checking canon for: '{}'", raw_text);
@@ -799,8 +816,7 @@ impl InferenceRouter {
                     canon_source,
                     canon_answer
                 );
-                // Canon match! Return deterministic answer immediately.
-                // This bypasses all skill matching and LLM calls.
+                // Everything below is skipped, the skills and the model too.
                 return RouteDecision::CanonResponse(CanonResponse {
                     answer: canon_answer,
                     source: canon_source,
@@ -818,7 +834,7 @@ impl InferenceRouter {
         // No canon match - proceed with normal routing logic
         log::debug!("[CANON DEBUG] Proceeding to normal routing\n");
 
-        // Episodic Memory
+        // Write down what was said, and where it came from.
         let source = req
             .meta
             .get("extra")
@@ -838,7 +854,7 @@ impl InferenceRouter {
             return shortcut;
         }
 
-        // Breadcrumb Memory for non-shortcut inputs.
+        // Remember the text for a later "repeat that".
         let _ = self.memory.set("last_user_text", &raw_text);
 
         // Deterministic natural-language skill mapping
@@ -854,6 +870,9 @@ impl InferenceRouter {
     // System Shortcuts
     // ------------------------------------------------------------------------
 
+    /// Tries the short system phrases: repeat the last text, open the last app
+    /// again, or open an app by name. `lower` is `raw_text` in small letters.
+    /// Returns `None` if it is none of them.
     fn try_system_shortcuts(&self, raw_text: &str, lower: &str) -> Option<RouteDecision> {
         // Repeat last user text as inference prompt
         if lower == "repeat that" || lower == "say that again" {
@@ -913,6 +932,9 @@ impl InferenceRouter {
     // semantic routing so that obvious requests feel snappy and predictable.
     // ------------------------------------------------------------------------
 
+    /// Finds the skill for a very common phrase, and returns it with its
+    /// arguments. `lower` is `raw_text` in small letters. The first rule that
+    /// fits wins, so their order matters.
     fn match_skill_from_text(&self, raw_text: &str, lower: &str) -> Option<SkillCall> {
         // Math expressions: catches ANYTHING that looks like math
         if is_likely_math_expression(raw_text) {
@@ -1041,6 +1063,8 @@ impl InferenceRouter {
     // Semantic Skill Routing + Deterministic Argument Fusion
     // ------------------------------------------------------------------------
 
+    /// Chooses a skill by the score of its words and by how well its arguments
+    /// could be read. If none is good enough, the text goes to the model.
     fn route_semantic(&self, raw_text: &str) -> RouteDecision {
         let scored = match_skills(raw_text);
 
@@ -1052,6 +1076,9 @@ impl InferenceRouter {
             });
         }
 
+        // These were set by hand. The first is for the skill alone, the second
+        // for skill and arguments together, and below the third the arguments
+        // are not trusted.
         const SKILL_MIN: f32 = 0.30;
         const FUSED_MIN: f32 = 0.45;
         const ARG_TRUST_MIN: f32 = 0.45;
@@ -1078,6 +1105,8 @@ impl InferenceRouter {
                 continue;
             }
 
+            // Without good arguments the skill gets the whole text and has to
+            // find out by itself.
             let final_args = if arg_conf >= ARG_TRUST_MIN {
                 args
             } else {
@@ -1113,8 +1142,9 @@ impl InferenceRouter {
     }
 
     // ========================================================================
-    // Convenience APIs
+    // Public API: Shortcuts
     // ========================================================================
+    /// Routes a text about which nothing else is known.
     pub fn route_text(&self, text: &str) -> RouteDecision {
         self.route(UserRequest {
             text: text.to_string(),
@@ -1122,6 +1152,8 @@ impl InferenceRouter {
         })
     }
 
+    /// Routes a text that was spoken. The only difference is the source that is
+    /// written down with it.
     pub fn route_speech_text(&self, text: &str) -> RouteDecision {
         self.route(UserRequest {
             text: text.to_string(),
@@ -1129,43 +1161,44 @@ impl InferenceRouter {
         })
     }
 
+    /// Runs a skill by its id and returns its result.
     pub fn execute_skill(&self, skill_id: &str, args: Value) -> SkillResult {
         self.skills.execute(skill_id, args)
     }
 
+    /// Returns the list of skills. It is shared and not copied.
     pub fn skills(&self) -> Arc<SkillRegistry> {
         Arc::clone(&self.skills)
     }
 
+    /// Returns a handle to the memory that the router uses.
     pub fn memory(&self) -> MemoryCache {
         self.memory.clone()
     }
 
+    /// Returns the AI settings that the router was made with.
     pub fn ai_config(&self) -> &AiRouterConfig {
         &self.ai_config
     }
 }
 
 // ============================================================================
-// Score Helpers
-// ----------------------------------------------------------------------------
-// These helpers keep score handling predictable and explicit.
+// Internal Helpers: Scores
 // ============================================================================
 
+/// Returns the number, moved into the range from 0 to 1.
 fn clamp_01(v: f32) -> f32 {
     v.clamp(0.0, 1.0)
 }
 
+/// Returns one score from the score of a skill and the trust in its arguments,
+/// both from 0 to 1.
 fn fuse_scores(skill_score: f32, arg_confidence: f32) -> f32 {
-    // Weighted blend:
-    //   - skill_score carries most of the weight
-    //   - arg_confidence provides an additional boost when arguments are solid
+    // The skill counts about twice as much as the arguments.
     let s = clamp_01(skill_score);
     let a = clamp_01(arg_confidence);
 
     0.65 * s + 0.35 * a
 }
 
-// ============================================================================
 // END OF FILE
-// ============================================================================

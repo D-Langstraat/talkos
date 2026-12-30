@@ -6,22 +6,20 @@
 // --------
 // Resolves questions through the canon hierarchy with strict priority.
 //
-// Resolution Order (Phase 1):
+// Resolution Order:
 //   1. OS Canon (highest authority - never overridden)
 //   2. Character Canon (character-specific facts)
-//   3. None (question not in canon, continue to routing)
+//   3. None (question not in canon, the caller goes on without it)
 //
-// Future Phases:
-//   3. Explicit user corrections (session-scoped)
-//   4. User-confirmed persistent (pinned) memory
-//   5. Non-pinned memory
-//   6. Recent conversational context (LLM handles)
-//   7. Summarized historical context (LLM handles)
+// Integration:
+//   - The assistant uses `resolve` for exact questions, and `related` for
+//     facts that a language model gets along with a question.
+//   - The InferenceRouter of talkos-shell uses `resolve_with_source`.
 //
 // Design Principles:
 //   - Lower authority NEVER overrides higher authority
 //   - Deterministic (same question = same answer)
-//   - Fast (O(1) hash lookups)
+//   - Fast (O(1) hash lookups for exact questions)
 //   - Debuggable (clear resolution path)
 // ============================================================================
 
@@ -87,16 +85,17 @@ impl CanonResolver {
         None
     }
 
-    /// What is known about TalkOS itself, for exactly this question.
+    /// Returns what is known about TalkOS itself, for exactly this question. The
+    /// facts of the character are left out.
     pub fn resolve_system(&self, question: &str) -> Option<String> {
         let answer = self.os_canon.resolve(question)?;
         Some(fill_in(&answer, &Settings::load().unwrap_or_default()))
     }
 
-    /// Resolve a question through the canon hierarchy (legacy method).
+    /// Resolve a question through the canon hierarchy.
     ///
-    /// This method is kept for backwards compatibility but resolve_with_source
-    /// should be preferred for new code.
+    /// The same as resolve_with_source, without saying which canon the answer is
+    /// from. Returns None if neither has one.
     pub fn resolve(&self, question: &str, character_canon: &CharacterCanon) -> Option<String> {
         // Layer 1: OS Canon (highest priority)
         if let Some(answer) = self.os_canon.resolve(question) {
@@ -161,6 +160,8 @@ impl CanonResolver {
                 (has, asked, fact)
             })
             .collect();
+        // How many facts have each word. A word that is in every fact gets
+        // ln(1), which is 0, so it doesn't count at all.
         let shared: Vec<usize> = (0..words.len())
             .map(|i| found.iter().filter(|(has, _, _)| has[i]).count())
             .collect();
@@ -237,7 +238,8 @@ pub struct Related<'a> {
     pub covers: usize,
 }
 
-/// The same word, also with another ending: "remembers", "stored".
+/// Returns whether it is the same word, also with another ending: "remembers",
+/// "stored". `known` is the word of the fact, and only `word` may be longer.
 fn same_word(known: &str, word: &str) -> bool {
     known == word
         || (known.len() > 3
@@ -247,6 +249,7 @@ fn same_word(known: &str, word: &str) -> bool {
 }
 
 impl Default for CanonResolver {
+    /// The same as `new`, for code that asks for a default value.
     fn default() -> Self {
         Self::new()
     }
@@ -261,6 +264,7 @@ mod tests {
     use super::*;
     use crate::core::characters::Character;
 
+    /// A character can not answer over the OS canon.
     #[test]
     fn test_resolver_os_canon_priority() {
         let resolver = CanonResolver::new();
@@ -280,6 +284,7 @@ mod tests {
         assert!(!answer.contains("I invented it"));
     }
 
+    /// A question that only the character has is answered by it.
     #[test]
     fn test_resolver_character_canon() {
         let resolver = CanonResolver::new();
@@ -293,6 +298,7 @@ mod tests {
         assert_eq!(answer.unwrap(), "I love tacos!");
     }
 
+    /// A question that is in neither canon gives None.
     #[test]
     fn test_resolver_no_canon_match() {
         let resolver = CanonResolver::new();
@@ -303,6 +309,7 @@ mod tests {
         assert!(answer.is_none());
     }
 
+    /// The right layer is named for each kind of question.
     #[test]
     fn test_identify_layer() {
         let resolver = CanonResolver::new();
@@ -329,6 +336,7 @@ mod tests {
         );
     }
 
+    /// A question counts as answered when one of the two canons has it.
     #[test]
     fn test_has_canon_answer() {
         let resolver = CanonResolver::new();
@@ -346,6 +354,8 @@ mod tests {
         assert!(!resolver.has_canon_answer("random question", &char_canon));
     }
 
+    /// Two characters answer the same question differently, and a question
+    /// about TalkOS the same.
     #[test]
     fn test_different_characters_different_answers() {
         let resolver = CanonResolver::new();
@@ -379,6 +389,8 @@ mod tests {
         assert_eq!(paco_os, maria_os);
     }
 
+    /// Paco knows his name in the first person, also when it is asked in other
+    /// ways.
     #[test]
     fn test_paco_name_question() {
         use crate::core::characters::paco::PacoCharacter;
@@ -435,6 +447,4 @@ mod tests {
     }
 }
 
-// ============================================================================
 // END OF FILE
-// ============================================================================

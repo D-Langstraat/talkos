@@ -1,26 +1,17 @@
 // ============================================================================
 // File: talkos-core/src/core/skills/registry.rs
-// Module: Skill Registry (v2 - Structured Execution Layer)
+// Module: Skill Registry
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
-// The SkillRegistry maps skill identifiers to concrete
-// skill implementations wrapped in Arc<dyn SkillBackend>.
+// Holds the skills under their names and runs the one that is asked for. The
+// shell fills it when it starts and shares it with the router.
 //
-// This enables TalkOS to:
-//
-//   - resolve any skill by id
-//   - execute skills deterministically
-//   - provide structured failures
-//   - remain fully thread-safe via Arc<SkillRegistry>
-//
-// The registry is intentionally simple. It never performs:
-//   - async work
-//   - file IO
-//   - network calls
-//   - dynamic code loading
-//
-// All skill logic is contained inside SkillBackend implementations.
+//   - After that it is only read, so many threads can use it at once through
+//     one Arc<SkillRegistry>.
+//   - An unknown name gives an error result, not a panic.
+//   - It does no work of its own: no files, no network, no loading of code.
+//     Everything a skill does is in the skill.
 // ============================================================================
 
 use super::skill::{SkillBackend, SkillResult};
@@ -28,80 +19,47 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-// ----------------------------------------------------------------------------
-// SkillRegistry
-// ----------------------------------------------------------------------------
-// Internal structure:
-//   skills: HashMap<skill_id, Arc<dyn SkillBackend>>
-//
-// The registry is created once and then shared immutably through Arc<SkillRegistry>.
-// ----------------------------------------------------------------------------
-
+/// The registered skills, by name. Each one is behind an Arc, which lets
+/// several owners share it, and `dyn` because every skill is a type of its own.
 pub struct SkillRegistry {
     skills: HashMap<String, Arc<dyn SkillBackend>>,
 }
 
 impl Default for SkillRegistry {
+    /// Same as `new`.
     fn default() -> Self {
         Self::new()
     }
 }
 
 impl SkillRegistry {
-    // ------------------------------------------------------------------------
-    // Create an empty registry
-    // ------------------------------------------------------------------------
+    /// Returns a registry without any skills.
     pub fn new() -> Self {
         Self {
             skills: HashMap::new(),
         }
     }
 
-    // ------------------------------------------------------------------------
-    // Register a skill implementation
-    // ------------------------------------------------------------------------
-    //
-    // Example:
-    //     registry.register("system.help", Arc::new(HelpSkill));
-    //
-    // If the id already exists, the new backend replaces the old one.
-    // This behavior is intentional to allow testing overrides.
-    // ------------------------------------------------------------------------
+    /// Adds a skill under the name `id`.
+    ///
+    /// If the name is taken, the new skill replaces the old one. That is on
+    /// purpose, so that a test can put its own in place of a real one. The name does
+    /// not have to be the one that the skill itself gives.
     pub fn register(&mut self, id: &str, backend: Arc<dyn SkillBackend>) {
         self.skills.insert(id.to_string(), backend);
     }
 
-    // ------------------------------------------------------------------------
-    // List all skills (alphabetical)
-    // ------------------------------------------------------------------------
-    //
-    // Returns a Vec<String> containing all registered skill ids.
-    // Useful for debugging, help menus, and semantic introspection.
-    // ------------------------------------------------------------------------
+    /// Returns the names of all registered skills, in alphabetical order.
     pub fn list_all(&self) -> Vec<String> {
         let mut ids: Vec<String> = self.skills.keys().cloned().collect();
         ids.sort();
         ids
     }
 
-    // ------------------------------------------------------------------------
-    // Execute a skill by id
-    // ------------------------------------------------------------------------
-    //
-    // Input:
-    //   id   - skill identifier ("system.open_app", ...)
-    //   args - JSON arguments (already validated by router)
-    //
-    // Output:
-    //   SkillResult - structured response (success or error)
-    //
-    // Behavior:
-    //   - Missing skill -> structured error
-    //   - Found skill -> delegate directly to backend.execute(args)
-    //
-    // This function does not attempt to catch panics; skills are expected
-    // to behave safely and return SkillResult::error on failure.
-    // ------------------------------------------------------------------------
+    /// Runs the skill `id` with `args` and returns its result.
+    ///
+    /// The arguments go to the skill as they are. An unknown name gives an error
+    /// result. A skill reports its own problems in the result it returns.
     pub fn execute(&self, id: &str, args: Value) -> SkillResult {
         match self.skills.get(id) {
             Some(skill) => skill.execute(args),
@@ -109,17 +67,10 @@ impl SkillRegistry {
         }
     }
 
-    // ------------------------------------------------------------------------
-    // Check whether a skill exists
-    // ------------------------------------------------------------------------
-    //
-    // Useful for diagnostics tools, future introspection, or preflight checks.
-    // ------------------------------------------------------------------------
+    /// Returns true if there is a skill with this name.
     pub fn contains(&self, id: &str) -> bool {
         self.skills.contains_key(id)
     }
 }
 
-// ============================================================================
 // END OF FILE
-// ============================================================================

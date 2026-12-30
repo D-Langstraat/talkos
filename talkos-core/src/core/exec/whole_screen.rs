@@ -1,14 +1,26 @@
-//! Programs that draw on a whole terminal, like `htop` and `nano`.
-//!
-//! The box for answers shows text and can't be drawn on. Such a program would
-//! hang there or fill it with codes, so it gets a real terminal. Which ones
-//! draw is seen from the library for it that they are made with. The few that
-//! draw without it, or that go on talking, are named.
+// ============================================================================
+// File: talkos-core/src/core/exec/whole_screen.rs
+// Module: Whole Screen Programs
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Finds out which commands draw on a whole terminal, like `htop` and `nano`,
+// and builds the lines that open a real terminal for them.
+//
+//   - Why: the box for answers shows text and can not be drawn on. Such a
+//     program would hang there or fill it with codes.
+//   - How: which programs draw is seen from the library for it that they are
+//     made with. The few that draw without it, or that go on talking, are
+//     named in lists.
+//   - Later check: `wanted_one` looks at the output of a program that no
+//     rule here knew, so it can get its terminal after all.
+// ============================================================================
 
 use super::door::Checked;
 use super::lexer::{self, After};
 use std::path::PathBuf;
 
+/// `program` is its name without the folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WholeScreen {
     pub program: String,
@@ -19,6 +31,8 @@ pub struct WholeScreen {
 /// Libraries that are only there to draw on a terminal.
 const DRAW: &[&[u8]] = &[b"libncurses", b"libnewt.so", b"libslang.so"];
 
+// Known by name, so they get a terminal even if the file of the program is not
+// found or says nothing.
 const ALSO: &[&str] = &[
     "top", "htop", "vi", "vim", "nvim", "emacs", "less", "more", "most", "man", "info", "tmux",
     "screen", "byobu", "ssh", "telnet", "ftp", "sftp", "btop", "atop", "iotop", "nvtop", "ranger",
@@ -31,7 +45,10 @@ const TALK_WHEN_ALONE: &[&str] = &[
     "bc", "psql", "mysql", "mariadb", "sqlite3", "gnuplot", "octave", "R",
 ];
 
-/// `None` for everything that prints its answer.
+/// Finds out whether a command needs a whole terminal.
+///
+/// `find` returns the file of a program by its name. The result is `None` for
+/// everything that prints its answer and ends.
 pub fn needed(command: &str, find: &dyn Fn(&str) -> Option<PathBuf>) -> Option<WholeScreen> {
     let script = lexer::parse(command).ok()?;
     // Into a pipe or a file, it prints. Among others, only the last one stays.
@@ -44,6 +61,8 @@ pub fn needed(command: &str, find: &dyn Fn(&str) -> Option<PathBuf>) -> Option<W
     let path = *words.get(sudo)?;
     let name = path.rsplit('/').next().unwrap_or(path);
     let rest = &words[sudo + 1..];
+    // Asked only for its version, help or a plain list, even a program that
+    // draws just prints.
     let only_says = rest.iter().any(|w| {
         ["--help", "--version", "-V", "--usage"].contains(w)
             || matches!(name, "top" | "atop") && w.starts_with("-b")
@@ -68,14 +87,18 @@ pub fn needed(command: &str, find: &dyn Fn(&str) -> Option<PathBuf>) -> Option<W
     })
 }
 
-/// `mv a b && nano b`: what comes before the program that draws, and that
-/// program alone. `None` when it stands alone, or when the parts can't go one
-/// by one.
+/// Splits `mv a b && nano b` into what comes before the program that draws,
+/// and that program alone.
+///
+/// Returns `None` when it stands alone, or when the parts can not go one by
+/// one, for example around a pipe.
 pub fn before_the_last(command: &str) -> Option<(String, String)> {
     let script = lexer::parse(command).ok()?;
     let [.., _, last] = script.commands.as_slice() else {
         return None;
     };
+    // `starts` counts letters, and Rust cuts text by bytes, so the place has to
+    // be looked up first.
     let from = command.char_indices().nth(last.starts)?.0;
     let (before, last_one) = command.split_at(from);
     let before = match last.after {
@@ -90,6 +113,9 @@ pub fn before_the_last(command: &str) -> Option<(String, String)> {
 }
 
 /// `less notes.txt` only wants to be read, and the box for answers scrolls.
+///
+/// Returns the same as a `cat` command, or `None` when `less` or `more` got
+/// options, a redirect or a second command.
 pub fn as_text(command: &str) -> Option<String> {
     let rest = command
         .trim()
@@ -107,6 +133,9 @@ pub fn as_text(command: &str) -> Option<String> {
 
 /// Looks for the name of the library in the start of the file, where a program
 /// says what it needs. `clear` and `tput` have it too, and only print.
+///
+/// Returns false for a script and for a file that can not be read, because only
+/// real programs (ELF files) name their libraries.
 fn is_made_to_draw(file: &std::path::Path) -> bool {
     use std::io::Read;
     let name = file.file_name().unwrap_or_default().to_string_lossy();
@@ -129,6 +158,9 @@ fn is_made_to_draw(file: &std::path::Path) -> bool {
 
 /// Whether what came out was meant for a terminal, or complains that there is
 /// none. For the programs that nobody knew about before.
+///
+/// `output` is all that the program wrote. The four codes at the top are what a
+/// program sends to take over the screen, clear it or change how its keys work.
 pub fn wanted_one(output: &str) -> bool {
     let codes = ["\u{1b}[?1049h", "\u{1b}[?47h", "\u{1b}[?1h", "\u{1b}[2J"];
     let low = output.to_lowercase();
@@ -163,8 +195,12 @@ fi
 "#;
 
 /// A line that opens a terminal in this folder with the text at its prompt.
+///
+/// The text is not run. It waits at the prompt until the user presses Enter.
 pub fn typed_in_a_terminal(text: &str, folder: &std::path::Path) -> String {
     use super::plan::quote;
+    // `TYPED_IN` runs at the end of the start file. That file is given with
+    // `--rcfile`, which replaces the user's own, so theirs is loaded first.
     let start = format!("[ -f ~/.bashrc ] && . ~/.bashrc{TYPED_IN}");
     in_any_terminal(&format!(
         "cd {}; TALKOS_TYPED={} exec bash --rcfile <(printf '%s\\n' {})",
@@ -176,9 +212,14 @@ pub fn typed_in_a_terminal(text: &str, folder: &std::path::Path) -> String {
 
 /// A line that opens a terminal and runs the command there. The window stays
 /// when it went wrong, so the reason can be read.
+///
+/// `Checked` is a command that has passed the safety check, so nothing else can
+/// be opened this way.
 pub fn in_a_terminal(checked: &Checked, folder: &std::path::Path) -> String {
     use super::plan::quote;
     let command = checked.command();
+    // The line break before `}` matters: a command may end in a comment, and
+    // that would hide the bracket.
     let inside = format!(
         "cd {} && {{ {command}\n}} || {{ echo; read -rsn1 -p 'Press a key to close this.'; }}",
         quote(&folder.to_string_lossy())
@@ -186,8 +227,14 @@ pub fn in_a_terminal(checked: &Checked, folder: &std::path::Path) -> String {
     in_any_terminal(&inside)
 }
 
+/// Returns a line that runs `inside` in the first terminal program that is
+/// installed, or prints an error if there is none.
 fn in_any_terminal(inside: &str) -> String {
     use super::plan::quote;
+    // The text to run is handed over as "$0", so it needs no second round of
+    // quoting. `exec` replaces the loop with the terminal, so only the first
+    // one that exists is opened. `${t%% *}` is the name of the program without
+    // its options.
     let open =
         "for t in 'xdg-terminal-exec' 'ptyxis --new-window --' 'gnome-terminal --' 'kgx --' \
                 'konsole -e' 'xfce4-terminal -x' 'x-terminal-emulator -e'; do \
@@ -200,6 +247,8 @@ fn in_any_terminal(inside: &str) -> String {
 mod tests {
     use super::*;
 
+    /// Programs that draw are recognized by library, by name and by how they
+    /// are called, and the rest are left alone.
     #[test]
     fn knows_what_draws() {
         let dir = tempfile::tempdir().unwrap();
@@ -244,3 +293,5 @@ mod tests {
         assert!(!wanted_one("total 12\nnotes.txt"));
     }
 }
+
+// END OF FILE

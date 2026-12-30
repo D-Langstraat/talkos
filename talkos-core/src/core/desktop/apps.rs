@@ -1,7 +1,20 @@
-//! Installed applications, and working out which one someone means.
-//!
-//! Only applications that are actually installed can be started. A name that
-//! matches nothing is reported back; it is never handed to a shell.
+// ============================================================================
+// File: talkos-core/src/core/desktop/apps.rs
+// Module: Apps (installed applications)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Reads which applications are installed, works out which one someone means,
+// and gives the command that starts it.
+//
+//   - Only applications that are installed can be started. A name that
+//     matches nothing is reported back and never handed to a shell.
+//   - Source: the .desktop files, in which every program says its name, its
+//     kind and its command.
+//   - This file starts nothing. It returns command lines, and those go the
+//     same way as every other command.
+//   - Limit: the everyday words for kinds of programs are English.
+// ============================================================================
 
 use super::handed_over;
 use crate::core::exec::plan::quote;
@@ -10,11 +23,13 @@ use crate::core::text::{edit_distance, is_jumble_of, is_typo_of};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+/// One installed application, as its desktop file describes it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct App {
     /// The desktop file's name without its extension.
     pub id: String,
     pub name: String,
+    /// What kind of program it calls itself, like "Web Browser". Often empty.
     pub generic_name: String,
     pub keywords: Vec<String>,
     pub categories: Vec<String>,
@@ -23,6 +38,7 @@ pub struct App {
     pub file: PathBuf,
 }
 
+/// What came of looking for an application.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Found {
     One(App),
@@ -31,8 +47,9 @@ pub enum Found {
     Nothing,
 }
 
-/// Everyday words for a kind of application, as (words, category). A kind that
-/// has no category of its own is looked up in [`USUAL`].
+/// Everyday words for a kind of application, as (words, category). Most
+/// categories are those of the desktop files. Some, such as "Disks", are our
+/// own, and which apps belong to them is only in [`USUAL`].
 const KINDS: &[(&str, &str)] = &[
     ("browser", "WebBrowser"),
     ("web browser", "WebBrowser"),
@@ -120,15 +137,24 @@ const USUAL: &[(&str, &[&str])] = &[
     ),
 ];
 
+/// Returns the ids of the applications that Ubuntu uses for a kind, best first.
+/// The list is empty for a kind that has none.
 fn usual(kind: &str) -> &'static [&'static str] {
+    // ============================================================================
+    // Internal Helpers: Kinds of Programs
+    // ============================================================================
+
     USUAL
         .iter()
         .find(|(name, _)| *name == kind)
         .map_or(&[], |(_, ids)| ids)
 }
 
-/// The kind of program that a word stands for, also with a slip of the
-/// fingers in it: "ternamal". Returns the word spelled right, and the kind.
+/// Returns the kind of program that a word stands for, or None.
+///
+/// A slip of the fingers is fine: "ternamal" is the terminal. The answer is
+/// the word spelled right, and the kind. When several words are near, the one
+/// with the fewest changes wins.
 pub fn kind_of(said: &str) -> Option<(&'static str, &'static str)> {
     let said = clean(said);
     KINDS
@@ -143,6 +169,8 @@ pub fn kind_of(said: &str) -> Option<(&'static str, &'static str)> {
         .copied()
 }
 
+/// Returns true if `typed` is `meant` with a slip of the fingers in it.
+///
 /// Stricter than a typo in a sentence, because one word alone has nothing
 /// around it that shows what is meant. "Story" is not the store.
 fn is_near(typed: &str, meant: &str) -> bool {
@@ -151,6 +179,8 @@ fn is_near(typed: &str, meant: &str) -> bool {
     if long < 5 || !letters || first(typed) != first(meant) {
         return false;
     }
+    // Each typed letter crosses out one of the right word. `extra` counts those
+    // that found none, and `left` keeps those that nobody typed.
     let mut left: Vec<char> = meant.chars().collect();
     let extra = typed
         .chars()
@@ -169,7 +199,10 @@ fn is_near(typed: &str, meant: &str) -> bool {
     is_typo_of(typed, meant) || is_jumble_of(typed, meant)
 }
 
-/// The program that someone means who says its name and nothing else.
+/// Returns the program that someone means who says its name and nothing else,
+/// like "the calculator, please". None if there is more in the text.
+///
+/// The answer is the name of an app, or the word for a kind of program.
 pub fn only_a_name(text: &str, installed: &[App]) -> Option<String> {
     let said = text.trim().trim_end_matches(['.', '!']).to_lowercase();
     let said = said.trim_end_matches(" please").trim_end_matches(',');
@@ -190,7 +223,8 @@ pub fn only_a_name(text: &str, installed: &[App]) -> Option<String> {
         .map(|app| app.name.clone())
 }
 
-/// What Ubuntu itself would install for a kind of program.
+/// Returns the package that Ubuntu itself would install for a kind of
+/// program, or None if `name` stands for no kind.
 pub fn package_for(name: &str) -> Option<&'static str> {
     let (_, kind) = kind_of(name)?;
     Some(match kind {
@@ -214,7 +248,12 @@ pub fn package_for(name: &str) -> Option<&'static str> {
     })
 }
 
-/// Read every installed application.
+// ============================================================================
+// Public API: Reading the Installed Applications
+// ============================================================================
+
+/// Returns every application that is installed for this user: the user's own,
+/// those of the system, snaps and flatpaks.
 pub fn installed() -> Vec<App> {
     let mut folders =
         vec![dirs::data_dir().unwrap_or_else(|| paths::home_dir().join(".local/share"))];
@@ -231,8 +270,8 @@ pub fn installed() -> Vec<App> {
     read_folders(folders.iter().map(|f| f.join("applications")))
 }
 
-/// Read desktop files. An earlier folder wins over a later one, which is how
-/// people override a system entry.
+/// Reads the desktop files in `folders`. An earlier folder wins over a later
+/// one, which is how people override a system entry.
 pub fn read_folders(folders: impl Iterator<Item = PathBuf>) -> Vec<App> {
     let mut apps: BTreeMap<String, Option<App>> = BTreeMap::new();
     for folder in folders {
@@ -248,6 +287,8 @@ pub fn read_folders(folders: impl Iterator<Item = PathBuf>) -> Vec<App> {
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
+            // One that is hidden or can't be read is kept as None. So a hidden
+            // file of the user also hides the one of the system.
             apps.entry(id.clone()).or_insert_with(|| {
                 let text = std::fs::read_to_string(&file).ok()?;
                 parse(&id, &file, &text)
@@ -257,12 +298,16 @@ pub fn read_folders(folders: impl Iterator<Item = PathBuf>) -> Vec<App> {
     apps.into_values().flatten().collect()
 }
 
+/// Reads one desktop file. Returns None if it is hidden, has no name or is no
+/// application.
 fn parse(id: &str, file: &Path, text: &str) -> Option<App> {
     let mut fields: BTreeMap<&str, &str> = BTreeMap::new();
     let mut in_entry = false;
     for line in text.lines().map(str::trim) {
         if line.starts_with('[') {
             in_entry = line == "[Desktop Entry]";
+        // Only lines of the main entry count, not those of the actions below
+        // it. When a key is there twice, the first one stays.
         } else if let Some((key, value)) = line.split_once('=').filter(|_| in_entry) {
             fields.entry(key.trim()).or_insert(value.trim());
         }
@@ -279,6 +324,8 @@ fn parse(id: &str, file: &Path, text: &str) -> Option<App> {
     if hidden || get("Type") != "Application" || get("Name").is_empty() {
         return None;
     }
+    // The command can begin with "env" and variables such as A=1. The program
+    // is the first word after them.
     let program = get("Exec")
         .split_whitespace()
         .find(|w| !w.contains('=') && *w != "env")
@@ -295,7 +342,15 @@ fn parse(id: &str, file: &Path, text: &str) -> Option<App> {
     })
 }
 
-/// Work out which application `said` means.
+// ============================================================================
+// Public API: Finding the One That Is Meant
+// ============================================================================
+
+/// Works out which application `said` means.
+///
+/// Every app gets points, and those with the most are left. If several are
+/// left, the one that Ubuntu uses for that kind of program wins. If there is
+/// none, the answer is all of them, and the user has to pick.
 pub fn find(apps: &[App], said: &str) -> Found {
     let said = clean(said);
     if said.is_empty() {
@@ -332,6 +387,8 @@ pub fn find(apps: &[App], said: &str) -> Found {
     }
 }
 
+/// Returns the name in small letters, without words like "the" before it and
+/// "app" after it.
 fn clean(said: &str) -> String {
     let said = said.trim().to_lowercase();
     let mut said = said.as_str();
@@ -344,6 +401,9 @@ fn clean(said: &str) -> String {
     said.trim().to_string()
 }
 
+/// Returns how well an app fits a name in small letters, from 0 (not at all) to
+/// 100 (exactly its name). The steps between say which kind of match counts
+/// more.
 fn score(app: &App, said: &str) -> u8 {
     let name = app.name.to_lowercase();
     let generic = app.generic_name.to_lowercase();
@@ -383,7 +443,11 @@ fn score(app: &App, said: &str) -> u8 {
     0
 }
 
-/// The command that starts an application on its own.
+// ============================================================================
+// Public API: Commands
+// ============================================================================
+
+/// Returns the command that starts an application on its own.
 pub fn launch_command(app: &App) -> String {
     handed_over(&format!(
         "gio launch {}",
@@ -391,7 +455,8 @@ pub fn launch_command(app: &App) -> String {
     ))
 }
 
-/// The command that opens a file, folder or web address in its usual program.
+/// Returns the command that opens a file, folder or web address in its usual
+/// program.
 pub fn open_command(target: &str) -> String {
     // Only Files itself knows this place.
     if target.starts_with("starred:") {
@@ -400,21 +465,29 @@ pub fn open_command(target: &str) -> String {
     handed_over(&format!("gio open {}", quote(target)))
 }
 
-/// The application's own command, as its desktop file has it, for a file or
-/// address when there is one. `None` for what has to run inside a terminal.
+/// Returns the application's own command, as its desktop file has it, with
+/// `target` in it when there is one.
+///
+/// None for an app that has to run inside a terminal or in a folder of its
+/// own, and for one that takes no files when there is a target.
 pub fn own_command(app: &App, target: Option<&str>) -> Option<String> {
     let text = std::fs::read_to_string(&app.file).ok()?;
     own_command_in(&text, &app.name, target.map(quote), false)
 }
 
-/// The same for many files at once. `None` when it takes only one.
+/// Returns the same for many files at once. None also when the app takes only
+/// one file.
 pub fn own_command_for(app: &App, targets: &[String]) -> Option<String> {
     let text = std::fs::read_to_string(&app.file).ok()?;
     let all: Vec<String> = targets.iter().map(|t| quote(t)).collect();
     own_command_in(&text, &app.name, Some(all.join(" ")), true)
 }
 
-/// The app's own command with an option before what it opens.
+/// Returns the app's own command with an option before what it opens, for
+/// example one for a new window.
+///
+/// If its desktop file can't be used, the command is put together from the
+/// program, the option and the target.
 pub fn command_with(app: &App, option: &str, target: Option<&str>) -> String {
     let target = target.map(quote);
     let own = std::fs::read_to_string(&app.file).ok().and_then(|text| {
@@ -427,6 +500,7 @@ pub fn command_with(app: &App, option: &str, target: Option<&str>) -> String {
         }
         own_command_in(&text, &app.name, Some(whole.join(" ")), false)
     });
+    // Twice means that the command had the option already. One of them goes.
     let own = own.map(|command| match command.matches(option).count() {
         // It opens a new window by itself.
         2 => command.replacen(&format!("{option} "), "", 1),
@@ -439,6 +513,15 @@ pub fn command_with(app: &App, option: &str, target: Option<&str>) -> String {
     })
 }
 
+// ============================================================================
+// Internal Helpers: The Command in a Desktop File
+// ============================================================================
+
+/// Puts the command together from the text of a desktop file, or returns None
+/// if it can't be used.
+///
+/// `target` is what goes in for the file, already quoted for a shell. `name` is
+/// the name of the app. `many` says that there are several files in `target`.
 fn own_command_in(text: &str, name: &str, target: Option<String>, many: bool) -> Option<String> {
     // Only the application itself, not the actions under it.
     let mut own = text
@@ -448,6 +531,8 @@ fn own_command_in(text: &str, name: &str, target: Option<String>, many: bool) ->
         .skip(1)
         .take_while(|line| !line.starts_with('['));
     let mut exec = None;
+    // `any` stops at the first line that rules this app out. On the way it
+    // picks up the command, the first one that there is.
     if own.any(|line| {
         if let Some(command) = line.strip_prefix("Exec=") {
             exec.get_or_insert(command);
@@ -465,6 +550,9 @@ fn own_command_in(text: &str, name: &str, target: Option<String>, many: bool) ->
             out.push(c);
             continue;
         }
+        // The desktop file has letters after a percent sign for what is filled
+        // in: u and f for one address or file, U and F for many, c for the
+        // name. What we have nothing for, such as an icon, is left out.
         match chars.next()? {
             'u' | 'f' if many => return None,
             'u' | 'U' | 'f' | 'F' => {
@@ -480,7 +568,8 @@ fn own_command_in(text: &str, name: &str, target: Option<String>, many: bool) ->
     (used || target.is_none()).then(|| out.trim().to_string())
 }
 
-/// The program behind an application, with its folder when that is given.
+/// Returns the program that the desktop file `file` starts, with its folder
+/// when that is given. None if the file can't be read or has no command.
 pub fn program_of(file: &Path) -> Option<String> {
     let text = std::fs::read_to_string(file).ok()?;
     let exec = text
@@ -491,6 +580,10 @@ pub fn program_of(file: &Path) -> Option<String> {
         .find(|w| !w.contains('=') && *w != "env")?;
     Some(program.trim_matches('"').to_string())
 }
+
+// ============================================================================
+// Testing
+// ============================================================================
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -555,6 +648,8 @@ pub(crate) mod tests {
         ]
     }
 
+    /// Returns the name of the one app that `said` means. If it isn't exactly
+    /// one, the text says so and the test fails.
     fn one(said: &str) -> String {
         match find(&sample(), said) {
             Found::One(app) => app.name,
@@ -562,6 +657,7 @@ pub(crate) mod tests {
         }
     }
 
+    /// Checks that everyday words find the right application.
     #[test]
     fn understands_everyday_names() {
         assert_eq!(one("firefox"), "Firefox");
@@ -576,6 +672,8 @@ pub(crate) mod tests {
         assert_eq!(one("gnome-terminal"), "Terminal");
     }
 
+    /// Checks how the command is filled in, and that apps for a terminal are
+    /// left out.
     #[test]
     fn reads_the_command_of_a_desktop_file() {
         let editor = "[Desktop Entry]\nName=Text Editor\nExec=gnome-text-editor %U\n\
@@ -599,12 +697,15 @@ pub(crate) mod tests {
         assert_eq!(run(inside, None), None);
     }
 
+    /// Checks that a longer name with a slip in it is found.
     #[test]
     fn forgives_typos_in_longer_names() {
         assert_eq!(one("firefxo"), "Firefox");
         assert_eq!(one("calculater"), "Calculator");
     }
 
+    /// Checks that a name alone is understood, also with slips, and that other
+    /// words are not.
     #[test]
     fn a_name_alone_means_the_program() {
         let said = |text: &str| only_a_name(text, &sample());
@@ -645,6 +746,8 @@ pub(crate) mod tests {
         assert_eq!(said("firefox is slow"), None);
     }
 
+    /// Checks that two equal matches are both returned and that an unknown name
+    /// gives nothing.
     #[test]
     fn asks_when_two_fit_and_admits_when_none_does() {
         assert!(matches!(find(&sample(), "libreoffice"), Found::Several(apps) if apps.len() == 2));
@@ -653,6 +756,8 @@ pub(crate) mod tests {
         assert_eq!(find(&sample(), ""), Found::Nothing);
     }
 
+    /// Checks that the user's own file wins, and that hidden and other files
+    /// are left out.
     #[test]
     fn reads_desktop_files_and_respects_overrides() {
         let dir = tempfile::tempdir().unwrap();
@@ -675,3 +780,5 @@ pub(crate) mod tests {
         assert_eq!(apps[0].program, "thing");
     }
 }
+
+// END OF FILE

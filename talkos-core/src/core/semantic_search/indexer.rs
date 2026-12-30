@@ -2,19 +2,18 @@
 // File: talkos-core/src/core/semantic_search/indexer.rs
 // Module: Semantic Search Indexer
 // ----------------------------------------------------------------------------
-// PURPOSE (ST-0003)
+// PURPOSE
 // --------
-// Implements file walking with inclusion/exclusion rules for semantic search.
+// Finds the source files of TalkOS that belong in the search index (ST-0003).
+// It only makes the list; the search service and reindex.rs read, chunk and
+// save the files.
 //
-// MVP Scope:
-//   - Include: talkos-core/, talkos-shell/ (*.rs, *.md files only)
-//   - Exclude: build artifacts, dependencies, secrets, large files
-//   - Max file size: 1 MB
-//
-// This ensures indexing is:
-//   - Fast (skips target/, node_modules/, binaries)
-//   - Safe (skips .env, tokens, api keys)
-//   - Relevant (only Rust code and docs)
+//   - Included: *.rs and *.md files in the folders listed in DEFAULT_ROOTS.
+//   - Left out: build output, dependencies, pictures and other binary files,
+//     files over 1 MB, and files whose name sounds like a secret.
+//   - Why so strict: the index stays small and quick to make, and what is found
+//     is code or documentation.
+//   - The list always has the same order, whatever order the disk gives.
 // ============================================================================
 
 use crate::core::fs::repo_root::repo_root;
@@ -72,7 +71,7 @@ const SECRET_PATTERNS: &[&str] = &["token", "apikey", "api_key", "secret"];
 // Configuration
 // ============================================================================
 
-/// Configuration for semantic search indexing
+/// The rules that decide which files are indexed.
 #[derive(Debug, Clone)]
 pub struct IndexConfig {
     /// Root directories to index (relative to repo root)
@@ -90,7 +89,7 @@ pub struct IndexConfig {
 }
 
 impl IndexConfig {
-    /// Create MVP default configuration
+    /// Returns the usual rules, made from the constants above.
     pub fn default_mvp() -> Self {
         Self {
             roots: DEFAULT_ROOTS.iter().map(PathBuf::from).collect(),
@@ -107,18 +106,26 @@ impl IndexConfig {
 // Skip Statistics
 // ============================================================================
 
-/// Reason a file was skipped
+/// Why a file or a folder was left out.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SkipReason {
+    /// Bigger than the limit.
     TooLarge,
+    /// Its name sounds like a secret.
     Secret,
+    /// Its extension is on the list of excluded ones.
     Binary,
+    /// A folder that is never searched. It counts once, whatever is in it.
     ExcludedDir,
+    /// Not used by the walk at present: an excluded extension counts as
+    /// `Binary`.
     ExcludedExtension,
+    /// Not one of the extensions that are indexed, or the file can not be
+    /// looked at.
     WrongExtension,
 }
 
-/// Statistics about skipped files
+/// How many files and folders were left out, for each reason.
 #[derive(Debug, Clone, Default)]
 pub struct SkipStats {
     pub too_large: usize,
@@ -130,6 +137,7 @@ pub struct SkipStats {
 }
 
 impl SkipStats {
+    /// Counts one more for this reason.
     fn increment(&mut self, reason: SkipReason) {
         match reason {
             SkipReason::TooLarge => self.too_large += 1,
@@ -141,6 +149,7 @@ impl SkipStats {
         }
     }
 
+    /// Returns how many were left out for any reason.
     pub fn total(&self) -> usize {
         self.too_large
             + self.secrets
@@ -184,19 +193,17 @@ pub struct FileWalkResult {
 }
 
 // ============================================================================
-// Index Directory Helpers
-// ============================================================================
-
-// ============================================================================
 // File Walker
 // ============================================================================
 
-/// Walk index roots and collect files to index (ST-0202)
+/// Returns the files to index under all roots of `config`, and what was left
+/// out (ST-0202).
 ///
-/// Returns deterministically sorted list of files with metadata, plus skip statistics.
-/// Same roots + same rules => same file list (deterministic).
+/// The list is sorted by source, workspace and path, so the same files and the
+/// same rules always give the same list. A root that does not exist is skipped.
+/// A folder that can not be read gives an error.
 pub fn walk_index_roots(config: &IndexConfig) -> Result<FileWalkResult, String> {
-    // ST-0595: Use centralized repo_root with caching and env override
+    // The root of the repository is looked up once and kept (ST-0595).
     let repo_root_path = repo_root();
 
     let mut files_to_index = Vec::new();
@@ -269,7 +276,15 @@ pub fn walk_index_roots(config: &IndexConfig) -> Result<FileWalkResult, String> 
     })
 }
 
-/// Recursively walk a directory and collect files
+// ============================================================================
+// Internal Helpers
+// ============================================================================
+
+/// Adds the files of one folder and of all folders below it to `files`, and
+/// counts in `skip_stats` what is left out.
+///
+/// `workspace` is noted with every file, and `repo_root` is taken off the front
+/// of the paths.
 fn walk_directory(
     dir: &Path,
     repo_root: &Path,
@@ -340,6 +355,7 @@ fn walk_directory(
                         .to_string_lossy()
                         .replace('\\', "/"); // Normalize to forward slashes
 
+                    // A time that can not be read becomes 0.
                     // Get modification time (milliseconds for legacy compatibility)
                     let modified_ms = metadata
                         .modified()
@@ -379,7 +395,8 @@ fn walk_directory(
     Ok(())
 }
 
-/// Check if a directory should be excluded
+/// Returns true if a folder with this name is not searched. Upper and lower
+/// case are the same here.
 fn should_exclude_dir(dir_name: &str, config: &IndexConfig) -> bool {
     config
         .exclude_dirs
@@ -387,10 +404,11 @@ fn should_exclude_dir(dir_name: &str, config: &IndexConfig) -> bool {
         .any(|excluded| dir_name.eq_ignore_ascii_case(excluded))
 }
 
-/// Check if a file should be indexed
+/// Checks if a file should be indexed.
 ///
-/// Returns Ok(true) if file should be indexed, Ok(false) if already counted as skipped,
-/// or Err(reason) if should be skipped (reason not yet counted)
+/// Returns Ok(true) if so, and Err with the reason if not; the caller counts
+/// it. Ok(false) is not returned at present. The checks go by the name first,
+/// so most files are never touched.
 fn should_index_file(path: &Path, config: &IndexConfig) -> Result<bool, SkipReason> {
     // Get filename for secret pattern matching
     let filename = path
@@ -453,7 +471,11 @@ fn should_index_file(path: &Path, config: &IndexConfig) -> Result<bool, SkipReas
     Ok(true)
 }
 
-/// Find repository root by walking up to find .git directory
+/// Returns the folder of the repository around the current one.
+///
+/// Goes up until a folder holds .git or a Cargo.toml with a workspace. If there
+/// is none, the current folder is returned. The error is for a current folder
+/// that can not be read.
 pub fn find_repo_root() -> Result<PathBuf, String> {
     let current_dir =
         std::env::current_dir().map_err(|e| format!("Failed to get current directory: {}", e))?;
@@ -496,10 +518,12 @@ pub fn find_repo_root() -> Result<PathBuf, String> {
 mod tests {
     use super::*;
 
+    /// Returns the usual rules.
     fn test_config() -> IndexConfig {
         IndexConfig::default_mvp()
     }
 
+    /// The folder .git is left out, in capitals too.
     #[test]
     fn test_exclude_git_dir() {
         let config = test_config();
@@ -507,6 +531,7 @@ mod tests {
         assert!(should_exclude_dir(".GIT", &config)); // Case insensitive
     }
 
+    /// The folder target is left out, in capitals too.
     #[test]
     fn test_exclude_target_dir() {
         let config = test_config();
@@ -514,12 +539,14 @@ mod tests {
         assert!(should_exclude_dir("TARGET", &config));
     }
 
+    /// The folder node_modules is left out.
     #[test]
     fn test_exclude_node_modules() {
         let config = test_config();
         assert!(should_exclude_dir("node_modules", &config));
     }
 
+    /// Folders with ordinary names are searched.
     #[test]
     fn test_allow_normal_dir() {
         let config = test_config();
@@ -527,6 +554,7 @@ mod tests {
         assert!(!should_exclude_dir("tests", &config));
     }
 
+    /// A file named .env is left out.
     #[test]
     fn test_skip_env_file() {
         let config = test_config();
@@ -535,6 +563,7 @@ mod tests {
         assert!(should_index_file(&path, &config).is_err());
     }
 
+    /// A text file with "token" in its name is left out as a secret.
     #[test]
     fn test_skip_token_file() {
         let config = test_config();
@@ -543,6 +572,9 @@ mod tests {
         assert_eq!(should_index_file(&path, &config), Err(SkipReason::Secret));
     }
 
+    /// The usual rules know both sides of the exception: "token" in a name
+    /// sounds like a secret, and .rs is an extension that is allowed all the
+    /// same.
     #[test]
     fn test_allow_token_manager_rs() {
         let config = test_config();
@@ -562,6 +594,7 @@ mod tests {
         assert!(is_included_ext); // .rs is in include list, so it's allowed
     }
 
+    /// A picture counts as binary.
     #[test]
     fn test_skip_png_file() {
         let config = test_config();
@@ -569,6 +602,7 @@ mod tests {
         assert_eq!(should_index_file(&path, &config), Err(SkipReason::Binary));
     }
 
+    /// A program counts as binary.
     #[test]
     fn test_skip_exe_file() {
         let config = test_config();
@@ -576,6 +610,7 @@ mod tests {
         assert_eq!(should_index_file(&path, &config), Err(SkipReason::Binary));
     }
 
+    /// An archive counts as binary.
     #[test]
     fn test_skip_zip_file() {
         let config = test_config();
@@ -583,6 +618,7 @@ mod tests {
         assert_eq!(should_index_file(&path, &config), Err(SkipReason::Binary));
     }
 
+    /// The lists hold the extensions they should.
     #[test]
     fn test_extension_filtering() {
         let config = test_config();
@@ -597,6 +633,7 @@ mod tests {
         assert!(config.exclude_extensions.contains(&"zip".to_string()));
     }
 
+    /// Each reason has its own count, and the total adds them up.
     #[test]
     fn test_skip_stats_increment() {
         let mut stats = SkipStats::default();
@@ -610,6 +647,7 @@ mod tests {
         assert_eq!(stats.total(), 3);
     }
 
+    /// Two walks give the same list, and it is in order.
     #[test]
     fn test_deterministic_file_discovery() {
         let config = IndexConfig::default_mvp();
@@ -697,6 +735,8 @@ mod tests {
         }
     }
 
+    /// Every file that is found has all its fields, and its source fits its
+    /// extension.
     #[test]
     fn test_file_to_index_fields() {
         let config = IndexConfig::default_mvp();
@@ -734,3 +774,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

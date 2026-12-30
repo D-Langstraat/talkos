@@ -1,31 +1,47 @@
-//! Keys that are pressed together: how people say them, how the desktop
-//! writes them down, and back.
-//!
-//! "Windows and L", "command shift 4", "ctrl-alt-m" and "the power key and p"
-//! are all the same few keys. Which name someone uses for a key is up to them.
+// ============================================================================
+// File: talkos-core/src/core/desktop/combo.rs
+// Module: Key Combinations
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Understands keys that are pressed together: how people say them, how the
+// desktop writes them down, and back.
+//
+//   - "Windows and L", "command shift 4", "ctrl-alt-m" and "the power key
+//     and p" are all read. Which name someone uses for a key is up to them.
+//   - Many of these names are words of every day ("start", "option", "home").
+//     Most of the care in here is about not hearing keys in such sentences.
+//   - Limit: the names are English, with a few others such as "strg".
+// ============================================================================
 
 use crate::t;
 
-/// Some keys that are held, and one that is pressed. Without a key, it is a
+/// Some keys that are held, and one that is pressed. Without a `key`, it is a
 /// tap of what is held.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Combo {
     pub ctrl: bool,
     pub alt: bool,
     pub shift: bool,
+    /// The Super key, which has a Windows logo on most keyboards. `super` is a
+    /// reserved word in Rust, so the field has a short name.
     pub sup: bool,
     /// The way the desktop calls it: "m", "Tab", "F5", "Page_Up".
     pub key: String,
 }
 
+/// What people call the Super key.
 const SUPER: &[&str] = &[
     "super", "windows", "win", "window", "command", "cmd", "meta", "logo", "flag", "start",
 ];
 /// Super when another key is with it. Alone it is the button that switches the
 /// computer off.
 const POWER: &str = "power";
+/// What people call the Ctrl key. "Strg" is on German keyboards.
 const CTRL: &[&str] = &["ctrl", "control", "ctl", "strg", "ctr"];
+/// What people call the Alt key.
 const ALT: &[&str] = &["alt", "option", "opt"];
+/// What people call the Shift key.
 const SHIFT: &[&str] = &["shift", "shft"];
 
 /// Everyday names, the longest first, and what the desktop calls them.
@@ -74,7 +90,13 @@ const NAMED: &[(&str, &str)] = &[
     ("plus", "plus"),
 ];
 
+/// Marks the key that `word` stands for as held. Returns false if it is no key
+/// that can be held.
 fn held(word: &str, combo: &mut Combo) -> bool {
+    // ============================================================================
+    // Internal Helpers
+    // ============================================================================
+
     let set = match word {
         w if SUPER.contains(&w) => &mut combo.sup,
         w if CTRL.contains(&w) => &mut combo.ctrl,
@@ -86,18 +108,25 @@ fn held(word: &str, combo: &mut Combo) -> bool {
     true
 }
 
+/// Returns the desktop's name for a function key, "F5" for "f5". None for other
+/// words. There are 24 of them at most.
 fn function_key(word: &str) -> Option<String> {
     let number: u8 = word.strip_prefix('f')?.parse().ok()?;
     (1..=24).contains(&number).then(|| format!("F{number}"))
 }
 
-/// The keys that start here, and how many of the words they take.
+/// Reads the keys that stand at the beginning of `words`.
+///
+/// Returns the keys, how many words they take, and whether it is the power
+/// button alone. None if the first word is no key that can be held.
 fn at(words: &[&str]) -> Option<(Combo, usize, bool)> {
     let mut combo = Combo::default();
     let mut power = false;
     let mut i = 0;
     let mut end = 0;
     while i < words.len() {
+        // `i` is the word we look at. `end` is where the keys end so far, so a
+        // word like "and" is only taken along if another key follows.
         let word = words[i];
         // "Ctrl and alt and m", "the windows key plus tab".
         let glue = ["and", "plus", "with", "key", "+", "the", "then", "button"];
@@ -123,6 +152,8 @@ fn at(words: &[&str]) -> Option<(Combo, usize, bool)> {
         if end == 0 {
             break;
         }
+        // Names of two words are tried first, because "page up" would not be
+        // found by its first word.
         // The one that is pressed comes last.
         let two = words.get(i + 1).map(|next| [word, *next].join(" "));
         let named = |said: &str| {
@@ -149,7 +180,7 @@ fn at(words: &[&str]) -> Option<(Combo, usize, bool)> {
     if end == 0 {
         return None;
     }
-    // Then it is one more of them.
+    // The power key together with others is one more name for Super.
     let alone = power && !combo.sup && !combo.ctrl && !combo.alt && combo.key.is_empty();
     if power && !alone {
         combo.sup = true;
@@ -157,8 +188,11 @@ fn at(words: &[&str]) -> Option<(Combo, usize, bool)> {
     Some((combo, end, alone))
 }
 
-/// "Start a new chat", "shift left", "open both windows and a browser": names
-/// of keys that are words of every day, next to more of those.
+/// Returns true if the words are more likely ones of every day than keys:
+/// "start a new chat", "shift left", "open both windows and a browser".
+///
+/// `said` are the words that would be the keys, and `more_follows` says that
+/// the sentence goes on after them.
 fn is_everyday(said: &[&str], more_follows: bool) -> bool {
     const WORDS: &[&str] = &[
         "start", "window", "windows", "win", "flag", "logo", "power", "option", "command",
@@ -191,8 +225,12 @@ fn is_everyday(said: &[&str], more_follows: bool) -> bool {
         .copied()
         .filter(|w| !glue.contains(w))
         .collect();
+    // Only one key is held, it is a word of every day, and no plus sign makes
+    // it clear.
     let loose = !said.contains(&"+") && held.len() == 1 && WORDS.contains(&held[0]);
     let last = said[said.len() - 1];
+    // In Rust, && binds stronger than ||. So "and" is always enough, and "plus"
+    // only if it isn't itself the key that is pressed.
     let glued = said.contains(&"and") || said.contains(&"plus") && last != "plus";
     loose
         && (held[0] == "start"
@@ -201,6 +239,10 @@ fn is_everyday(said: &[&str], more_follows: bool) -> bool {
             || held[0] == "option" && last.len() == 1 && !glued
             || KEYS.contains(&last) && !glued)
 }
+
+// ============================================================================
+// Public API
+// ============================================================================
 
 /// A combination that was found in a sentence.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -215,8 +257,11 @@ pub struct Said {
     pub power_button: bool,
 }
 
-/// The first keys in a sentence.
+/// Finds the first keys in a sentence and returns them with the words around
+/// them. None if there are none.
 pub fn find(text: &str) -> Option<Said> {
+    // The curly apostrophe becomes a plain one, so both ways to write "what's"
+    // are the same.
     let low = text.to_lowercase().replace('\u{2019}', "'");
     // "Ctrl+Alt+M" and "ctrl-alt-m" are words as well.
     let around = |c: char| matches!(c, '.' | ',' | '!' | '?' | '"' | '\'' | ':' | ';');
@@ -237,12 +282,15 @@ pub fn find(text: &str) -> Option<Said> {
     }
     words.retain(|w| !w.is_empty());
     for from in 0..words.len() {
-        // "Alt" in the middle of nothing, or "start" as a verb, is no key.
+        // Each word can be the first of the keys. "Alt" in the middle of
+        // nothing, or "start" as a verb, is no key.
         let Some((combo, taken, power_button)) = at(&words[from..]) else {
             continue;
         };
         let said = &words[from..from + taken];
         let is_key = said.iter().any(|w| ["key", "button"].contains(w));
+        // A key that is held and one that is pressed are enough. A key alone
+        // has to be called one, as in "the windows key".
         let sure = !combo.key.is_empty() && combo.holds_something();
         let named_alone = combo.key.is_empty() && (is_key || said == ["super"]);
         if sure && !is_key && is_everyday(said, words.get(from + taken).is_some()) {
@@ -274,18 +322,22 @@ pub fn find(text: &str) -> Option<Said> {
 }
 
 impl Combo {
+    /// Returns true if at least one key is held.
     pub fn holds_something(&self) -> bool {
         self.ctrl || self.alt || self.shift || self.sup
     }
 
-    /// A letter by itself, or with Shift, is needed for writing.
+    /// Returns true for keys that are needed for writing: a letter by itself or
+    /// with Shift, and keys such as Enter and Tab. These should not be taken for
+    /// something else.
     pub fn is_for_writing(&self) -> bool {
         let one = self.key.chars().count() == 1 || self.key == "space";
         let edits = ["Return", "BackSpace", "Tab", "Escape", "Delete"];
         (one || edits.contains(&self.key.as_str())) && !self.ctrl && !self.alt && !self.sup
     }
 
-    /// The way the desktop writes it down: "<Super>Tab".
+    /// Returns the way the desktop writes it down: "<Super>Tab". Super alone is
+    /// "Super_L", its left key.
     pub fn accelerator(&self) -> String {
         let mut out = String::new();
         for (on, name) in [
@@ -304,10 +356,12 @@ impl Combo {
         }
     }
 
-    /// What the desktop wrote down. `None` for what isn't one.
+    /// Reads what the desktop wrote down. Returns None for what isn't one. It is
+    /// the opposite of `accelerator`.
     pub fn read(accelerator: &str) -> Option<Self> {
         let mut combo = Self::default();
         let mut rest = accelerator.trim();
+        // Each round takes one held key in angle brackets off the front.
         while let Some((held, after)) = rest.strip_prefix('<').and_then(|r| r.split_once('>')) {
             match held.to_lowercase().as_str() {
                 "super" | "mod4" => combo.sup = true,
@@ -336,7 +390,7 @@ impl Combo {
         Some(combo)
     }
 
-    /// "Ctrl+Alt+M", "Super+Tab"
+    /// Returns the keys the way people read them: "Ctrl+Alt+M", "Super+Tab".
     pub fn in_words(&self) -> String {
         let key = match self.key.as_str() {
             "space" => "Space".to_string(),
@@ -362,10 +416,16 @@ impl Combo {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Checks that many ways to say the same keys are read alike, and that the
+    /// desktop's way of writing can be read back.
     #[test]
     fn everyday_names_are_the_same_keys() {
         for (said, accelerator) in [
@@ -400,6 +460,8 @@ mod tests {
         assert!(find("what does the power button do").unwrap().power_button);
     }
 
+    /// Checks that the words around the keys are kept, and that sentences
+    /// without keys have none.
     #[test]
     fn what_stands_around_it_stays() {
         let said = find("when i press ctrl alt m, play music").unwrap();
@@ -423,6 +485,7 @@ mod tests {
         }
     }
 
+    /// Checks which keys count as needed for writing.
     #[test]
     fn a_letter_is_for_writing() {
         for (accelerator, writes) in [
@@ -437,6 +500,8 @@ mod tests {
         }
     }
 
+    /// Checks that everyday sentences with names of keys in them are left
+    /// alone.
     #[test]
     fn words_of_every_day_are_no_keys() {
         for text in [
@@ -453,3 +518,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

@@ -1,9 +1,22 @@
-//! What someone may be typing, while they type it.
-//!
-//! The Smart Terminal is also the search box people know: a few letters are
-//! enough for an app, a file, a settings page or a sum. This has to feel
-//! instant, so it only looks through lists held in memory. It asks no model
-//! and doesn't wait for the assistant, which may be busy.
+// ============================================================================
+// File: talkos-core/src/core/assistant/matches.rs
+// Module: Matches (search while typing)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// What someone may be typing, while they type it.
+//
+// The Smart Terminal is also the search box people know: a few letters are
+// enough for an app, a file, a settings page or a sum.
+//
+//   - Speed: this has to feel instant, so it only looks through lists held in
+//     memory. It asks no model and doesn't wait for the assistant, which may
+//     be busy.
+//   - How it fits in: the service holds a `Matcher`, makes a new one now and
+//     then, and sends the `Matches` to the window.
+//   - Scores: every kind of match gets a number, and the highest is shown
+//     first. Files are looked for apart and come after the others.
+// ============================================================================
 
 use crate::t;
 use serde::{Deserialize, Serialize};
@@ -20,10 +33,13 @@ use crate::core::files::find::NOISE;
 use crate::core::numbers::Marks;
 use crate::core::paths;
 
+/// So many matches are shown at most.
 const SHOWN: usize = 6;
 /// Files shown when there is anything else to show.
 const FILES_SHOWN: usize = 3;
+/// The walk through the folders stops after about so many names.
 const MOST_FILES: usize = 200_000;
+/// It also stops after this time, with what it has found by then.
 const LONGEST_WALK: Duration = Duration::from_secs(20);
 
 /// Things to say that people look for by their first letters.
@@ -54,10 +70,16 @@ const SAYINGS: &[&str] = &[
     "what can I change on the desktop?",
 ];
 
+// ============================================================================
+// Public API
+// ============================================================================
+
+/// One line in the list of matches.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Match {
+    /// What is shown.
     pub label: String,
-    /// "app", "file", "settings": what it is.
+    /// What it is: "app", "file", "settings", "say" or SUM.
     pub kind: String,
     /// What to say to the assistant to get it.
     pub say: String,
@@ -69,6 +91,7 @@ pub const SUM: &str = "sum";
 /// The matches for some text, best first.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Matches {
+    /// The text that these are for, as it came in.
     pub typed: String,
     pub found: Vec<Match>,
     /// The first one is so likely meant that Enter should take it. Otherwise
@@ -76,6 +99,7 @@ pub struct Matches {
     pub sure: bool,
 }
 
+/// A file or folder that can be found by its name.
 struct File {
     /// The name in lower case.
     name: String,
@@ -83,16 +107,19 @@ struct File {
     changed: SystemTime,
 }
 
+/// Everything that can be found, held in memory.
 #[derive(Default)]
 pub struct Matcher {
     apps: Vec<App>,
     files: Vec<File>,
+    /// The names of the setups, for "time for work".
     setups: Vec<String>,
 }
 
 impl Matcher {
-    /// Read everything afresh. Takes a while on a full disk, so the new one is
-    /// made aside and then swapped in.
+    /// Reads everything afresh: the names of all files below `home`, and the
+    /// setups. That takes a while on a full disk, so the new one is made aside
+    /// and then swapped in.
     pub fn look_around(apps: Vec<App>, home: &Path, setups: &Setups) -> Self {
         Self {
             apps,
@@ -101,6 +128,9 @@ impl Matcher {
         }
     }
 
+    /// Returns what `typed` may mean, SHOWN matches at most and the best first.
+    /// A sum gives only its result. Files are only looked for from two letters
+    /// on.
     pub fn matches(&self, typed: &str) -> Matches {
         let mut result = Matches {
             typed: typed.to_string(),
@@ -141,6 +171,8 @@ impl Matcher {
         for (page, _) in gnome::PAGES {
             let name = t!("matches.settings", page = page);
             if let Some(score) = phrase_score(&name, &words) {
+                // A page comes a little after an app that fits as well, and a
+                // saying a little after a page.
                 scored.push((
                     score - 10,
                     Match {
@@ -176,6 +208,8 @@ impl Matcher {
         result.found = scored.into_iter().map(|(_, m)| m).collect();
 
         if text.chars().count() >= 2 {
+            // Files always get room. Up to FILES_SHOWN of the other matches
+            // make way for them when the list is full.
             let room = SHOWN.saturating_sub(result.found.len());
             result
                 .found
@@ -187,6 +221,13 @@ impl Matcher {
         result
     }
 
+    // ============================================================================
+    // Internal Helpers: Files
+    // ============================================================================
+
+    /// Returns up to `limit` files that have every one of the words in their
+    /// name. Where a word begins a part of the name it counts more. After that,
+    /// the newest comes first.
     fn files_like(&self, words: &[&str], limit: usize) -> Vec<Match> {
         let mut hits: Vec<(u32, &File)> = self
             .files
@@ -212,6 +253,8 @@ impl Matcher {
                 .then_with(|| a.1.path.cmp(&b.1.path))
         };
         if hits.len() > limit && limit > 0 {
+            // This puts the best `limit` ones in front without sorting all of
+            // them. They are sorted by themselves after that.
             hits.select_nth_unstable_by(limit - 1, order);
         }
         hits.truncate(limit);
@@ -229,9 +272,15 @@ impl Matcher {
     }
 }
 
+// ============================================================================
+// Internal Helpers: Scores
+// ============================================================================
+
 /// From here on a match is what the user means.
 const SURE: u32 = 80;
 
+/// Returns how well an app fits what was typed, from 100 for its whole name
+/// down to 40 for letters inside of it, or None. `text` is in small letters.
 fn app_score(app: &App, text: &str) -> Option<u32> {
     let name = app.name.to_lowercase();
     if name == text {
@@ -269,11 +318,15 @@ fn app_score(app: &App, text: &str) -> Option<u32> {
     (long_enough && name.contains(text)).then_some(40)
 }
 
-/// Every typed word begins a word of the phrase, in order.
+/// Returns a score if every typed word begins a word of the phrase, in the
+/// same order. It is higher when the first word of the phrase is among them.
+/// One letter alone is not enough.
 fn phrase_score(phrase: &str, typed: &[&str]) -> Option<u32> {
     let mut words = phrase.split_whitespace().enumerate();
     let mut first = None;
     for part in typed {
+        // `find` goes on where it stopped before, so the next word is only
+        // looked for behind this one.
         let (at, _) = words.find(|(_, word)| word.starts_with(part))?;
         first.get_or_insert(at);
     }
@@ -285,6 +338,13 @@ fn phrase_score(phrase: &str, typed: &[&str]) -> Option<u32> {
     }
 }
 
+// ============================================================================
+// Initialization: Reading the Names
+// ============================================================================
+
+/// Returns all files and folders below `root`, except hidden ones, links and
+/// folders full of files that programs made. It goes level by level, so when it
+/// has to stop early, the names nearest to `root` are there.
 fn names_under(root: &Path) -> Vec<File> {
     let started = Instant::now();
     let mut files = Vec::new();
@@ -315,10 +375,15 @@ fn names_under(root: &Path) -> Vec<File> {
     files
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Returns a matcher with a few made-up apps, files and one setup.
     fn matcher() -> Matcher {
         let app = |name: &str, program: &str| App {
             name: name.into(),
@@ -347,6 +412,7 @@ mod tests {
         }
     }
 
+    /// Returns the labels found for `typed`, and whether the first one is sure.
     fn labels(typed: &str) -> (Vec<String>, bool) {
         let result = matcher().matches(typed);
         (
@@ -355,6 +421,8 @@ mod tests {
         )
     }
 
+    /// Beginnings, initials and program names find an app, and files are still
+    /// shown beside it.
     #[test]
     fn a_few_letters_find_an_app() {
         assert_eq!(labels("calc").0[0], "Calculator");
@@ -367,6 +435,8 @@ mod tests {
         assert!(found.iter().any(|f| f.ends_with("firewall notes.txt")));
     }
 
+    /// The newest file comes first, a sum shows its result, and pages, sayings
+    /// and setups are found by their beginnings.
     #[test]
     fn files_settings_sums_and_sayings() {
         let (found, sure) = labels("budget");
@@ -380,6 +450,7 @@ mod tests {
             .contains(&"time for work".to_string()));
     }
 
+    /// Enter does not turn a sentence into the opening of an app.
     #[test]
     fn a_sentence_is_said_as_it_is() {
         for typed in [
@@ -392,6 +463,7 @@ mod tests {
         }
     }
 
+    /// A hundred thousand files are searched in a moment.
     #[test]
     fn stays_fast_with_very_many_files() {
         let mut matcher = matcher();
@@ -408,3 +480,5 @@ mod tests {
         assert!(started.elapsed() < Duration::from_millis(1500));
     }
 }
+
+// END OF FILE

@@ -1,9 +1,22 @@
-//! What someone would want to be told before they ask: a drive that says it
-//! is failing, a disk that is nearly full, and a drive that can't read any
-//! more. Looked at a few times a day, while nobody waits for anything, with
-//! what the computer already knows about itself. Said with the hello, and a
-//! failing drive once on the desktop too. Everything else can wait for the
-//! question.
+// ============================================================================
+// File: talkos-core/src/core/assistant/trouble.rs
+// Module: Trouble (drives that need attention)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// What someone would want to be told before they ask: a drive that says it
+// is failing, a disk that is nearly full, and a drive that can't read any
+// more.
+//
+//   - When: looked at every few hours, while nobody waits for anything, with
+//     what the computer already knows about itself (the drive service UDisks2,
+//     the log of the kernel, and `df`).
+//   - Where it is said: with the hello, and a failing drive once on the
+//     desktop too. Everything else can wait for the question.
+//   - What was found and what was already said is kept in the memory of Paco,
+//     so the same trouble is not repeated at every hello.
+//   - Both ways of telling respect what the user set about being told things.
+// ============================================================================
 
 use super::engine::Assistant;
 use super::schedule::notification;
@@ -21,26 +34,41 @@ pub(super) const WHAT_FILLS_UP: &str = "df -P -l -x tmpfs -x squashfs -x overlay
      -x efivarfs -x iso9660 -x udf -x erofs -x cramfs \
      | awk 'NR == FNR { if ($4 ~ /^ro(,|$)/) ro[$2] = 1; next } !($6 in ro)' /proc/mounts -";
 
+/// The name that the record of all this has in the memory.
 const KEY: &str = "trouble on this computer";
+/// One hour in milliseconds, like the times in `Seen`.
 const AN_HOUR: i64 = 60 * 60 * 1000;
+/// The shortest time between two looks.
 const LOOK_AGAIN: i64 = 4 * AN_HOUR;
+/// One day in milliseconds.
 const A_DAY: i64 = 24 * AN_HOUR;
 /// Full enough that things begin to go wrong.
+///
+/// In percent, as `df` counts it.
 const FULL: u32 = 95;
+/// Less room than this (2 GiB, in bytes) counts as full too, whatever the
+/// percentage is.
 const LITTLE: u64 = 2 << 30;
 
+/// One thing that is wrong with a drive. It is stored as JSON inside `Seen`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum What {
     /// The drive itself says so.
+    ///
+    /// `system` is true when the running system itself is on that drive.
     Failing {
         drive: String,
         system: bool,
     },
     /// Reading or writing went wrong.
+    ///
+    /// `drive` is the name of the device, such as "sda".
     Errors {
         drive: String,
     },
+    // A disk is nearly full. `place` is the folder where it is mounted, and
+    // `left` the bytes that are still free.
     Full {
         place: String,
         left: u64,
@@ -48,6 +76,8 @@ pub(super) enum What {
 }
 
 impl What {
+    /// Returns the name under which this trouble is remembered. It is the same
+    /// each time, even when the free room has changed since.
     fn name(&self) -> String {
         match self {
             What::Failing { drive, .. } => format!("failing {drive}"),
@@ -57,6 +87,8 @@ impl What {
     }
 
     /// For "how is my computer doing?", in a row with others.
+    ///
+    /// Returns a short, translated piece of text.
     pub(super) fn in_short(&self) -> String {
         match self {
             What::Failing { drive, .. } => t!("trouble.is_failing", drive = drive),
@@ -69,6 +101,8 @@ impl What {
         }
     }
 
+    /// Returns the full, translated sentence for the hello and for the note on
+    /// the desktop. A drive that the system is on gets stronger words.
     fn with_the_hello(&self) -> String {
         match self {
             What::Failing {
@@ -85,7 +119,8 @@ impl What {
         }
     }
 
-    /// Said again after this, while it lasts.
+    /// Returns how many milliseconds pass before this is said again, while it
+    /// lasts.
     fn again_after(&self) -> i64 {
         match self {
             What::Failing { .. } => 2 * A_DAY,
@@ -94,6 +129,12 @@ impl What {
     }
 }
 
+// ============================================================================
+// Internal Helpers: Reading What the Computer Says
+// ============================================================================
+
+/// Returns words for a mounted disk, such as "the disk with your files" for
+/// `/home`. A place without words of its own is named by its path.
 fn place_in_words(place: &str) -> String {
     match place {
         "/" => t!("trouble.this_computers_disk").into(),
@@ -102,16 +143,24 @@ fn place_in_words(place: &str) -> String {
     }
 }
 
+/// What the last look found and what was said about it. Kept in the memory as
+/// JSON.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Seen {
+    /// When the last look was, in milliseconds since 1970.
     at_ms: i64,
+    /// All that was wrong at that time.
     now: Vec<What>,
     /// Name, and when it was said.
+    ///
+    /// In milliseconds since 1970.
     told: BTreeMap<String, i64>,
+    /// The names of those that were already shown on the desktop.
     shown: Vec<String>,
 }
 
-/// The bytes that the drive service has for text.
+/// Returns a path that the drive service sends as a list of bytes with a zero
+/// at the end. Anything that is no list gives an empty text.
 fn text_of(bytes: &Value) -> String {
     let bytes: Vec<u8> = bytes
         .as_array()
@@ -123,12 +172,18 @@ fn text_of(bytes: &Value) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// Drives that say they are failing, from what the drive service knows.
+/// Returns the drives that say they are failing, from what the drive service
+/// knows.
+///
+/// `objects` is its JSON answer with all drives and all their partitions.
+/// Text that is no such answer gives an empty list.
 fn failing(objects: &str) -> Vec<What> {
     let all: Value = serde_json::from_str(objects).unwrap_or_default();
     let Some(all) = all["data"][0].as_object() else {
         return Vec::new();
     };
+    // A drive has no folder of its own. Its partitions do, and each of them
+    // names the drive it is on. So look for one that is mounted at "/".
     let mounted_as_system = |drive: &str| {
         all.values().any(|one| {
             let block = &one["org.freedesktop.UDisks2.Block"];
@@ -170,7 +225,10 @@ fn failing(objects: &str) -> Vec<What> {
     found
 }
 
-/// From `df -P`, with sizes in blocks of 1024.
+/// Returns the disks that are nearly full.
+///
+/// `df` is the output of `df -P`, with sizes in blocks of 1024 bytes. A line
+/// that can not be read is skipped.
 fn full(df: &str) -> Vec<What> {
     let mut found = Vec::new();
     for line in df.lines().skip(1) {
@@ -185,6 +243,8 @@ fn full(df: &str) -> Vec<What> {
         // A small partition for starting up is often nearly full, and a
         // stick or a camera card is theirs to fill.
         let counts = *place == "/" || *place == "/home" || place.starts_with("/var");
+        // `4 << 20` blocks of 1024 bytes are 4 GiB. Smaller places are left
+        // out.
         if counts && size > 4 << 20 && (used >= FULL || left * 1024 < LITTLE) {
             found.push(What::Full {
                 place: place.to_string(),
@@ -195,8 +255,14 @@ fn full(df: &str) -> Vec<What> {
     found
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 impl Assistant {
-    /// What is wrong with the drives right now.
+    /// Returns what is wrong with the drives right now: those that say they are
+    /// failing, and those with at least three read or write errors in the last
+    /// day. Room on the disks is not part of it.
     pub(super) fn trouble_with_drives(&self) -> Vec<What> {
         let objects = self.look_up(
             "busctl --json=short call org.freedesktop.UDisks2 /org/freedesktop/UDisks2 \
@@ -204,6 +270,9 @@ impl Assistant {
         );
         let mut found = failing(&objects.stdout);
         // Pulling out a stick looks the same, so only drives that stay in.
+        // The script counts the errors of each device, goes from a partition to
+        // the disk it is on, and names the disk only when the kernel says that
+        // it can not be taken out ("removable" is 0).
         let errors = self.look_up(
             "journalctl -k --since -1day -q --no-pager -o cat 2>/dev/null \
              | grep -oE 'I/O error, dev [a-z0-9]+' | sort | uniq -c \
@@ -224,18 +293,25 @@ impl Assistant {
         found
     }
 
+    /// Returns what was kept from the last look. Nothing kept, or something
+    /// that can not be read, gives an empty record.
     fn seen_trouble(&self) -> Seen {
         let kept = self.parts.memory.get_value(KEY).ok().flatten();
         kept.and_then(|kept| serde_json::from_str(&kept).ok())
             .unwrap_or_default()
     }
 
+    /// Stores the record. Returns false if that did not work.
     fn keep_trouble(&self, seen: &Seen) -> bool {
         let text = serde_json::to_string(seen).unwrap_or_default();
         self.parts.memory.set(KEY, &text).is_ok()
     }
 
-    /// Quiet work: a look at the drives, a few times a day.
+    /// Looks at the drives, unless the last look was less than four hours ago.
+    /// Quiet work: the result is only stored.
+    ///
+    /// The one exception is a failing drive that was not shown yet. It appears on
+    /// the desktop, if the user lets Paco bring such things up.
     pub(super) fn look_for_trouble(&self) {
         let mut seen = self.seen_trouble();
         let now = Local::now().timestamp_millis();
@@ -257,6 +333,8 @@ impl Assistant {
         if let Some(what) = new.filter(|_| self.may_bring_up(&topic, true)) {
             let says = notification(&what.with_the_hello(), true);
             let name = what.name();
+            // Only counts as shown when the desktop really took it. Otherwise
+            // it is tried again after the next look.
             if self.look_up(&says).success() {
                 seen.shown.push(name);
             }
@@ -264,7 +342,10 @@ impl Assistant {
         self.keep_trouble(&seen);
     }
 
-    /// For the hello: the worst first, and not every time.
+    /// Returns a sentence for the hello, or None if there is nothing to say now.
+    ///
+    /// One thing at a time, the worst first, and each only again after a few days.
+    /// Nothing is said in a private chat or when the user does not want it.
     pub(super) fn trouble_to_tell(&self) -> Option<String> {
         let topic = Topic::all(Kind::Trouble);
         if self.is_private() || !self.may_bring_up(&topic, true) {
@@ -282,9 +363,13 @@ impl Assistant {
             _ => "drive",
         };
         seen.told.insert(name, now);
+        // Said only when it could be stored that it was said. Otherwise it
+        // would come with every hello.
         if !self.keep_trouble(&seen) {
             return None;
         }
+        // Remembered as the thing brought up last, for an answer such as "don't
+        // tell me about this".
         self.brought_up.replace(Some(Topic {
             about: about.into(),
             ..topic
@@ -293,10 +378,16 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Drives with a failing SMART state or worn-out memory are found. A
+    /// healthy one and one that is only warm are not.
     #[test]
     fn a_drive_that_says_it_is_failing() {
         let objects = r#"{"type":"a{oa{sa{sv}}}","data":[{
@@ -332,6 +423,8 @@ mod tests {
         assert!(failing("").is_empty());
     }
 
+    /// A full system disk counts. A small boot partition, a stick and a disk
+    /// with enough room do not.
     #[test]
     fn full_enough_to_matter() {
         let df = "Filesystem 1024-blocks Used Available Capacity Mounted on\n\
@@ -349,3 +442,5 @@ mod tests {
         );
     }
 }
+
+// END OF FILE

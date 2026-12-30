@@ -1,9 +1,18 @@
-//! One way of explaining anything: a line of code, a failed command, a log, a
-//! file or an old conversation.
-//!
-//! It keeps the rule the first `explain` command was built on: explain only
-//! from the evidence, and say so when something is missing. Every explanation
-//! names where its evidence came from.
+// ============================================================================
+// File: talkos-core/src/core/assistant/explain.rs
+// Module: Explaining (assistant)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// One way of explaining anything: a line of code, a failed command, a log, a
+// file or an old conversation. This file builds the question for the model
+// and tidies up what it answers.
+//
+//   - Rule: explain only from the evidence, and say so when something is
+//     missing. The first `explain` command was built on it already.
+//   - Source: every piece of evidence carries where it came from.
+//   - Secrets: evidence goes through `redact` before a model reads it.
+// ============================================================================
 
 use super::brain::{Carries, Question, Task};
 use super::gate::Personal;
@@ -16,16 +25,24 @@ use crate::t;
 /// slower and worse with every line that does not matter.
 const EVIDENCE_CHARS: usize = 3_000;
 
+// ============================================================================
+// Public API: Evidence
+// ============================================================================
+
+/// A piece of text that something is explained from, and where it came from.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Evidence {
     /// Where it came from, for the reader: "src/main.rs lines 3-10".
     pub origin: String,
+    /// What the model gets to read.
     pub text: String,
     /// TalkOS's own source code is public; everything else is the user's.
     pub personal: bool,
 }
 
 impl Evidence {
+    /// Evidence that belongs to the user. This is the careful choice, so it is
+    /// the normal one.
     pub fn new(origin: impl Into<String>, text: impl Into<String>) -> Self {
         Self {
             origin: origin.into(),
@@ -34,6 +51,7 @@ impl Evidence {
         }
     }
 
+    /// Evidence that anybody may see, like the source code of TalkOS.
     pub fn public(origin: impl Into<String>, text: impl Into<String>) -> Self {
         Self {
             personal: false,
@@ -41,16 +59,20 @@ impl Evidence {
         }
     }
 
-    /// The name alone, without where it lies.
+    /// Returns the last part of the origin after a "/", which is the name of a file
+    /// without its folder.
     pub fn name(&self) -> &str {
         self.origin.rsplit('/').next().unwrap_or(&self.origin)
     }
 
-    /// A command, how it ended and what it printed.
+    /// Returns whether this is a command with its output, made by
+    /// `Evidence::command`. The beginning of the origin tells.
     pub fn is_a_command(&self) -> bool {
         self.origin.starts_with("the command \"")
     }
 
+    /// Makes evidence from a command that ran: the line, its folder, how it
+    /// ended and what it printed.
     pub fn command(record: &Record) -> Self {
         let mut text = format!("$ {}\nin {}\n", record.command, record.cwd);
         text.push_str(&match (record.exit_code, record.timed_out) {
@@ -80,7 +102,15 @@ impl Evidence {
     }
 }
 
-/// Build the question for a model from evidence alone.
+// ============================================================================
+// Public API: Asking and Tidying Up
+// ============================================================================
+
+/// Builds the question for a model from evidence alone.
+///
+/// `ask` is what should be explained and `persona` tells the model who it is.
+/// The question also lists which pieces are the user's own, so the gate can
+/// ask before they leave this computer.
 pub fn question(ask: &str, evidence: &[Evidence], persona: &str) -> Question {
     let mut prompt = String::new();
     for (i, item) in evidence.iter().enumerate() {
@@ -114,6 +144,8 @@ pub fn question(ask: &str, evidence: &[Evidence], persona: &str) -> Question {
     }
 }
 
+/// Splits a text into sentences. One ends where a ".", "!" or "?" has a space
+/// behind it, so "3.5" stays whole.
 fn sentences(text: &str) -> Vec<String> {
     let mut all = vec![String::new()];
     let mut before = ' ';
@@ -129,9 +161,10 @@ fn sentences(text: &str) -> Vec<String> {
     all
 }
 
-/// A small model tells people to restart when it knows nothing better, and
-/// guesses at broken hardware. Without a word about either in the evidence,
-/// that is no advice.
+/// Returns the answer without advice that comes from nowhere. A small model
+/// tells people to restart when it knows nothing better, and guesses at broken
+/// hardware. Without a word about either in the evidence, that is no advice.
+/// When nothing is left, the text says that Paco can't tell.
 pub fn without_idle_advice(answer: &str, evidence: &[Evidence]) -> String {
     let seen: String = evidence.iter().map(|e| e.text.to_lowercase()).collect();
     let about = |low: &str, any: &[&str]| any.iter().any(|w| low.contains(w));
@@ -148,6 +181,8 @@ pub fn without_idle_advice(answer: &str, evidence: &[Evidence]) -> String {
         .into_iter()
         .filter(|sentence| {
             let low = sentence.to_lowercase();
+            // `idle` is advice to restart the whole computer; restarting one
+            // program is fine. `scare` is a guess at broken hardware.
             let idle = about(&low, &restart) && about(&low, &whole) && !about(&seen, &restart);
             let scare =
                 about(&low, &broken) && !about(&seen, &["i/o error", "medium error", "smart"]);
@@ -160,8 +195,9 @@ pub fn without_idle_advice(answer: &str, evidence: &[Evidence]) -> String {
     }
 }
 
-/// The reason from an answer, without what would argue with the finding: a
-/// doubt, or another thing to try. `None` when nothing is left.
+/// Returns the reason from an answer, at most two sentences of it, without what
+/// would argue with the finding: a doubt, or another thing to try. None when
+/// nothing is left.
 pub fn only_the_why(answer: &str) -> Option<String> {
     let doubts = [
         "might",
@@ -184,6 +220,8 @@ pub fn only_the_why(answer: &str) -> Option<String> {
     let kept: Vec<String> = sentences(answer)
         .into_iter()
         .filter(|sentence| {
+            // A space at the end, so that "could " is also found as the last
+            // word.
             let low = format!("{} ", sentence.to_lowercase());
             !doubts.iter().any(|doubt| low.contains(doubt))
         })
@@ -192,7 +230,8 @@ pub fn only_the_why(answer: &str) -> Option<String> {
     (!kept.is_empty()).then(|| kept.join(" "))
 }
 
-/// Keep the start and the end of a long text: errors sit in both.
+/// Keeps the start and the end of a text that is longer than `max` letters:
+/// errors sit in both. A note in the middle says how much was left out.
 fn middle_out(text: &str, max: usize) -> String {
     let count = text.chars().count();
     if count <= max {
@@ -207,7 +246,8 @@ fn middle_out(text: &str, max: usize) -> String {
     )
 }
 
-/// Lines around a place in a text, numbered, with the place marked.
+/// Returns the lines around a place in a text, numbered, with ">" at the place.
+/// `line` counts from 1, and `context` is how many come before and after it.
 pub fn lines_around(text: &str, line: usize, context: usize) -> String {
     let from = line.saturating_sub(context).max(1);
     text.lines()
@@ -219,12 +259,18 @@ pub fn lines_around(text: &str, line: usize, context: usize) -> String {
         .collect()
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::core::exec::runner::Outcome;
     use std::path::Path;
 
+    /// Proves that a failed command keeps its line, its exit code and its
+    /// error.
     #[test]
     fn a_failed_command_becomes_evidence_with_its_real_output() {
         let record = Record::new(
@@ -242,6 +288,8 @@ mod tests {
         assert!(evidence.text.contains("could not find `Cargo.toml`"));
     }
 
+    /// Proves that a password is blanked, and that only the user's own evidence
+    /// counts as personal.
     #[test]
     fn the_question_holds_only_evidence_and_no_secrets() {
         let items = [
@@ -255,6 +303,7 @@ mod tests {
         assert_eq!(question.carries.personal(), [Personal("notes.txt".into())]);
     }
 
+    /// Proves that a long text is cut in the middle.
     #[test]
     fn long_evidence_keeps_both_ends() {
         let text = format!("start{}end", "x".repeat(10_000));
@@ -263,6 +312,7 @@ mod tests {
         assert!(cut.len() < 200);
     }
 
+    /// Proves that the right line is marked, also at the start of a text.
     #[test]
     fn marks_the_line_in_question() {
         let shown = lines_around("a\nb\nc\nd\n", 3, 1);
@@ -270,3 +320,5 @@ mod tests {
         assert_eq!(lines_around("a\n", 1, 3), "   1 > a\n");
     }
 }
+
+// END OF FILE

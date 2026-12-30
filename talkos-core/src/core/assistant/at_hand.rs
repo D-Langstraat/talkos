@@ -1,8 +1,19 @@
-//! "Move this there", "rename it", "copy that to the stick".
-//!
-//! People point at what is in front of them. So the files and folders that
-//! were just opened, found, made or moved are kept in mind, the newest last,
-//! for as long as TalkOS runs. Nothing of it is written down.
+// ============================================================================
+// File: talkos-core/src/core/assistant/at_hand.rs
+// Module: At Hand (what "this" and "there" are)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Understands "move this there", "rename it" and "copy that to the stick".
+//
+//   - Why: people point at what is in front of them. So the files and folders
+//     that were just opened, found, made or moved are kept in mind, the newest
+//     last, for as long as TalkOS runs.
+//   - Private: nothing of it is written down.
+//   - How it fits in: other parts of the assistant note() what comes up. The
+//     engine calls about_this() with each message that no earlier rule took.
+//   - Limit: the last 12 places, and only those that still exist are used.
+// ============================================================================
 
 use super::engine::{Assistant, OnProgress, Pending, Session};
 use super::intent::{FileChange, Intent};
@@ -11,10 +22,17 @@ use crate::core::paths;
 use crate::t;
 use std::path::{Path, PathBuf};
 
+// How many places are kept in mind.
 const KEPT: usize = 12;
 
+// ============================================================================
+// Initialization
+// ============================================================================
+
+/// The files and folders that came up lately.
 #[derive(Debug, Default)]
 pub(super) struct AtHand {
+    /// The newest is last, and each is in it once.
     places: Vec<PathBuf>,
     /// Something was added since the last request.
     new: bool,
@@ -23,6 +41,8 @@ pub(super) struct AtHand {
 }
 
 impl AtHand {
+    /// Puts a file or folder on top of the list. The oldest one goes when the
+    /// list is full.
     pub(super) fn note(&mut self, path: &Path) {
         self.places.retain(|p| p != path);
         self.places.push(path.to_path_buf());
@@ -34,10 +54,14 @@ impl AtHand {
     }
 
     /// Whether something came up since this was last asked.
+    ///
+    /// Asking sets it back to no.
     pub(super) fn is_new(&mut self) -> bool {
+        // take() returns the old value and leaves false in its place.
         std::mem::take(&mut self.new)
     }
 
+    /// Returns the newest place that still exists and that `is` says yes to.
     pub(super) fn newest(&self, is: impl Fn(&Path) -> bool) -> Option<PathBuf> {
         self.places
             .iter()
@@ -47,6 +71,11 @@ impl AtHand {
     }
 }
 
+// ============================================================================
+// Internal Helpers: Reading
+// ============================================================================
+
+/// What they point at, as far as their words tell.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum What {
     File,
@@ -54,15 +83,18 @@ enum What {
     Either,
 }
 
+/// What should happen with it.
 #[derive(Debug, Clone, PartialEq)]
 enum Deed {
     /// Where to, in their words, or where they point.
     Move(Option<To>),
     Copy(Option<To>),
+    /// The new name, when they said one.
     Rename(Option<String>),
     Trash,
 }
 
+/// Where it should go.
 #[derive(Debug, Clone, PartialEq)]
 enum To {
     There,
@@ -70,6 +102,10 @@ enum To {
 }
 
 /// What is asked for, when it is about something they point at.
+///
+/// Returns what to do and what kind of thing it is about. None when they do not
+/// point at anything, or when the words mean something else, like "call it a
+/// day".
 fn understand(text: &str) -> Option<(Deed, What)> {
     let text = text.trim().trim_end_matches(['.', '!', '?']);
     let words: Vec<&str> = text
@@ -95,6 +131,8 @@ fn understand(text: &str) -> Option<(Deed, What)> {
         (&"throw" | &"toss" | &"chuck", rest) => ("move", rest),
         _ => return None,
     };
+    // The words in their own spelling are needed for names, so `from` finds the
+    // same place in `words` that `rest` has in `low`.
     let away = low.last() == Some(&"away") && deed == "trash";
     let from = words.len() - rest.len() - usize::from(away);
     const FILES: &[&str] = &[
@@ -122,6 +160,8 @@ fn understand(text: &str) -> Option<(Deed, What)> {
         && ["to", "in", "into"].contains(&after[0]);
     let deed = match (deed, after) {
         ("move", _) if to_the_trash => Deed::Trash,
+        // "Delete it" is left to other readers, because "it" can be anything.
+        // "Delete that" alone is not.
         ("trash", []) if what != What::Either || rest[0] != "it" => Deed::Trash,
         ("rename", []) => Deed::Rename(None),
         ("rename", ["to" | "as" | "into", _, ..]) => Deed::Rename(Some(said(1))),
@@ -152,8 +192,15 @@ fn understand(text: &str) -> Option<(Deed, What)> {
     Some((deed, what))
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 impl Assistant {
     /// Files and folders that an answer names are in front of someone now.
+    ///
+    /// They come from the buttons of the answer that open something. Nothing is
+    /// added when something was noted during this request already.
     pub(super) fn note_what_is_shown(&mut self, reply: &Reply) {
         if self.at_hand.is_new() {
             return;
@@ -173,6 +220,9 @@ impl Assistant {
     }
 
     /// "Move this there." `None` when it isn't about a file in front of them.
+    ///
+    /// It takes the newest thing that fits, and asks back when the new name or
+    /// the folder is missing.
     pub(super) fn about_this(
         &mut self,
         session: &mut Session,
@@ -208,6 +258,7 @@ impl Assistant {
         };
         let folder = match to {
             Some(To::There) => {
+                // "There" is another folder than the one it is in already.
                 let own = thing.parent().map(Path::to_path_buf);
                 self.at_hand
                     .newest(|p| p.is_dir() && p != thing && Some(p) != own.as_deref())
@@ -287,6 +338,7 @@ impl Assistant {
         Some(self.do_this(session, change, progress))
     }
 
+    /// Carries out a change to files the usual way, so that it can be undone.
     fn do_this(
         &mut self,
         session: &mut Session,
@@ -297,6 +349,7 @@ impl Assistant {
     }
 }
 
+/// Returns "folder" or "file", for the question where it should go.
 fn kind_of(thing: &Path) -> &'static str {
     if thing.is_dir() {
         "folder"
@@ -305,10 +358,16 @@ fn kind_of(thing: &Path) -> &'static str {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Checks what is read from words that point, and which ones are left
+    /// alone.
     #[test]
     fn pointing_is_understood() {
         let named = |name: &str| Some(To::Named(name.to_string()));
@@ -356,3 +415,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

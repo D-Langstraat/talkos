@@ -2,24 +2,31 @@
 // File: talkos-core/src/core/semantic_search/log_indexer.rs
 // Module: Log Indexer
 // ----------------------------------------------------------------------------
-// PURPOSE (ST-0802)
+// PURPOSE
 // --------
-// Generates deterministic chunk IDs and builds Chunk structs with required
-// schema v4 metadata for log chunks.
+// Builds the chunk that is saved in the search index for one piece of a log
+// (ST-0802). log_chunker.rs cuts the piece out, the search service saves the
+// chunk that comes from here.
 //
-// Features:
-//   - Deterministic chunk IDs (blake3 hash)
-//   - Schema v4 metadata population
-//   - Byte offset conversion with overflow handling
+//   - Ids: the hash of the file and the bytes in it. Indexing the same log
+//     again replaces its rows and adds none.
+//   - Every chunk also carries its times and its bytes, so that a search can be
+//     limited to a time and a result can be traced back.
+//   - An offset that does not fit into the database gives an error, never a
+//     wrong number.
 // ============================================================================
 
 use crate::core::semantic_search::chunker::Chunk;
 use crate::interprocess_communication::messages::SearchSource;
 use std::path::Path;
 
+// Part of every chunk id. A new version gives all chunks new ids.
 pub const CHUNKER_VERSION_LOG: &str = "logs_v1";
 
 /// Error type for log indexing operations
+///
+/// An offset that is too big for the database, a wrong time, or a problem with
+/// the database or with finding the logs.
 #[derive(Debug)]
 pub enum IndexError {
     InvalidByteOffset,
@@ -29,6 +36,7 @@ pub enum IndexError {
 }
 
 impl std::fmt::Display for IndexError {
+    /// Writes the error as one line, with its cause.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             IndexError::InvalidByteOffset => write!(f, "Invalid byte offset (overflow)"),
@@ -45,6 +53,8 @@ impl std::error::Error for IndexError {}
 ///
 /// Format: blake3(source|subtype|path|byte_start|byte_end|CHUNKER_VERSION_LOG)
 /// path = repo-relative (e.g., ".talkos/logs/build/build_2026-01-06_14-00.log")
+///
+/// Returns the hash as 64 hex characters.
 pub fn generate_log_chunk_id(
     source: &SearchSource, // Use source.db_str() for DB convention
     source_subtype: &str,  // "runtime" or "build"
@@ -66,10 +76,12 @@ pub fn generate_log_chunk_id(
     hex::encode(hash.as_bytes()) // Returns 64-character hex string
 }
 
-/// Build a Chunk struct with required schema v4 metadata for log chunks.
+/// Builds the chunk for one piece of a log, with its id.
 ///
-/// CRITICAL: The `id` field is the PRIMARY IDENTITY for chunks.
-/// It is deterministic (same byte range → same ID) and stable across re-indexing.
+/// `now_utc_ms` is when it is indexed, the other two times say when the things
+/// in it happened. The same bytes of the same file always give the same id.
+/// Lines are not counted for logs, so both line numbers are 0. The caller gets
+/// `InvalidByteOffset` when an offset does not fit into an i64.
 #[allow(clippy::too_many_arguments)]
 pub fn build_log_chunk(
     chunk_text: &str,
@@ -114,3 +126,5 @@ pub fn build_log_chunk(
         byte_end: Some(byte_end_i64),
     })
 }
+
+// END OF FILE

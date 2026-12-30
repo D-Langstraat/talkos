@@ -1,9 +1,19 @@
-//! What a file is, by what is in it, where its name says nothing or says
-//! something else.
-//!
-//! "photo" without an ending is still a photo, and "tool.bin" can be an app to
-//! install. And a program that is called "photo.jpg" is no photo: that one is
-//! told and not opened.
+// ============================================================================
+// File: talkos-core/src/core/assistant/what_it_is.rs
+// Module: What It Is (a look inside before opening)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// What a file is, by what is in it, where its name says nothing or says
+// something else.
+//
+//   - "photo" without an ending is still a photo, and "tool.bin" can be an
+//     app to install.
+//   - A program that is called "photo.jpg" is no photo: that one is told and
+//     not opened.
+//   - How it fits in: launch.rs asks here before it opens a file, and
+//     dropped.rs when a file is dropped into the chat.
+// ============================================================================
 
 use super::engine::Assistant;
 use super::reply::Reply;
@@ -15,6 +25,8 @@ use std::path::Path;
 
 /// Endings that a download has when nobody knows better.
 const SAYS_NOTHING: &[&str] = &["bin", "download", "dat", "tmp", "file", "unknown", "obj"];
+/// Endings of files that are only looked at or listened to. None of them is
+/// ever a program.
 const TO_LOOK_AT: &[&str] = &[
     "jpg", "jpeg", "png", "gif", "webp", "avif", "heic", "bmp", "tif", "tiff", "svg", "mp3", "ogg",
     "flac", "wav", "m4a", "mp4", "mkv", "mov", "avi", "webm", "pdf", "doc", "docx", "odt", "xls",
@@ -23,24 +35,31 @@ const TO_LOOK_AT: &[&str] = &[
 /// Made of words, so a first line that names a program is usual there.
 const WORDS: &[&str] = &["txt", "md", "csv", "log", "json", "xml", "html"];
 
+/// What the first bytes of a file say about running it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Starts {
+    /// A program for Linux or for Windows.
     Program,
     /// The first line says which program runs it.
     Script,
     AnythingElse,
 }
 
+/// Reads the first four bytes of a file and says what they mean. A file that
+/// can't be read is `AnythingElse`.
 fn starts(path: &Path) -> Starts {
     let mut first = [0; 4];
     let read = std::fs::File::open(path).and_then(|mut file| file.read(&mut first));
     match &first[..read.unwrap_or(0)] {
+        // The first is the mark of a program for Linux (ELF), the second that
+        // of one for Windows.
         [0x7f, b'E', b'L', b'F'] | [b'M', b'Z', ..] => Starts::Program,
         [b'#', b'!', ..] => Starts::Script,
         _ => Starts::AnythingElse,
     }
 }
 
+/// Returns the ending of the name in small letters, or "" if it has none.
 fn ending(path: &Path) -> String {
     let end = path.extension().unwrap_or_default();
     end.to_string_lossy().to_lowercase()
@@ -58,12 +77,16 @@ pub(super) fn is_in_disguise(path: &Path) -> bool {
         }
 }
 
+/// Returns the reply that warns about such a file and does not open it.
 pub(super) fn a_warning(name: &str) -> Reply {
     Reply::sorry(t!("what_it_is.in_disguise", name = name))
 }
 
 impl Assistant {
-    /// For a file that is to be opened. `None` when its usual app is right.
+    /// Decides about a file that is to be opened, by what is in it.
+    ///
+    /// `name` is what the reply calls it. `None` when its usual app is right, and
+    /// the caller opens it as always.
     pub(super) fn by_what_is_in_it(&mut self, name: &str, path: &Path) -> Option<Reply> {
         if !path.is_file() {
             return None;
@@ -83,6 +106,8 @@ impl Assistant {
         if starts(path) == Starts::Program {
             return Some(Reply::sorry(t!("what_it_is.a_program", name = name)));
         }
+        // The desktop knows which app opens a kind of file. The kind is found
+        // by what is in the file, because the name does not say it.
         let said = self.look_up(&format!(
             "xdg-mime query default \"$(file -b --mime-type -- {})\"",
             quote(&path.to_string_lossy())
@@ -97,6 +122,8 @@ impl Assistant {
 mod tests {
     use super::*;
 
+    /// Programs with the name of a picture or a text are found. Real pictures,
+    /// scripts and programs with an honest name are not.
     #[test]
     fn a_program_that_is_called_a_picture_is_seen() {
         let dir = tempfile::tempdir().unwrap();
@@ -123,3 +150,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

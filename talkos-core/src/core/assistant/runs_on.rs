@@ -1,8 +1,19 @@
-//! What the model thinks on: the graphics card, the processor, or both.
-//!
-//! Nobody has to guess. Ollama says how much of a loaded model is on a card,
-//! and the system says which cards there are. What can't be known right now is
-//! said to be unknown.
+// ============================================================================
+// File: talkos-core/src/core/assistant/runs_on.rs
+// Module: Runs On (graphics card or processor)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Tells what the model thinks on: the graphics card, the processor, or both.
+//
+//   - Nobody has to guess: Ollama says how much of a loaded model is on a
+//     card, and the system says which cards there are.
+//   - Honest: what can not be known right now is said to be unknown. For
+//     example, a model that is not loaded does not show whether it uses the
+//     card.
+//   - How it fits: the engine calls understand() and what_i_run_on(). slow.rs
+//     uses the same answer for its reasons.
+// ============================================================================
 
 use super::brain::Task;
 use super::engine::Assistant;
@@ -12,6 +23,8 @@ use crate::core::settings::AiMode;
 use crate::t;
 
 /// Cards with their drivers, as "card=nvidia<tab>AD104 [GeForce RTX 4070]".
+///
+/// The first line prints "vm=..." when this is a virtual machine.
 const LOOK: &str = r#"# what can draw and think
 v=$(systemd-detect-virt --vm 2>/dev/null); [ -n "$v" ] && [ "$v" != none ] && echo "vm=$v"
 for c in /sys/class/drm/card[0-9]*/device; do
@@ -35,14 +48,21 @@ const STAND_INS: &[&str] = &[
     "vmwgfx",
 ];
 
+// ============================================================================
+// Internal Helpers
+// ============================================================================
+
+/// The graphics cards of this computer.
 #[derive(Debug, Default, PartialEq)]
 struct Cards {
     /// The names of real ones, as short as they still say something.
     real: Vec<String>,
+    /// True inside a virtual machine.
     is_virtual: bool,
 }
 
 impl Cards {
+    /// Reads what the command LOOK printed.
     fn read(printed: &str) -> Self {
         let mut found = Self::default();
         for line in printed.lines() {
@@ -59,6 +79,7 @@ impl Cards {
                 found.real.push(short_name(driver, name));
             }
         }
+        // False sorts before true, so names with "intel" move to the end.
         // Intel's own graphics stand beside the card that does the work.
         found
             .real
@@ -69,6 +90,9 @@ impl Cards {
 
 /// "NVIDIA GeForce RTX 4070", out of "NVIDIA Corporation AD104 [GeForce RTX
 /// 4070] (rev a1)".
+///
+/// `driver` tells the maker when the name does not. The result can be empty
+/// when neither says anything.
 fn short_name(driver: &str, name: &str) -> String {
     let low = name.to_lowercase();
     let maker = match driver {
@@ -111,6 +135,8 @@ pub(super) enum RunsOn {
     CantTell(String),
 }
 
+/// Decides where the model runs. `loaded` is what Ollama says about it, or None
+/// when it is not loaded.
 fn tell(cards: &Cards, loaded: Option<&Loaded>) -> RunsOn {
     let first = || {
         let name = cards.real.first().filter(|name| !name.is_empty());
@@ -122,6 +148,7 @@ fn tell(cards: &Cards, loaded: Option<&Loaded>) -> RunsOn {
         // they use a card's.
         Some(one) if one.size_vram > 0 && one.size > 0 && !cards.real.is_empty() => {
             // Rounding leaves a few bytes behind.
+            // In percent. "99.." means 99 and everything above.
             match one.size_vram * 100 / one.size {
                 99.. => RunsOn::Card(first()),
                 part => RunsOn::Split(first(), part.max(1)),
@@ -136,6 +163,7 @@ fn tell(cards: &Cards, loaded: Option<&Loaded>) -> RunsOn {
 }
 
 impl RunsOn {
+    /// The state in a sentence, with `model` as the name.
     fn in_words(&self, model: &str) -> String {
         match self {
             Self::Card(card) => t!("runs_on.card", model = model, card = card),
@@ -150,15 +178,23 @@ impl RunsOn {
     }
 
     /// The processor does all of it, for certain.
+    ///
+    /// Also when there is a card that is not used.
     pub(super) fn is_the_processor(&self) -> bool {
         matches!(self, Self::Processor { .. } | Self::CardUnused(_))
     }
 
+    /// Whether this computer has a real graphics card.
     fn is_there_a_card(&self) -> bool {
         !matches!(self, Self::Processor { .. })
     }
 }
 
+// ============================================================================
+// Public API
+// ============================================================================
+
+/// What somebody asks about the graphics card.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Wish {
     /// "Do you use my graphics card?"
@@ -167,8 +203,11 @@ pub(super) enum Wish {
     IsThereOne,
 }
 
+/// Finds out whether `text` asks one of the two questions. None when it is
+/// about something else, or wants something done.
 pub(super) fn understand(text: &str) -> Option<Wish> {
     let low = text.to_lowercase().replace('\u{2019}', "'");
+    // All the names for a card become one word, so the lists below stay short.
     let low = low
         .replace("graphics card", "gpu")
         .replace("graphics processor", "gpu");
@@ -227,6 +266,8 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     ]);
     // "Can you see if I have one" asks about the card.
     let theirs = has(&["have", "got", "there", "is"]) && has(&["i", "my", "there", "this", "we"]);
+    // `him` and `works` together ask about the model. `theirs` asks about the
+    // computer. When both fit, words like "have" decide.
     match (him && works, card && theirs) {
         (true, false) => Some(Wish::DoYouUseIt),
         (true, true) if !has(&["have", "got", "there"]) => Some(Wish::DoYouUseIt),
@@ -235,18 +276,28 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     }
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 impl Assistant {
     /// Looks, and starts nothing.
+    ///
+    /// `model` is its name in Ollama. One that is only loaded for something
+    /// else does not count.
     pub(super) fn runs_on(&self, model: &str) -> RunsOn {
         let cards = Cards::read(&self.look_up(LOOK).stdout);
         let loaded = loaded_models(&self.settings.local.endpoint);
         let ours = loaded
             .iter()
+            // Ollama adds ":latest" to a name without a version.
             .find(|one| one.name == model || one.name.strip_suffix(":latest") == Some(model));
         tell(&cards, ours)
     }
 
     /// The whole answer to "do you use my graphics card?".
+    ///
+    /// In cloud mode it says that the cloud thinks.
     pub(super) fn what_i_run_on(&self, wish: Wish) -> Reply {
         let model = self.brain.model_for(Task::Chat).to_string();
         let state = self.runs_on(&model);
@@ -266,6 +317,9 @@ impl Assistant {
     }
 
     /// The answer about the model says where it runs, as it is right now.
+    ///
+    /// `answer` comes back unchanged when it does not speak of that, or when it
+    /// can not be known now.
     pub(super) fn with_where_it_runs(&self, answer: String) -> String {
         let plain = t!("live.ollama_runs_it");
         if !answer.contains(plain) || self.settings.ai.mode == AiMode::Cloud {
@@ -282,6 +336,10 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -292,6 +350,7 @@ mod tests {
     const AMD: &str =
         "card=amdgpu\tAdvanced Micro Devices, Inc. [AMD/ATI] Navi 32 [Radeon RX 7800 XT] (rev c8)\n";
 
+    /// A loaded model of `size` bytes, with so many of them on the card.
     fn loaded(size: u64, on_card: u64) -> Loaded {
         Loaded {
             name: "tiny:1b".into(),
@@ -300,6 +359,8 @@ mod tests {
         }
     }
 
+    /// Proves the state for each kind of computer, with and without a loaded
+    /// model.
     #[test]
     fn each_state_is_told_as_it_is() {
         let none = "vm=vmware\ncard=vmwgfx\tVMware SVGA II Adapter\n";
@@ -354,6 +415,8 @@ mod tests {
         assert_eq!(handed.real, ["AMD Radeon RX 7800 XT"]);
     }
 
+    /// Proves that every sentence names the model and none has a word like
+    /// "maybe".
     #[test]
     fn nothing_is_said_as_a_guess() {
         let card = || "AMD Radeon".to_string();
@@ -373,6 +436,8 @@ mod tests {
         }
     }
 
+    /// Proves which sentences ask about the card, and which are about something
+    /// else.
     #[test]
     fn asked_in_many_ways() {
         for said in [
@@ -406,3 +471,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

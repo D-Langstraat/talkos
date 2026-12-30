@@ -1,13 +1,21 @@
-//! What the model may ask our code for before it answers.
-//!
-//! A small model talks well and knows nothing of this computer, and it guesses
-//! at sums. So when it reads what somebody wants, it can say what to look up:
-//! what is on this computer, which programs there are for something, where
-//! TalkOS keeps things, how the computer is doing, or a sum. Code answers
-//! that, and the model answers with it in hand. When a number is still
-//! missing it can ask for a sum once more. All of this only looks. What it
-//! then advises to do is on a button, and goes through the same checks as if
-//! somebody had said it.
+// ============================================================================
+// File: talkos-core/src/core/assistant/lookups.rs
+// Module: Lookups (sums and programs for the model)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// What code finds out for the model before it answers: what a sum comes to,
+// and which programs there are for something.
+//
+//   - Why: a small model talks well and knows nothing of this computer, and
+//     it guesses at sums. Code answers those, and the model answers with the
+//     result in hand.
+//   - How it fits in: `comes_to` and `programs_in_words` stand behind tools
+//     that the model can call.
+//   - All of this only looks. Nothing is installed or opened here.
+//   - Programs that the model knows by name are only told about if Ubuntu
+//     really has them, because a model also makes names up.
+// ============================================================================
 
 use super::brain::{Carries, Question, Task};
 use super::engine::Assistant;
@@ -19,18 +27,27 @@ use crate::core::calc::steps::Worked;
 use crate::core::desktop::apps::App;
 use crate::t;
 
-/// What was asked, and what came out.
+/// A sum with its steps, kept for a later "show me how".
 pub(super) struct LastWorked {
     worked: Worked,
 }
 
-/// As many programs that could be had are named.
+/// So many packages that could be installed are named at most.
 const TO_BE_HAD: usize = 6;
-/// With so many that people know, there is no search by words as well.
+/// With so many well known ones, there is no search by words as well.
 const ENOUGH_KNOWN: usize = 2;
-/// What the button under such an answer says.
+/// A sentence that asks for the steps of the last sum.
 pub(super) const SHOW_HOW: &str = "show me how you worked that out";
-/// A sum, or a day so many days from now. What stands around the figures goes.
+
+// ============================================================================
+// Internal Helpers: Sums
+// ============================================================================
+
+/// Works out a sum, or a day so many days from now ("today + 2 weeks").
+///
+/// What stands around the figures is dropped, so "$49.99 * 3 euros" works.
+/// Returns a number with two places at most or a written out date, or None if
+/// it can not be read.
 fn worked_out(sum: &str) -> Option<String> {
     let low = sum.to_lowercase().replace(',', "");
     if let Some(rest) = low.trim().strip_prefix("today") {
@@ -45,6 +62,7 @@ fn worked_out(sum: &str) -> Option<String> {
         let days = match rest[unit_at..].trim().trim_end_matches('s') {
             "day" => 1.0,
             "week" => 7.0,
+            // These are average lengths, so a month or a year can be a day off.
             "month" => 30.44,
             "year" => 365.25,
             _ => return None,
@@ -64,12 +82,17 @@ fn worked_out(sum: &str) -> Option<String> {
     Some(short(value))
 }
 
-/// What a sum comes to, with every digit that counts. A model writes it, so it
-/// may have a root or a logarithm in it, and a day some weeks from now.
+/// Returns what a sum comes to, with every digit that counts, or None if it
+/// is not one.
+///
+/// A model writes the sum, so it may have a root, a logarithm or a factorial
+/// in it. "today + 3 weeks" gives a date.
 pub(super) fn comes_to(sum: &str) -> Option<String> {
     if sum.trim().to_lowercase().starts_with("today") {
         return worked_out(sum);
     }
+    // The order counts: "log10(" has to be replaced before "log(". Both mean
+    // the logarithm to base 10 and become "lg(", which is added below.
     let signs = [
         ("\u{d7}", "*"),
         ("\u{b7}", "*"),
@@ -93,6 +116,7 @@ pub(super) fn comes_to(sum: &str) -> Option<String> {
     let mut knows = meval::Context::new();
     knows.func("lg", f64::log10).func("log2", f64::log2);
     knows.func("fact", |n| {
+        // 170 is the last factorial that fits in an f64.
         let whole = (0.0..=170.0).contains(&n) && n.fract() == 0.0;
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let upto = if whole { n as u64 } else { return f64::NAN };
@@ -105,12 +129,16 @@ pub(super) fn comes_to(sum: &str) -> Option<String> {
         .then(|| crate::core::calc::typed::precise(value))
 }
 
-/// "80 + 15%" is 15 percent of the 80 more, and "120 - 15% - 5%" takes the 5
-/// from what is left by then.
+/// Writes percents as sums that the calculator can read.
+///
+/// "80 + 15%" is 80 and 15 percent of the 80 more. "120 - 15% - 5%" takes the
+/// 5 from what is left by then. "15% of 80" is a plain part of the 80.
 fn with_percents(sum: &str) -> String {
     let mut sum = sum.to_string();
     let mut from = 0;
     while let Some(at) = sum[from..].find('%').map(|at| at + from) {
+        // Look back from the percent sign for what stands before its figure.
+        // Only a plus or a minus makes it a percent of the sum before it.
         let figure = sum[..at].rfind(|c: char| !c.is_ascii_digit() && c != '.' && c != ' ');
         let sign = figure.filter(|sign| matches!(sum.as_bytes()[*sign], b'+' | b'-'));
         let Some(sign) = sign else {
@@ -134,6 +162,8 @@ fn with_percents(sum: &str) -> String {
         }
         let done = format!("(({first}) * (1 {} {percent} / 100))", &sum[sign..=sign]);
         let done = [&sum[..start], &done].concat();
+        // Go on after the part that was just rewritten, so it is not read
+        // twice.
         from = done.len();
         sum = done + &sum[at + 1..];
     }
@@ -141,7 +171,8 @@ fn with_percents(sum: &str) -> String {
     sum.replace("% of ", "/100*").replace('%', "/100")
 }
 
-/// Two places are enough, and none when it is whole.
+/// Returns the number with two places, or six when it is very small, and
+/// without zeros at the end. A whole number has no places.
 fn short(value: f64) -> String {
     let text = match value.abs() < 0.01 && value != 0.0 {
         true => format!("{value:.6}"),
@@ -150,7 +181,12 @@ fn short(value: f64) -> String {
     text.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
-/// Packages that nobody starts: parts, sources and manuals.
+// ============================================================================
+// Internal Helpers: Programs
+// ============================================================================
+
+/// Whether a package is a program that someone could start. Going by the
+/// name, it is not when it is a part, a source or a manual.
 fn is_a_program(name: &str) -> bool {
     let parts = [
         "lib", "qml", "gir1.2-", "python3-", "golang-", "node-", "ruby-", "r-cran-", "fonts-",
@@ -179,7 +215,8 @@ struct Known {
     to_be_had: Vec<String>,
 }
 
-/// "Photos" and "photo", "scan" and "scanner".
+/// Whether one word begins with the other, like "photo" and "photos" or "scan"
+/// and "scanner". A short word of up to three letters has to be the same.
 fn akin(one: &str, other: &str) -> bool {
     let (short, long) = match one.len() < other.len() {
         true => (one, other),
@@ -194,7 +231,8 @@ const ANY_PROGRAM: &[&str] = &[
     "software", "app", "tool", "file", "files",
 ];
 
-/// Whether a program says of itself that it is for this.
+/// Whether a program says of itself that it is for one of these words, in its
+/// name, keywords or categories.
 fn is_for(app: &App, words: &[String]) -> bool {
     let says = [&app.name, &app.generic_name].into_iter();
     let says = says.chain(&app.keywords).chain(&app.categories);
@@ -203,7 +241,11 @@ fn is_for(app: &App, words: &[String]) -> bool {
         .any(|says| words.iter().any(|word| akin(word, &says)))
 }
 
-/// The names in "gimp, KeePassXC and `krita`", as Ubuntu writes them.
+/// Reads the package names in "gimp, KeePassXC and `krita`", in small letters
+/// as Ubuntu writes them.
+///
+/// Only names of letters, digits and "-+." get through. They go into a
+/// command later, so anything else that a model wrote is dropped.
 fn package_names(line: &str) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for name in line.split([',', '\n', ';']) {
@@ -218,10 +260,17 @@ fn package_names(line: &str) -> Vec<String> {
     names
 }
 
+// ============================================================================
+// Integration Points: Asking the Model and Ubuntu
+// ============================================================================
+
 impl Assistant {
     /// What people use for this, best first, with what Ubuntu says about each.
     /// The model knows those better than any search by words, and it also
     /// makes some up, so only what Ubuntu really has is left.
+    ///
+    /// `ask` is what the programs are wanted for. Each line that comes back is
+    /// the name of a package and what it is, as apt-cache prints it.
     fn well_known_for(&mut self, ask: &str) -> Vec<String> {
         let question = Question {
             task: Task::Chat,
@@ -240,6 +289,8 @@ impl Assistant {
         if names.is_empty() {
             return Vec::new();
         }
+        // A dot and a plus mean something in a search pattern, so they get a
+        // backslash.
         let any_of = names.join("|").replace('.', "\\.").replace('+', "\\+");
         let there = self.look_up(&format!("apt-cache search --names-only '^({any_of})$'"));
         let says = |name: &String| {
@@ -249,7 +300,7 @@ impl Assistant {
         names.iter().filter_map(says).map(str::to_string).collect()
     }
 
-    /// Which of these packages are here already.
+    /// Returns those of these packages that are installed already.
     fn already_installed(&self, packages: &[String]) -> Vec<String> {
         if packages.is_empty() {
             return Vec::new();
@@ -265,8 +316,12 @@ impl Assistant {
             .collect()
     }
 
-    /// Programs for something: those here that are made for it, and what
-    /// Ubuntu has.
+    /// Describes the programs for something: those here that are made for it,
+    /// and what Ubuntu has.
+    ///
+    /// `words` are searched for, and `ask` is what the model is asked with.
+    /// The names that were found are also added to `known`. Returns the text
+    /// for the model.
     fn programs_for(&mut self, words: &str, ask: &str, known: &mut Known) -> String {
         let well_known = self.well_known_for(ask);
         let words: Vec<String> = words
@@ -280,8 +335,8 @@ impl Assistant {
             })
             .collect();
         let mut apps = (self.parts.apps)();
-        // The others would only be taken for it.
-        // "Editor" alone doesn't make it one for photos.
+        // "Editor" alone doesn't make it one for photos. So the words that any
+        // program may use only count when there are no others.
         let telling: Vec<String> = words
             .iter()
             .filter(|word| !ANY_PROGRAM.contains(&word.as_str()))
@@ -339,6 +394,8 @@ impl Assistant {
                 let named = words.iter().any(|word| name.contains(word.as_str()));
                 // "Audio editor" comes before "audio tag editor".
                 let as_one = line.to_lowercase().contains(&words.join(" "));
+                // Sorted by false before true: the words together, then a word
+                // in the name, then the shortest line.
                 (!as_one, !named, line.len())
             });
             for line in lines {
@@ -378,12 +435,18 @@ impl Assistant {
         )
     }
 
-    /// The same for whoever can call it: what is here, and what could be had.
+    // ============================================================================
+    // Public API
+    // ============================================================================
+
+    /// Tells what is here for a `job` and what could be installed, as text for
+    /// whoever can call this as a tool.
     pub(super) fn programs_in_words(&mut self, job: &str) -> String {
         self.programs_for(job, job, &mut Known::default())
     }
 
-    /// "Show me how": each step by itself, with room between them.
+    /// Answers "show me how" with each step of the last sum, with room between
+    /// them. Returns None if `text` asks something else or no sum is kept.
     pub(super) fn how_it_was_worked_out(&self, text: &str) -> Option<Reply> {
         let last = self.last_worked.as_ref()?;
         let asks = text.trim().trim_end_matches(['?', '.', '!']).to_lowercase();
@@ -406,16 +469,22 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Names are read in any spelling, and anything that is no name is dropped.
     #[test]
     fn package_names_are_read_from_a_line() {
         let line = "gimp, KeePassXC, `krita`, g++, $(rm x), a b.";
         assert_eq!(package_names(line), ["gimp", "keepassxc", "krita", "g++"]);
     }
 
+    /// Sums, percents and days come out right, and what is no sum gives None.
     #[test]
     fn sums_are_worked_out_and_so_are_days() {
         for (sum, comes_to) in [
@@ -439,3 +508,5 @@ mod tests {
         assert_eq!(worked_out("1 / 0"), None);
     }
 }
+
+// END OF FILE

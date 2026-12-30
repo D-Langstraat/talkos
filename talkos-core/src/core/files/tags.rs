@@ -1,17 +1,35 @@
-//! What a song or film says about itself: its title and album, and how it is
-//! packed. Only the first piece of a file is read.
+// ============================================================================
+// File: talkos-core/src/core/files/tags.rs
+// Module: Media Tags
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Reads what a song or film says about itself: its title and album, and how
+// it is packed.
+//
+//   - Used by: the media search (`media.rs`) for files that have no title in
+//     their name, and the player, to know if more codecs are needed.
+//   - Limits: only the first piece of a file is read. A title that comes
+//     after a big cover picture is not found.
+//   - Formats: ID3 (MP3), Matroska (MKV, WebM), MP4, and the comments of
+//     FLAC, Ogg and Opus. A format that is not known gives empty tags.
+// ============================================================================
 
 use std::io::Read;
 use std::path::Path;
 
+// How many bytes are read from a file. Tags usually stand at the start.
 const PIECE: u64 = 96 * 1024;
 
+/// A text is empty when the file does not have it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Tags {
     pub title: String,
     pub album: String,
 }
 
+/// Returns the first PIECE bytes of a file, or fewer if it is shorter. It is
+/// empty if the file can not be read.
 fn first_piece(path: &Path) -> Vec<u8> {
     let mut piece = Vec::new();
     if let Ok(file) = std::fs::File::open(path) {
@@ -20,10 +38,14 @@ fn first_piece(path: &Path) -> Vec<u8> {
     piece
 }
 
+/// Returns the title and album that the file at `path` carries. Both are empty
+/// if there are none.
 pub fn of(path: &Path) -> Tags {
     read(&first_piece(path))
 }
 
+/// Finds the tags in the first bytes of a file. The bytes at the start show
+/// which format it is, so the ending of the name does not matter.
 fn read(piece: &[u8]) -> Tags {
     let tags = if piece.starts_with(b"ID3") {
         id3(piece)
@@ -50,7 +72,10 @@ fn read(piece: &[u8]) -> Tags {
     }
 }
 
-/// "Track 7" says no more than its number.
+/// Cleans up a title or an album, and returns "" for one that says nothing.
+///
+/// "Track 7" says no more than its number. A text of over 200 letters is no
+/// title either.
 fn tidy(text: &str) -> String {
     let text = text.trim_matches(|c: char| c == '\0' || c.is_whitespace());
     let low = text.to_lowercase();
@@ -64,10 +89,13 @@ fn tidy(text: &str) -> String {
     }
 }
 
+/// Reads bytes as one number, with the biggest part first (big endian).
 fn number(bytes: &[u8]) -> usize {
     bytes.iter().fold(0, |n, b| n << 8 | usize::from(*b))
 }
 
+/// Reads the frames of an ID3 tag, as MP3 files have. A frame is a short name,
+/// a size and a text.
 fn id3(piece: &[u8]) -> Tags {
     let version = piece.get(3).copied().unwrap_or(4);
     // The oldest kind has shorter names and sizes.
@@ -75,6 +103,8 @@ fn id3(piece: &[u8]) -> Tags {
     let mut tags = Tags::default();
     let mut at = 10;
     while let Some(frame) = piece.get(at..at + head) {
+        // Version 4 uses only 7 bits of each byte for the size, so that a size
+        // never looks like the start of music. The others use all 8.
         let size = match version {
             2 => number(&frame[3..6]),
             4 => frame[4..8]
@@ -98,6 +128,8 @@ fn id3(piece: &[u8]) -> Tags {
     tags
 }
 
+/// Returns the text of an ID3 frame. Its first byte says how the letters are
+/// written: 0 is Latin-1, 3 is UTF-8, and 1 and 2 are UTF-16.
 fn id3_text(body: &[u8]) -> String {
     let Some((kind, text)) = body.split_first() else {
         return String::new();
@@ -106,8 +138,13 @@ fn id3_text(body: &[u8]) -> String {
         0 => text.iter().map(|b| char::from(*b)).collect(),
         3 => String::from_utf8_lossy(text).into_owned(),
         _ => {
+            // UTF-16 has two bytes for a letter, in either order. The mark at
+            // the start (0xfeff) says which. Without a mark, kind 2 means the
+            // big byte comes first.
             let big = *kind == 2 || text.starts_with(&[0xfe, 0xff]);
             let units: Vec<u16> = text
+                // `as_chunks` cuts the bytes into pairs. `.0` leaves out a
+                // single byte that may be left at the end.
                 .as_chunks::<2>()
                 .0
                 .iter()
@@ -122,17 +159,23 @@ fn id3_text(body: &[u8]) -> String {
     }
 }
 
+/// Returns where `what` first stands in `piece`, or `None`. Capital letters do
+/// not matter.
 fn place_of(piece: &[u8], what: &[u8]) -> Option<usize> {
     piece
         .windows(what.len())
         .position(|w| w.eq_ignore_ascii_case(what))
 }
 
+/// Returns the title of a Matroska file. The bytes 7b a9 are the name of the
+/// title field in that format.
 fn matroska_title(piece: &[u8]) -> String {
     let Some(at) = place_of(piece, &[0x7b, 0xa9]) else {
         return String::new();
     };
     let size = match piece.get(at + 2) {
+        // If the top bit is set, the size fits in this one byte. Longer titles
+        // use more bytes, and those are not read.
         Some(b) if b & 0x80 != 0 => usize::from(b & 0x7f),
         _ => return String::new(),
     };
@@ -143,6 +186,8 @@ fn matroska_title(piece: &[u8]) -> String {
         .to_string()
 }
 
+/// Returns the text of an MP4 field with this four-letter `name`, or "" if it
+/// is not there.
 fn atom(piece: &[u8], name: &[u8]) -> String {
     let Some(at) = place_of(piece, name) else {
         return String::new();
@@ -158,10 +203,14 @@ fn atom(piece: &[u8], name: &[u8]) -> String {
         .unwrap_or_default()
 }
 
+/// Returns the text behind `name` (like "title=") in a FLAC, Ogg or Opus
+/// comment, or "".
 fn comment(piece: &[u8], name: &[u8]) -> String {
     let Some(at) = place_of(piece, name).filter(|at| *at >= 4) else {
         return String::new();
     };
+    // The four bytes before the name hold the length of name and text together,
+    // with the smallest part first (little endian). `rev` turns them around.
     let size = piece[at - 4..at]
         .iter()
         .rev()
@@ -174,6 +223,9 @@ fn comment(piece: &[u8], name: &[u8]) -> String {
 
 /// Whether this is packed in a way that Ubuntu's own players can't open until
 /// more is installed.
+///
+/// For most files the ending decides. An MKV can hold anything, so there the
+/// names of the codecs are looked for inside.
 pub fn needs_more_codecs(path: &Path) -> bool {
     let ending = path
         .extension()
@@ -205,6 +257,8 @@ pub fn needs_more_codecs(path: &Path) -> bool {
 mod tests {
     use super::*;
 
+    /// Reads a title from each of the formats, and nothing from a file that is
+    /// none of them.
     #[test]
     fn a_song_says_what_it_is_called() {
         let mut mp3 = b"ID3\x03\0\0\0\0\0\x40TIT2\0\0\0\x0c\0\0\0Paper Boats".to_vec();
@@ -229,3 +283,5 @@ mod tests {
         assert_eq!(tidy("Track 07"), "");
     }
 }
+
+// END OF FILE

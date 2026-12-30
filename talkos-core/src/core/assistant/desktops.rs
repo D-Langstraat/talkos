@@ -1,10 +1,24 @@
-//! The desktops as one thing that Paco knows: how many, what each is called,
-//! what is on it and which one they look at. It's read from the desktop at the
-//! moment it's needed, and every answer and every deed goes by that.
-//!
-//! A desktop keeps its number wherever it stands, and may have a name. Making,
-//! naming, moving and closing one goes through TalkOS's part of the desktop.
-//! No window ever closes by it.
+// ============================================================================
+// File: talkos-core/src/core/assistant/desktops.rs
+// Module: Desktops (assistant)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Knows the desktops as one thing: how many, what each is called, what is on
+// it and which one they look at.
+//
+//   - Always fresh: it's read from the desktop at the moment it's needed,
+//     and every answer and every deed goes by that.
+//   - Numbers: a desktop keeps its number wherever it stands, and may have
+//     a name.
+//   - How it fits in: `desktop_words` reads the sentence into a Deed, and
+//     this file carries it out. Making, naming, moving and closing one goes
+//     through TalkOS's part of the desktop, a shell extension.
+//   - Safe: no window ever closes by it. What was on a desktop that closes
+//     moves over to the one beside it.
+//   - Limits: an older extension that still runs until the next sign-in can
+//     list desktops and open things there, and not change them.
+// ============================================================================
 
 use super::desktop_words::{self, Deed, Half, Spot, Which};
 use super::engine::{Assistant, OnProgress, Pending, Session};
@@ -21,12 +35,25 @@ type Said<T> = Result<T, Box<Reply>>;
 /// How long "it" can be the desktop that was talked about, in questions.
 const STILL_THAT_ONE: usize = 2;
 
-/// Text for the desktop, so that a name like "3" or "'x'" stays what it is.
+// ============================================================================
+// Internal Helpers: Talking to the Desktop
+// ============================================================================
+
+/// Returns `said` as one quoted text for the desktop, so that a name like "3"
+/// or "'x'" stays what it is.
+///
+/// There are two layers of quotes: the inner one for the desktop and the outer
+/// one for Bash.
 fn as_text(said: &str) -> String {
     let inside = said.replace('\\', r"\\").replace('\'', r"\'");
     quote(&format!("'{inside}'"))
 }
 
+/// Returns the command that changes a desktop.
+///
+/// `what` is the kind of change, like "rename" or "close", `which` the number
+/// of the desktop, and `value` what the change needs, or nothing. `go` says
+/// whether to show that desktop afterwards.
 fn change(what: &str, which: u32, value: &str, go: bool) -> String {
     let which = as_text(&which.to_string());
     call(
@@ -35,8 +62,8 @@ fn change(what: &str, which: u32, value: &str, go: bool) -> String {
     )
 }
 
-/// "(uint32 3,)"
-/// Which half the first or the second app gets.
+/// Returns the word for the place on the screen that an app gets. `nth` counts
+/// the apps from 0, and matters only when two share the screen.
 fn side_of(half: Half, nth: usize) -> &'static str {
     match half {
         Half::Left => "left",
@@ -47,24 +74,33 @@ fn side_of(half: Half, nth: usize) -> &'static str {
     }
 }
 
+/// Returns the last number in an answer of the desktop, or 0 without one. The
+/// answer looks like "(uint32 3,)", so the 32 in the name of the type is left
+/// out.
 fn number_in(out: &str) -> u32 {
     let mut numbers = out.rsplit(|c: char| !c.is_ascii_digit());
     let last = numbers.find(|n| !n.is_empty() && *n != "32");
     last.and_then(|n| n.parse().ok()).unwrap_or(0)
 }
 
+// ============================================================================
+// Integration Points: What the Desktop Told
+// ============================================================================
+
 impl Desktop {
-    /// All that are in use, from left to right. The empty one that always
+    /// Returns all that are in use, from left to right. The empty one that always
     /// waits at the end isn't.
     fn in_use(&self) -> impl Iterator<Item = &Space> {
         self.spaces.iter().filter(|space| !space.spare)
     }
 
+    /// Returns the desktop with this number, or None.
     fn space(&self, number: u32) -> Option<&Space> {
         self.spaces.iter().find(|space| space.number == number)
     }
 
-    /// "School", or "desktop 3".
+    /// Returns what to call the desktop with this number: "School", or
+    /// "desktop 3" if it has no name.
     pub(super) fn called(&self, number: u32) -> String {
         match self.space(number).map(|space| space.name.as_str()) {
             Some(name) if !name.is_empty() => name.to_string(),
@@ -72,12 +108,15 @@ impl Desktop {
         }
     }
 
+    /// Returns the windows on one desktop, without those that are shown on all
+    /// of them.
     fn windows_on(&self, number: u32) -> impl Iterator<Item = &Open> {
         let there = move |w: &&Open| w.desktop == number && !w.everywhere;
         self.windows.iter().filter(there)
     }
 
-    /// "Smart Terminal, Firefox, Files".
+    /// Returns what is on a desktop as a list for a sentence: "Smart Terminal,
+    /// Firefox, Files". Each app is named once.
     fn what_is_on(&self, space: &Space) -> String {
         let mut names: Vec<String> = Vec::new();
         if space.home {
@@ -94,7 +133,8 @@ impl Desktop {
         }
     }
 
-    /// One line that says all of one, and a press goes there.
+    /// Returns a button with one line that says all of one desktop. A press on it
+    /// does what `to_do` says, such as "go to" or "close".
     fn line(&self, space: &Space, to_do: &str) -> Choice {
         let what = self.what_is_on(space);
         let number = t!("desktops.by_number", number = space.number);
@@ -114,6 +154,8 @@ impl Desktop {
         Choice::new(label, format!("{to_do} desktop {}", space.number))
     }
 
+    /// Returns an answer with one button for each desktop in use. For anything
+    /// but "go to" it is a question.
     fn lines(&self, says: String, to_do: &str) -> Reply {
         let mut reply = match to_do {
             "go to" => Reply::say(says),
@@ -123,7 +165,9 @@ impl Desktop {
         reply
     }
 
-    /// The one beside it, by the place where they stand.
+    /// Returns the number of the desktop `step` places further to the right, or to
+    /// the left if `step` is below 0. It goes by the place where they stand. None
+    /// at the end of the row.
     fn beside(&self, number: u32, step: i64) -> Option<u32> {
         let all: Vec<u32> = self.in_use().map(|space| space.number).collect();
         let at = all.iter().position(|n| *n == number)? as i64;
@@ -133,11 +177,21 @@ impl Desktop {
     }
 }
 
+/// The setting for whether web pages have a desktop of their own.
 const WEB_APART: &str = "org.talkos.desktop web-apart";
+/// The setting for whether an empty desktop waits at the end.
 const SPARE: &str = "org.talkos.desktop spare-desktop";
 
+// ============================================================================
+// Integration Points: The Assistant
+// ============================================================================
+
 impl Assistant {
-    /// Something about the desktops, or `None` when it's about something else.
+    /// Answers something about the desktops, or returns None when `text` is about
+    /// something else.
+    ///
+    /// `session` keeps a question that is still open, and `progress` hears about
+    /// an app that starts.
     pub(super) fn desktops(
         &mut self,
         session: &mut Session,
@@ -169,6 +223,8 @@ impl Assistant {
         // A name like "Desktop" says nothing by itself: every one is one.
         let mut names = self.desktop_names.clone().unwrap_or_default();
         names.retain(|name| !desktop_words::is_space(&name.to_lowercase()));
+        // "My usual desktop" is turned into "desktop 2" first, so that the
+        // reader of sentences only has to know numbers and names.
         let meant = match desktop_words::what_it_is_for(text) {
             Some((role, from, to)) => self.desktops_now().and_then(|now| {
                 let one = now
@@ -213,7 +269,8 @@ impl Assistant {
         })
     }
 
-    /// Fresh from the desktop, and what they are called for the next sentence.
+    /// Reads the desktops fresh, and keeps their names for the next sentence. None
+    /// if the desktop doesn't answer.
     fn desktops_now(&mut self) -> Option<Desktop> {
         let now = self.desktop_now()?;
         let names = now.spaces.iter().map(|space| space.name.clone());
@@ -221,6 +278,8 @@ impl Assistant {
         Some(now)
     }
 
+    /// Carries out one understood wish on the desktops as they are `now`. The
+    /// error is not a failure of the program but the answer to give instead.
     fn with_desktops(
         &mut self,
         session: &mut Session,
@@ -300,8 +359,11 @@ impl Assistant {
         })
     }
 
-    /// Which desktop web pages open on, which one has everything else, and
-    /// which one is his.
+    /// Sets what a desktop is for: which one web pages open on, which one has
+    /// everything else, and which one is his.
+    ///
+    /// `role` is "web", "work" or "paco". Without `which`, the web gets no desktop
+    /// of its own. This works only while TalkOS has a desktop to itself.
     fn is_for(&mut self, now: &Desktop, which: Option<&Which>, role: &str) -> Said<Reply> {
         if !now.own {
             return Err(Box::new(
@@ -332,7 +394,7 @@ impl Assistant {
         Ok(self.desktops_changed(says, vec![back]))
     }
 
-    /// The web on a desktop of its own, or on the usual one beside their work.
+    /// Puts the web on a desktop of its own, or on the usual one beside their work.
     fn web_apart(&mut self, apart: bool) -> Reply {
         let set = |apart: bool| format!("gsettings set {WEB_APART} {apart}");
         let says = match apart {
@@ -350,7 +412,8 @@ impl Assistant {
         self.desktops_changed(says.to_string(), vec![set(!apart)])
     }
 
-    /// The empty one at the end that Ubuntu keeps, beside a desktop of his own.
+    /// Switches the empty desktop at the end on or off, the one that Ubuntu keeps.
+    /// This works only while TalkOS has a desktop to itself.
     fn one_ready(&mut self, now: &Desktop, yes: bool) -> Reply {
         if !now.own {
             // As a window among others, all of that is Ubuntu's.
@@ -372,6 +435,8 @@ impl Assistant {
         self.desktops_changed(says.to_string(), vec![set(!yes)])
     }
 
+    /// Asks the desktop for a change. Returns the number of the desktop that it
+    /// was about, or 0 if it didn't work. The parameters are those of `change`.
     fn change_desktops(&self, what: &str, which: u32, value: &str, go: bool) -> u32 {
         let outcome = self.run_quietly(&change(what, which, value, go));
         match outcome.success() {
@@ -380,23 +445,30 @@ impl Assistant {
         }
     }
 
+    /// Answers with `says` and writes down the commands that take the change
+    /// back.
     fn desktops_changed(&mut self, says: String, undo: Vec<String>) -> Reply {
         self.remember_change(&says, t!("desktops.about").into(), Vec::new(), undo)
     }
 
+    /// Returns the answer for a desktop that isn't there, with those that are.
     fn none_like_that(&self, now: &Desktop) -> Reply {
         let mut reply = now.lines(t!("desktops.no_such_one").to_string(), "go to");
         reply.ok = false;
         reply
     }
 
+    /// Shows the desktop with this number, and remembers it as the one that was
+    /// talked about.
     pub(super) fn go_to_desktop(&mut self, number: u32) -> Reply {
         self.desktop_talk = Some((number, self.asked_so_far));
         self.place(super::place::Place::WorkspaceNumber(number))
     }
 
-    /// The number of the one that is meant, or what to say when there is none
-    /// or it isn't clear.
+    /// Returns the number of the desktop that is meant. If there is none or it
+    /// isn't clear, the error holds what to say.
+    ///
+    /// `to_do` is what a press on one of the offered desktops will do.
     fn which_desktop(&self, now: &Desktop, which: &Which, to_do: &str) -> Said<u32> {
         let last = self.desktop_talk.map(|(number, _)| number);
         let all: Vec<u32> = now.in_use().map(|space| space.number).collect();
@@ -432,6 +504,8 @@ impl Assistant {
             .ok_or_else(|| Box::new(self.none_like_that(now)))
     }
 
+    /// Answers on which desktops the app called `said` has a window, with a
+    /// button to go to the first.
     fn where_an_app_is(&mut self, now: &Desktop, said: &str) -> Reply {
         let app = match apps::find(&(self.parts.apps)(), said) {
             Found::One(app) => app.name,
@@ -454,7 +528,8 @@ impl Assistant {
         }
     }
 
-    /// The words that the desktop knows for a place.
+    /// Returns the words that the desktop knows for a place, like "after 2". If the
+    /// place names a desktop that isn't there, the error holds what to say.
     fn place_of(&self, now: &Desktop, spot: &Spot) -> Said<String> {
         let number = |which: &Which| match which {
             Which::Unsaid => Ok(now.here),
@@ -474,6 +549,8 @@ impl Assistant {
         })
     }
 
+    /// Makes `count` new desktops at `spot`, with or without a name, and
+    /// answers where they are. A name that is taken already makes none.
     fn make_desktops(
         &mut self,
         now: &Desktop,
@@ -542,6 +619,7 @@ impl Assistant {
         ))
     }
 
+    /// Makes one desktop and returns its number, or 0 if that didn't work.
     fn make_one(&self, place: &str, name: &str, go: bool) -> u32 {
         let command = call(
             "Desktops",
@@ -554,6 +632,8 @@ impl Assistant {
         }
     }
 
+    /// Names a desktop after they were asked what to call it. `said` is their
+    /// answer, and small words like "call it" in front are left out.
     pub(super) fn name_desktop_as_said(&mut self, number: u32, said: &str) -> Reply {
         let said = said.trim().trim_matches(['"', '.', '\'']);
         let said = ["call it ", "name it ", "to "]
@@ -573,6 +653,8 @@ impl Assistant {
         }
     }
 
+    /// Gives the desktop with this number a new name. Two can't have the same
+    /// one.
     fn name_desktop(&mut self, now: &Desktop, number: u32, name: &str) -> Reply {
         let same = |space: &&Space| space.name.eq_ignore_ascii_case(name);
         if now
@@ -596,6 +678,9 @@ impl Assistant {
         self.desktops_changed(says, vec![change("rename", number, before, false)])
     }
 
+    /// Closes a desktop and says where its windows went. The last one that is
+    /// left can't be closed. To undo it, a new one is made in the same place
+    /// and the windows are sent back.
     fn close_desktop(&mut self, now: &Desktop, number: u32) -> Reply {
         let moved: Vec<u64> = now.windows_on(number).map(|w| w.id).collect();
         let beside = now.beside(number, -1).or_else(|| now.beside(number, 1));
@@ -632,6 +717,8 @@ impl Assistant {
         self.desktops_changed(says, undo)
     }
 
+    /// Closes every desktop without a window, except the one they look at and
+    /// the one of TalkOS.
     fn close_empty_desktops(&mut self, now: &Desktop) -> Reply {
         let empty: Vec<&Space> = now
             .in_use()
@@ -655,6 +742,8 @@ impl Assistant {
         }
     }
 
+    /// Moves a desktop to another place in the row, or says that it can't go
+    /// further.
     fn move_desktop(&mut self, now: &Desktop, number: u32, spot: Spot) -> Said<Reply> {
         // "To the left" is one further to the left than it is now.
         let own = |which: &Which| self.which_desktop(now, which, "go to").ok() == Some(number);
@@ -679,7 +768,8 @@ impl Assistant {
         Ok(self.desktops_changed(t!("desktops.moved").to_string(), undo))
     }
 
-    /// The name of the app, or of the folder, that is called this.
+    /// Returns the name of the app, or of the folder, that is called this. None if
+    /// there is neither.
     fn opens_by_name(&self, now: &Desktop, said: &str) -> Option<String> {
         let open = now
             .windows
@@ -700,6 +790,12 @@ impl Assistant {
         }
     }
 
+    /// Opens each thing in `what` on the desktop that `on` names, on a half of
+    /// the screen if they said so.
+    ///
+    /// What is open already is moved there. `go` says whether to show that
+    /// desktop, and without it their setting decides. If something can't be
+    /// opened, the answer about that comes back as the error.
     fn open_on_a_desktop(
         &mut self,
         session: &mut Session,
@@ -731,6 +827,7 @@ impl Assistant {
         }
         let mut undo = Vec::new();
         let mut names = Vec::new();
+        // Whether something is still on its way when the answer is given.
         let mut late = false;
         for (nth, one) in what.iter().enumerate() {
             let name = self.opens_by_name(now, one).unwrap_or_else(|| one.clone());
@@ -819,7 +916,8 @@ impl Assistant {
         })
     }
 
-    /// Whether they come along when something opens on another desktop.
+    /// Saves whether they come along when something opens on another desktop, and
+    /// says so.
     fn go_along(&mut self, yes: bool) -> Reply {
         let mut settings = self.settings.clone();
         settings.window.stays_when_opening = !yes;
@@ -837,8 +935,11 @@ impl Assistant {
     }
 }
 
+/// Returns `name` with its first letter as a capital.
 fn capital(name: &str) -> String {
     let mut chars = name.chars();
     let first = chars.next().unwrap_or_default();
     first.to_uppercase().chain(chars).collect()
 }
+
+// END OF FILE

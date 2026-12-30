@@ -1,8 +1,20 @@
-//! "Free up some disk space, but nothing from the last month."
-//!
-//! Says how much would go and what it is, and waits for one yes. What goes is
-//! what a computer collects by itself, and what is in the trash already.
-//! People's own files are never on the list.
+// ============================================================================
+// File: talkos-core/src/core/assistant/room.rs
+// Module: Room (freeing disk space)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Answers "Free up some disk space, but nothing from the last month".
+//
+//   - One question: it says how much would go and what it is, and waits for
+//     one yes.
+//   - What goes: only what a computer collects by itself, and what is in the
+//     trash already. People's own files are never on the list.
+//   - A limit in time is a promise. Where the age of something is not known,
+//     it stays.
+//   - How it fits: everyday.rs calls understand(), the engine make_room().
+//     After the yes it runs the plan and calls more_room() for the result.
+// ============================================================================
 
 use super::engine::{ask_permission, Assistant, OnProgress, Pending, Session};
 use super::reply::{Progress, Reply};
@@ -14,6 +26,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
+/// One day, for counting back.
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// What a program stored and didn't touch for so many days, it can do without.
 const UNTOUCHED: u32 = 30;
@@ -30,12 +43,23 @@ pub type Keep = Option<u32>;
 /// Something that can go.
 #[derive(Debug, PartialEq)]
 struct Goes {
+    /// What it is, in words for the list.
     what: String,
+    /// How much room it takes.
     bytes: u64,
+    /// What removes it.
     command: String,
 }
 
-/// "my disk is full", "make some room but keep everything from this week"
+// ============================================================================
+// Public API
+// ============================================================================
+
+/// Finds out whether `said` asks for free room on the disk.
+///
+/// None means that it is about something else. Else it is how much has to
+/// stay: "my disk is full" has no limit, and "make some room but keep
+/// everything from this week" gives 7 days.
 pub fn understand(said: &str) -> Option<Keep> {
     let words: Vec<&str> = said
         .split_whitespace()
@@ -54,6 +78,7 @@ pub fn understand(said: &str) -> Option<Keep> {
     // Near it: "I don't need it now, and it's taking up space" asks for none.
     let is = |word: &str, any: &[&str]| any.contains(&word);
     let makes = words.iter().enumerate().any(|(at, word)| {
+        // From four words before the verb to six behind it.
         let near = &words[at.saturating_sub(4)..words.len().min(at + 7)];
         is(
             word,
@@ -89,7 +114,13 @@ pub fn understand(said: &str) -> Option<Keep> {
     Some(limit(&words))
 }
 
+// ============================================================================
+// Internal Helpers
+// ============================================================================
+
 /// "nothing from the last two weeks" is 14 days, "older than a year" 365.
+///
+/// `words` is the sentence. None when no time is named.
 fn limit(words: &[&str]) -> Keep {
     let at = words.iter().position(|w| {
         [
@@ -104,6 +135,7 @@ fn limit(words: &[&str]) -> Keep {
             "three" | "few" => 3,
             "four" => 4,
             "six" => 6,
+            // A word that is no number keeps the count that was there.
             _ => word.parse().unwrap_or(count),
         };
         let days = match word.trim_end_matches('s') {
@@ -130,7 +162,11 @@ enum Since {
 
 /// Every file in a folder that is older than this, as bytes. A link counts as
 /// itself, never as what it points to.
+///
+/// `age` is how old a file has to be, and `since` says what counts as its age.
 fn older_than(folder: &Path, age: Duration, since: Since) -> u64 {
+    // A time before the start of the clock can not be reached, so nothing is
+    // that old.
     let Some(before) = SystemTime::now().checked_sub(age) else {
         return 0;
     };
@@ -150,6 +186,9 @@ fn older_than(folder: &Path, age: Duration, since: Since) -> u64 {
             Since::Written => old(about.modified()),
             Since::Used => old(about.modified()) && old(about.accessed()),
             Since::Here => {
+                // ctime is when the file was last changed or put here. It is
+                // never set to an older time by the one who writes the file,
+                // unlike the time of the last change.
                 let came = u64::try_from(about.ctime()).unwrap_or(0);
                 old(Ok(SystemTime::UNIX_EPOCH + Duration::from_secs(came)))
             }
@@ -161,10 +200,13 @@ fn older_than(folder: &Path, age: Duration, since: Since) -> u64 {
     bytes
 }
 
+/// The bytes of everything in `path`, whatever its age.
 fn all_in(path: &Path) -> u64 {
     older_than(path, Duration::ZERO, Since::Written)
 }
 
+/// What the trash of `home` can give, without what was thrown away within the
+/// last `keep` days. None when there is nothing for it.
 fn from_the_trash(home: &Path, keep: Keep) -> Option<Goes> {
     let trash = home.join(".local/share/Trash");
     let mut names = Vec::new();
@@ -179,6 +221,8 @@ fn from_the_trash(home: &Path, keep: Keep) -> Option<Goes> {
             .and_then(|about| about.modified())
             .ok()
             .and_then(|when| when.elapsed().ok());
+        // Without a limit everything goes. With one, a thing whose age is not
+        // known stays.
         let old = keep.is_none_or(|days| age.is_some_and(|age| age > DAY * days));
         if !old || names.len() >= NAMES && keep.is_some() {
             everything = false;
@@ -216,11 +260,15 @@ fn from_the_trash(home: &Path, keep: Keep) -> Option<Goes> {
     })
 }
 
+/// What programs stored and did not use for a while. A limit of the user can
+/// only make that time longer.
 fn from_the_cache(home: &Path, keep: Keep) -> Goes {
     let days = keep.unwrap_or(UNTOUCHED).max(UNTOUCHED);
     let cache = home.join(".cache");
     Goes {
         what: "copies that programs made to be faster and no longer use".into(),
+        // One day more, because find counts only full days: +30 begins at 31
+        // days.
         bytes: older_than(&cache, DAY * (days + 1), Since::Used),
         command: format!(
             "find {} -type f -mtime +{days} -atime +{days} -delete",
@@ -229,6 +277,8 @@ fn from_the_cache(home: &Path, keep: Keep) -> Goes {
     }
 }
 
+/// What the system can do without: installers and old logs.
+///
 /// `root` is where the system is, which is only somewhere else in a test.
 fn from_the_system(root: &Path, keep: Keep) -> Vec<Goes> {
     let packages = root.join("var/cache/apt/archives");
@@ -258,6 +308,9 @@ fn from_the_system(root: &Path, keep: Keep) -> Vec<Goes> {
 }
 
 /// Versions of a snap that were replaced and are only kept in case.
+///
+/// `list` is what "snap list --all" says. Each line has the name, the version
+/// and the revision in front, and "disabled" for one that is not used.
 fn old_snaps(list: &str, root: &Path, keep: Keep) -> Vec<Goes> {
     let mut found = Vec::new();
     for line in list.lines().filter(|line| line.contains("disabled")) {
@@ -284,6 +337,7 @@ fn old_snaps(list: &str, root: &Path, keep: Keep) -> Vec<Goes> {
     found
 }
 
+/// The limit in words, for the end of "the ...": "last week".
 fn in_days(days: u32) -> String {
     match days {
         1 => "last day".into(),
@@ -294,7 +348,16 @@ fn in_days(days: u32) -> String {
     }
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 impl Assistant {
+    /// Looks for everything that can go and asks once about all of it.
+    ///
+    /// `keep` is the limit in days. `progress` shows that it is looking. When
+    /// there is too little to gain, the reply says so and offers other ways.
+    /// Nothing is deleted before the yes.
     pub(super) fn make_room(
         &mut self,
         session: &mut Session,
@@ -350,12 +413,15 @@ impl Assistant {
             .collect();
         let mut commands: Vec<String> = all.iter().map(|goes| goes.command.clone()).collect();
         // A wrong password stops the rest, so what needs none goes first.
+        // False sorts before true, so the commands with sudo move to the end.
         commands.sort_by_key(|command| command.starts_with("sudo "));
         let plan = Plan::new(t!("room.free", bytes = human_size(bytes)), commands.clone());
         let promise = match keep {
             Some(days) => t!("room.nothing_from_the_goes_and_none", days = in_days(days)),
             None => t!("room.none_of_your_own_files_go").into(),
         };
+        // The free room of this moment goes along, so more_room() can tell
+        // later what it gave.
         session.pending = Some(Pending::Room(plan.clone(), self.room_left()));
         more(
             ask_permission(
@@ -373,6 +439,8 @@ impl Assistant {
     }
 
     /// Free bytes where the home folder is.
+    ///
+    /// 0 when the disk does not tell.
     pub(super) fn room_left(&self) -> u64 {
         let command = format!(
             "df --output=avail -B1 {}",
@@ -384,6 +452,9 @@ impl Assistant {
     }
 
     /// What it really gave, from the disk itself.
+    ///
+    /// `before` is what was free before, and `reply` tells how the commands
+    /// went. When they failed, it comes back unchanged.
     pub(super) fn more_room(&self, before: u64, reply: Reply) -> Reply {
         let now = self.room_left();
         let won = now.saturating_sub(before);
@@ -403,10 +474,16 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Proves which sentences ask for room and with which limit, and that other
+    /// kinds of room are left alone.
     #[test]
     fn room_is_asked_for_in_many_ways() {
         for (said, keep) in [
@@ -447,6 +524,7 @@ mod tests {
         }
     }
 
+    /// Writes a file of so many bytes and makes it look so many days old.
     fn write(path: &Path, bytes: usize, days_old: u32) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, vec![b'x'; bytes]).unwrap();
@@ -458,6 +536,8 @@ mod tests {
         file.set_times(times).unwrap();
     }
 
+    /// Proves that a limit counts from the day something was thrown away, and
+    /// not from the age of the file.
     #[test]
     fn a_limit_keeps_what_was_thrown_away_lately() {
         let dir = tempfile::tempdir().unwrap();
@@ -480,6 +560,8 @@ mod tests {
         assert!(some.command.contains("old one") && !some.command.contains("/new"));
     }
 
+    /// Proves that only copies that were neither written nor read for a while
+    /// go, and that a short limit never makes more go.
     #[test]
     fn a_program_keeps_the_copies_it_still_uses() {
         let dir = tempfile::tempdir().unwrap();
@@ -500,6 +582,8 @@ mod tests {
         assert_eq!(from_the_cache(dir.path(), None).bytes, 0);
     }
 
+    /// Proves what installers, logs and old snaps give, with and without a
+    /// limit.
     #[test]
     fn the_system_gives_up_what_it_can_do_without() {
         let dir = tempfile::tempdir().unwrap();
@@ -523,3 +607,5 @@ mod tests {
         assert!(old_snaps(list, root, Some(60)).is_empty());
     }
 }
+
+// END OF FILE

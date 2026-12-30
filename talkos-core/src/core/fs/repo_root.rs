@@ -2,16 +2,18 @@
 // File: talkos-core/src/core/fs/repo_root.rs
 // Module: Repository Root Path Resolution
 // ----------------------------------------------------------------------------
-// PURPOSE v2
+// PURPOSE
 // --------
-// Provides centralized repository root discovery and safe path resolution
-// for search actions (show/open/explain) regardless of current working directory.
+// Finds the folder of the repository, and turns the relative paths of search
+// results into full ones. So show, open and explain work from any folder.
 //
-// Features:
-//   - Three-tier precedence: env var (validated) → walk-up discovery → fallback
-//   - Safe path joining with security checks (reject absolute paths, .. segments)
-//   - Process-wide caching using Mutex
-//   - Test isolation via reset function
+//   - Where the root comes from, in this order: the variable
+//     TALKOS_REPO_ROOT if it names a folder, then a walk upward from the
+//     current folder, and if that finds nothing the current folder itself.
+//   - Safety: absolute paths and paths with ".." are refused.
+//   - The root is looked up once and then kept for the whole program.
+//   - Paths that start with ".talkos/" are logs and history. They lead to the
+//     data folder of the user and not into the repository.
 // ============================================================================
 
 use std::path::{Component, Path, PathBuf};
@@ -21,13 +23,12 @@ use std::sync::Mutex;
 // Static Cache
 // ============================================================================
 
-// Use Mutex<Option<PathBuf>> instead of OnceLock to allow safe reset in tests
+// A Mutex and not a OnceLock, because a OnceLock can not be emptied again, and
+// the tests need that.
 static REPO_ROOT: Mutex<Option<PathBuf>> = Mutex::new(None);
 
-/// Reset the repository root cache (test-only helper).
-///
-/// This allows tests to clean up env vars and reset the cache between tests
-/// to prevent cross-test pollution.
+/// Empties the kept root, so that each test starts fresh. Only tests have this
+/// function.
 #[cfg(test)]
 pub fn reset_repo_root_cache() {
     let mut cache = REPO_ROOT.lock().unwrap();
@@ -38,20 +39,14 @@ pub fn reset_repo_root_cache() {
 // Repository Root Discovery
 // ============================================================================
 
-/// Walk upward from a starting path to find repository root.
+/// Walks upward from `start` and returns the root of the repository.
 ///
-/// Looks for:
-///   - `.git/` directory (preferred), OR
-///   - Any `Cargo.toml` file (fallback if no .git found)
+/// The first folder with a `.git` folder in it wins. If there is none up to
+/// the top, the nearest folder with a `Cargo.toml` is taken, and without that
+/// `start` itself.
 ///
-/// Strategy: Walk to filesystem root looking for .git first. If no .git found,
-/// use the first Cargo.toml encountered. This handles workspace repos correctly
-/// (e.g., talkos-core/Cargo.toml exists but .git is at talkos/).
-///
-/// Returns the matched ancestor, or `start` if no match found.
-///
-/// # Safety
-/// Handles Cargo.toml read failures gracefully (continues walk-up, doesn't fail).
+/// `.git` goes first because each crate of the workspace has a `Cargo.toml` of
+/// its own: talkos-core/Cargo.toml exists, but the root is one folder up.
 fn find_repo_root(start: &Path) -> PathBuf {
     let mut current = start;
     let mut fallback_cargo_toml: Option<PathBuf> = None;
@@ -75,30 +70,18 @@ fn find_repo_root(start: &Path) -> PathBuf {
     }
 }
 
-/// Get the repository root path with three-tier precedence.
+/// Returns the root of the repository.
 ///
-/// 1. **Environment variable**: Check `TALKOS_REPO_ROOT`
-///    - If set and points to valid directory: use it (cache and return)
-///    - If invalid: log warning once, fall through to step 2 (do NOT cache)
+/// - First the variable `TALKOS_REPO_ROOT`, if it names a folder that exists.
+///   If it does not, a warning is printed and the walk is used.
+/// - Then the walk upward from the current folder (see `find_repo_root`). If
+///   it finds nothing, the result is the current folder.
 ///
-/// 2. **Walk-up discovery**: Call `find_repo_root()` starting from `current_dir()`
-///    - Looks for `.git/` or `Cargo.toml` walking upward
-///    - Cache result and return
-///
-/// 3. **Fallback**: If walk-up fails, fall back to `current_dir()`
-///    - Never panics, always returns a valid path
-///
-/// # Caching
-/// Result is cached process-wide using `Mutex`. Subsequent calls return
-/// the same cached value without re-walking or re-checking env vars.
-///
-/// # Example
-/// ```text
-/// let root = repo_root();
-/// // Returns: /home/user/dev/talkos
-/// ```
+/// The result is kept for the whole program. Later calls return the same path,
+/// even if the variable or the current folder has changed since.
 pub fn repo_root() -> PathBuf {
-    // Check if already cached
+    // The inner braces end the lock at once. It must not be held any more when
+    // the lock is taken again at the end.
     {
         let cache = REPO_ROOT.lock().unwrap();
         if let Some(ref cached) = *cache {
@@ -158,6 +141,7 @@ pub enum RepoPathError {
 }
 
 impl std::fmt::Display for RepoPathError {
+    /// Writes the error as a short English sentence.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             RepoPathError::AbsolutePath => write!(f, "Path must be relative"),
@@ -173,27 +157,16 @@ impl std::fmt::Display for RepoPathError {
 
 impl std::error::Error for RepoPathError {}
 
-/// Resolves a SearchResult path (workspace + rel_path) to an absolute PathBuf.
+/// Turns the path of a search result into a full path.
 ///
-/// # Safety
-/// - Rejects absolute paths in `rel_path`
-/// - Rejects `..` segments in `rel_path` or `workspace`
-/// - Rejects path separators in `workspace`
+/// `workspace` is the crate that the file belongs to, if it is known, and
+/// `rel_path` is the path inside it. The file does not have to exist.
 ///
-/// # Assumptions
-/// This function assumes `rel_path` is repo-relative (for Code/Docs sources).
-/// Future sources (Logs/History in M5) may provide absolute or synthetic paths;
-/// callers should catch `RepoPathError::AbsolutePath` and handle separately.
-///
-/// # Double-prefix handling
-/// If `rel_path` starts with `{workspace}/`, the workspace prefix is stripped
-/// to avoid double-prepending. This is best-effort; it's not a required contract.
-///
-/// # Example
-/// ```text
-/// let path = resolve_repo_path(Some("talkos-core"), "src/lib.rs")?;
-/// // Returns: /home/user/dev/talkos/talkos-core/src/lib.rs
-/// ```
+/// - An absolute `rel_path`, or one with ".." in it, gives an error.
+/// - A `workspace` with a slash, a backslash or ".." gives an error.
+/// - If `rel_path` already starts with the workspace, that is not added twice.
+/// - A path below ".talkos/" leads to the user's logs and history. If it names
+///   none of the known stores, it gives `ParentTraversal`.
 pub fn resolve_repo_path(
     workspace: Option<&str>,
     rel_path: &str,
@@ -245,7 +218,7 @@ pub fn resolve_repo_path(
 }
 
 // ============================================================================
-// Unit Tests
+// Testing
 // ============================================================================
 
 #[cfg(test)]
@@ -261,6 +234,7 @@ mod tests {
         TURN.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// The folder in the variable is used as the root.
     #[test]
     fn test_env_override() {
         let _alone = alone();
@@ -282,6 +256,7 @@ mod tests {
         reset_repo_root_cache();
     }
 
+    /// A variable that names no folder is ignored.
     #[test]
     fn test_env_override_invalid() {
         let _alone = alone();
@@ -301,6 +276,7 @@ mod tests {
         reset_repo_root_cache();
     }
 
+    /// The walk finds the folder that has `.git` in it.
     #[test]
     fn test_find_git() {
         let _alone = alone();
@@ -322,6 +298,7 @@ mod tests {
         reset_repo_root_cache();
     }
 
+    /// Without `.git`, the walk finds the folder with a `Cargo.toml`.
     #[test]
     fn test_find_cargo_toml() {
         let _alone = alone();
@@ -343,6 +320,7 @@ mod tests {
         reset_repo_root_cache();
     }
 
+    /// With neither of them, the start folder comes back.
     #[test]
     fn test_fallback_to_start() {
         let _alone = alone();
@@ -359,6 +337,7 @@ mod tests {
         reset_repo_root_cache();
     }
 
+    /// An absolute path is refused.
     #[test]
     fn test_reject_absolute() {
         let _alone = alone();
@@ -370,6 +349,7 @@ mod tests {
         reset_repo_root_cache();
     }
 
+    /// A path that starts with ".." is refused.
     #[test]
     fn test_reject_parent_dir() {
         let _alone = alone();
@@ -381,6 +361,7 @@ mod tests {
         reset_repo_root_cache();
     }
 
+    /// A path with ".." in the middle is refused too.
     #[test]
     fn test_reject_parent_middle() {
         let _alone = alone();
@@ -392,6 +373,7 @@ mod tests {
         reset_repo_root_cache();
     }
 
+    /// A workspace name with a slash in it is refused.
     #[test]
     fn test_reject_workspace_separator() {
         let _alone = alone();
@@ -403,6 +385,7 @@ mod tests {
         reset_repo_root_cache();
     }
 
+    /// ".." is refused as a workspace name.
     #[test]
     fn test_reject_workspace_parent() {
         let _alone = alone();
@@ -414,6 +397,7 @@ mod tests {
         reset_repo_root_cache();
     }
 
+    /// Workspace and path are joined below the root.
     #[test]
     fn test_valid_with_workspace() {
         let _alone = alone();
@@ -429,6 +413,7 @@ mod tests {
         reset_repo_root_cache();
     }
 
+    /// A path that already has the workspace in front does not get it twice.
     #[test]
     fn test_double_workspace_prefix() {
         let _alone = alone();
@@ -445,3 +430,5 @@ mod tests {
         reset_repo_root_cache();
     }
 }
+
+// END OF FILE

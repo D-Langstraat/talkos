@@ -1,8 +1,19 @@
-//! "Speak Spanish": which language TalkOS says its own words in.
-//!
-//! It follows the system until someone says otherwise. A language without a
-//! file yet is told as that, because half a sentence in another language helps
-//! nobody.
+// ============================================================================
+// File: talkos-core/src/core/assistant/speaks.rs
+// Module: The Language TalkOS Speaks (wishes about it)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Changes the language that TalkOS says its own words in: "speak Spanish".
+//
+//   - Usual: it follows the language of the system until someone says
+//     otherwise.
+//   - A language without a file yet is told as that, because half a sentence
+//     in another language helps nobody. The files are in talkos-core/lang,
+//     and core/lang.rs reads them.
+//   - Not this: the language of the whole computer has a page of its own in
+//     the system settings, and TalkOS follows that by itself.
+// ============================================================================
 
 use super::engine::Assistant;
 use super::reply::Reply;
@@ -11,18 +22,24 @@ use crate::core::characters::CharacterRegistry;
 use crate::core::lang;
 use crate::t;
 
+/// What someone wants to know or to change about the language.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Wish {
+    /// Speak this one from now on.
     Speak(&'static Tongue),
     /// As the system is set.
     Follow,
+    /// "Which languages do you speak?"
     Which,
 }
 
-/// A language, by its short name, in English, and by itself.
+/// A language: its short name, its name in English, and its own name for
+/// itself in small letters.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Tongue(&'static str, &'static str, &'static str);
 
+// The languages that are understood by name. It is more than TalkOS can speak:
+// `speak_a_language` checks whether there is a file.
 const TONGUES: &[Tongue] = &[
     Tongue("en", "English", "english"),
     Tongue("es", "Spanish", "español"),
@@ -61,8 +78,10 @@ const TONGUES: &[Tongue] = &[
     Tongue("ko", "Korean", "한국어"),
 ];
 
-/// The whole sentence has to be about this. "How do you say good morning in
-/// Spanish" isn't.
+/// Reads a wish about the language, or returns None.
+///
+/// The whole sentence has to be about this, so every word must be a language
+/// or one of `around`. "How do you say good morning in Spanish" isn't.
 pub(super) fn understand(text: &str) -> Option<Wish> {
     let low = text.trim().to_lowercase().replace('\u{2019}', "'");
     let words: Vec<&str> = low
@@ -158,6 +177,8 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     }
 }
 
+/// Returns the English name for a short one like "es". An unknown one gives
+/// "English".
 fn name_of(short: &str) -> &'static str {
     TONGUES
         .iter()
@@ -166,6 +187,8 @@ fn name_of(short: &str) -> &'static str {
 }
 
 impl Assistant {
+    /// Does what `wish` says, and returns the reply. A language without a file
+    /// changes nothing.
     pub(super) fn speak_a_language(&mut self, wish: Wish) -> Reply {
         let wanted = match wish {
             Wish::Speak(tongue) => tongue,
@@ -181,6 +204,9 @@ impl Assistant {
         self.keep_language(wanted.0)
     }
 
+    /// Saves the language and switches to it. `short` is a name like "es", and
+    /// an empty one means the language of the system. When saving fails, the
+    /// old one stays.
     fn keep_language(&mut self, short: &str) -> Reply {
         let before = std::mem::replace(&mut self.settings.language, short.to_string());
         if let Err(e) = self.settings.save() {
@@ -199,6 +225,8 @@ impl Assistant {
 mod tests {
     use super::*;
 
+    /// Sentences that only ask for a language are understood, and those that
+    /// are about something in a language are not.
     #[test]
     fn a_language_is_asked_for_in_a_whole_sentence() {
         for (text, short) in [
@@ -239,3 +267,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

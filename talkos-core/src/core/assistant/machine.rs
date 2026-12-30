@@ -1,31 +1,46 @@
-//! What this computer can say about itself without a model having to find out
-//! how to ask.
-//!
-//! A small model knows that `lscpu` exists and forgets where Ubuntu keeps the
-//! date it was installed. So these are the usual places, and a question gets
-//! the few that it is about, read at that moment. The model answers from them,
-//! or goes on looking when they don't have it. All of them only read, and a
-//! test holds them to that.
+// ============================================================================
+// File: talkos-core/src/core/assistant/machine.rs
+// Module: Machine Facts (what this computer says about itself)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// What this computer can say about itself without a model having to find out
+// how to ask.
+//
+// A small model knows that `lscpu` exists and forgets where Ubuntu keeps the
+// date it was installed. So these are the usual places, and a question gets
+// the few that it is about, read at that moment. The model answers from
+// them, or goes on looking when they don't have it.
+//
+//   - All of the commands only read. Keep it that way when you add one.
+//   - Limit: the words of the places are English, and so a question has to
+//     be too.
+// ============================================================================
 
 use super::engine::Assistant;
 use crate::core::exec::situation::Place as Runs;
 use crate::t;
 
+/// This title is also used in `only_a_stand_in`, so it has a name.
 const GRAPHICS: &str = "Graphics and screen";
 
+/// One place to look at, and the questions it is good for.
 struct Place {
     /// What it shows, said to the model.
     title: &'static str,
     /// Words in a question that it may answer.
     words: &'static str,
+    /// The shell command that prints it.
     command: &'static str,
 }
 
-/// The desktop's own word about itself.
+/// The command that asks the desktop part of TalkOS what is on the screen. It
+/// needs the key that this part leaves for the user's own programs.
 const ON_THE_SCREEN: &str = "key=\"$(cat \"$XDG_RUNTIME_DIR/talkos-desktop-key\")\" && \
      gdbus call --session --timeout 5 --dest org.talkos.Desktop \
      --object-path /org/talkos/Desktop --method org.talkos.Desktop.State \"$key\"";
 
+/// All places. A word may be in several of them.
 const PLACES: &[Place] = &[
     Place {
         title: "On the screen now: the desktops (workspaces) and which one we are on, the screens, the open windows",
@@ -224,13 +239,20 @@ const PLACES: &[Place] = &[
     },
 ];
 
+// ============================================================================
+// Internal Helpers: Finding the Right Place
+// ============================================================================
+
 /// What stands for a place that was looked at and is empty.
 pub(super) const NOTHING: &str = "nothing found";
 
-/// More than this only slows a small model down.
+/// At most so many places are read. More only slows a small model down.
 const MOST: usize = 4;
+/// At most so many lines of each place are passed on.
 const LINES: usize = 16;
 
+/// Returns the places that a question is about, the best one first and MOST of
+/// them at most. The list is empty when no word fits.
 fn places_for(question: &str) -> Vec<&'static Place> {
     let low = question.to_lowercase().replace('\u{2019}', "'");
     let words: Vec<&str> = low
@@ -246,7 +268,8 @@ fn places_for(question: &str) -> Vec<&'static Place> {
             1.0 / shared as f32
         }
     };
-    // "On" stands in any sentence. It adds to a place, and never finds one.
+    // "On" stands in any sentence, and so does "up". They add to a place, and
+    // never find one.
     const SMALL: &[&str] = &["on", "up"];
     let mut found: Vec<(f32, &Place)> = PLACES
         .iter()
@@ -265,7 +288,8 @@ fn places_for(question: &str) -> Vec<&'static Place> {
     found.into_iter().take(MOST).map(|(_, p)| p).collect()
 }
 
-/// The words of a question that say what it is about.
+/// Returns the words of a question that say what it is about, without an "s"
+/// at the end.
 fn subjects(question: &str) -> Vec<String> {
     const NOT_IT: &str = "how many much what which when where who why the are is was does did has \
                           have had can could there here this that these those you your mine our \
@@ -280,7 +304,8 @@ fn subjects(question: &str) -> Vec<String> {
 }
 
 /// Whether something that was read is about what was asked, and not only the
-/// nearest thing at hand.
+/// nearest thing at hand. `read` is a title, a colon and what was printed. If
+/// the title is one of the places, its words count too.
 pub(super) fn is_about(read: &str, question: &str) -> bool {
     let title = read.split_once(":\n").map_or("", |(title, _)| title);
     let known = PLACES.iter().find(|place| place.title == title);
@@ -292,14 +317,23 @@ pub(super) fn is_about(read: &str, question: &str) -> bool {
         .any(|about| words.iter().any(|w| w.trim_end_matches('s') == about))
 }
 
+/// Whether this is one of the words of the place.
 fn has(place: &Place, word: &str) -> bool {
     place.words.split_whitespace().any(|w| w == word)
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 impl Assistant {
-    /// In a virtual machine, what looks like hardware is a share of the real
-    /// one or a stand-in, and nobody can see from inside what is behind it.
-    /// Said with any answer about it.
+    /// Returns the sentence that hardware in a virtual machine is only a share
+    /// of the real one or a stand-in. Nobody can see from inside what is
+    /// behind it, so this is said with any answer about it.
+    ///
+    /// `known` is what was read for the question, and `says` the answer. The
+    /// result is None on a real computer, when the answer says it already, or
+    /// when it is not about such hardware.
     pub(super) fn only_a_stand_in(
         &self,
         question: &str,
@@ -328,9 +362,11 @@ impl Assistant {
         })
     }
 
-    /// What the usual places say about a question, with each command as it
-    /// ran. Empty when none of them is about it. The one with this title is
-    /// known to be about it, so that goes first.
+    /// Reads the usual places for a question. Returns each command as it ran,
+    /// with the title and what was printed. Empty when no place is about it.
+    ///
+    /// `first` is the title of a place that is known to be right. It goes
+    /// first, and then only one other is read.
     pub(super) fn known_here(&self, question: &str, first: Option<&str>) -> Vec<(String, String)> {
         let sure = PLACES.iter().find(|p| Some(p.title) == first);
         let by_words = places_for(question).into_iter();
@@ -362,15 +398,23 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The command here is the one that the rest of TalkOS uses for the
+    /// desktop.
     #[test]
     fn the_desktop_is_asked_the_same_way() {
         assert_eq!(ON_THE_SCREEN, super::super::so_now::state_command());
     }
 
+    /// Everyday questions have the right place among the first three, and
+    /// questions about other things have none.
     #[test]
     fn questions_find_their_place() {
         for (question, title) in [
@@ -395,3 +439,5 @@ mod tests {
         assert!(places_for("what is the purpose of a file on a digital desktop").is_empty());
     }
 }
+
+// END OF FILE

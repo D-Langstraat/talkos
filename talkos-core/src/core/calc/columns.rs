@@ -1,9 +1,24 @@
-//! The numbers in a table that somebody saved: a CSV file, or a sheet written
-//! out with tabs. A column has the name above it, and that name can stand for
-//! all of its numbers.
+// ============================================================================
+// File: talkos-core/src/core/calc/columns.rs
+// Module: Table Columns (calculator)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Reads the numbers in a table that somebody saved: a CSV file, or a sheet
+// written out with tabs.
+//
+//   - A column has the name above it, and that name can stand for all of its
+//     numbers.
+//   - Nobody has to say how the file is made. What stands between the columns
+//     and whether there is a line of names is found out from the text.
+//   - Limit: a cell has to be on one line, and only the first MOST_ROWS lines
+//     are read.
+//   - Status: nothing calls this at the moment.
+// ============================================================================
 
 /// Enough for ten years of days, and quick to work with.
 const MOST_ROWS: usize = 200_000;
+/// One column of a table.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Column {
     pub name: String,
@@ -14,13 +29,17 @@ pub struct Column {
 }
 
 impl Column {
+    /// Returns the numbers of the column without the empty places.
     pub fn values(&self) -> Vec<f64> {
         self.numbers.iter().flatten().copied().collect()
     }
 }
 
-/// "1,200.50", "$12", "45%", "(3.20)" for less than nothing. With `;` between
-/// the columns a comma is what a point is elsewhere.
+/// Reads one cell as a number. None if it isn't one.
+///
+/// It takes "1,200.50", "$12", "45%" (as 45), and "(3.20)" for less than
+/// nothing. With `comma_is_point` a comma is what a point is elsewhere, and
+/// points only group the digits.
 fn number(cell: &str, comma_is_point: bool) -> Option<f64> {
     let cell = cell.trim();
     let (cell, less) = match cell.strip_prefix('(').and_then(|c| c.strip_suffix(')')) {
@@ -53,7 +72,8 @@ fn number(cell: &str, comma_is_point: bool) -> Option<f64> {
         .then_some(if less { -value } else { value })
 }
 
-/// One line, with what stands in quotes kept whole.
+/// Cuts one line at every `between` and returns the cells, with what stands
+/// in quotes kept whole. Two quotes inside quotes stand for one.
 fn cells(line: &str, between: char) -> Vec<String> {
     let mut all = vec![String::new()];
     let mut quoted = false;
@@ -75,8 +95,11 @@ fn cells(line: &str, between: char) -> Vec<String> {
         .collect()
 }
 
-/// What stands between the columns: whatever there is the same number of on
-/// the first lines.
+/// Finds what stands between the columns: the first sign that cuts nearly all
+/// of the first ten lines into the same number of cells.
+///
+/// Without one it is a line break. That never stands in a line, so the table
+/// has a single column.
 fn between(lines: &[&str]) -> char {
     let first: Vec<&&str> = lines.iter().take(10).collect();
     ['\t', ';', ',', '|']
@@ -84,14 +107,17 @@ fn between(lines: &[&str]) -> char {
         .find(|c| {
             let counts: Vec<usize> = first.iter().map(|l| cells(l, *c).len()).collect();
             counts[0] > 1
+                // The same as "at least 80%", in whole numbers.
                 && counts.iter().filter(|n| **n == counts[0]).count() * 5 >= counts.len() * 4
         })
         .unwrap_or('\n')
 }
 
-/// Every column of the table, with a name of its own.
+/// Reads a table and returns its columns. One without a name is called
+/// "column 1", "column 2" and so on. An empty text gives an empty list.
 pub fn read(text: &str) -> Vec<Column> {
     let lines: Vec<&str> = text
+        // Some programs put this invisible mark at the start of a file.
         .trim_start_matches('\u{feff}')
         .lines()
         .filter(|line| !line.trim().is_empty())
@@ -130,3 +156,5 @@ pub fn read(text: &str) -> Vec<Column> {
         })
         .collect()
 }
+
+// END OF FILE

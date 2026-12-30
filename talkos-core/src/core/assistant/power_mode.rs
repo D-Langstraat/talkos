@@ -1,5 +1,18 @@
-//! "Use the power saver", "switch to performance mode": how hard the computer
-//! works, the three ways that the power page has.
+// ============================================================================
+// File: talkos-core/src/core/assistant/power_mode.rs
+// Module: Power Mode (saver, balanced, performance)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Hears "use the power saver" or "switch to performance mode" and sets how
+// hard the computer works. These are the three ways of the power page in the
+// settings of Ubuntu.
+//
+//   - How it fits: the engine calls understand() and then power_mode().
+//   - The work is done by the program powerprofilesctl. A computer that has
+//     only two of the modes offers only those two.
+//   - Limit: only for now. "When the battery is low" is left to other code.
+// ============================================================================
 
 use super::engine::{Assistant, OnProgress, Session};
 use super::reply::Reply;
@@ -9,12 +22,17 @@ use crate::t;
 /// As the system calls them.
 const MODES: [&str; 3] = ["power-saver", "balanced", "performance"];
 
+/// What the user wants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Wish {
+    /// Only asks which mode is on.
     Which,
+    /// Switch to this one of MODES.
     To(&'static str),
 }
 
+/// Finds out whether `text` asks for a power mode, and which one. None when it
+/// is about something else.
 pub(super) fn understand(text: &str) -> Option<Wish> {
     let low = text.trim().to_lowercase().replace(['-', '\u{2019}'], " ");
     let words: Vec<&str> = low
@@ -50,6 +68,8 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         "every",
         "is",
     ];
+    // This question comes before the words in `others`, because "is" is one of
+    // them: "which power mode is this".
     if has(&["what", "which"]) && says("power") && mode {
         return Some(Wish::Which);
     }
@@ -72,6 +92,7 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     let fast = mode && has(&["performance", "fast", "full"]) && !has(&["battery"]);
     let even = has(&["balanced"]) && (mode || says("power"));
     match (saver, fast, even) {
+        // To turn the saver or the fast mode off means the one in the middle.
         (true, false, false) | (false, true, false) if off => Some(Wish::To(MODES[1])),
         (true, false, false) if on || mode => Some(Wish::To(MODES[0])),
         (false, true, false) => Some(Wish::To(MODES[2])),
@@ -80,6 +101,8 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     }
 }
 
+/// Returns the name of a mode in the language of the user. `mode` is one of
+/// MODES.
 fn name_of(mode: &str) -> &'static str {
     match mode {
         "power-saver" => t!("power_mode.saver"),
@@ -89,6 +112,11 @@ fn name_of(mode: &str) -> &'static str {
 }
 
 impl Assistant {
+    /// Tells which mode is on, or switches to the one that is wished.
+    ///
+    /// The switch goes through a plan with an undo, like every other command.
+    /// When the mode is on already, or this computer does not have it, the
+    /// reply says so and nothing changes.
     pub(super) fn power_mode(
         &mut self,
         session: &mut Session,
@@ -139,6 +167,8 @@ impl Assistant {
 mod tests {
     use super::*;
 
+    /// Proves which mode is heard in a sentence, and that conditions and
+    /// questions are left alone.
     #[test]
     fn how_hard_it_works_is_heard() {
         for (text, mode) in [
@@ -163,3 +193,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

@@ -1,12 +1,24 @@
-//! "Send a.txt to the home folder", "stick the one on the desktop in papers".
-//!
-//! People have many words for moving a thing, and hardly any of them says it
-//! alone. What says it is the rest: something that really is on this computer,
-//! and a place that really is there. Both are looked up before anything is
-//! taken for a move. "Send it to Maya" names no place, and stays with sending.
+// ============================================================================
+// File: talkos-core/src/core/assistant/moving.rs
+// Module: File Name Endings (small helper)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Tells whether a name has an ending like ".txt", so that a file can be told
+// from other words.
+//
+//   - How it fits in: make.rs uses it to find the name of a new file in a
+//     sentence.
+//   - Requests to move a file, like "send a.txt to the home folder", are not
+//     read here.
+// ============================================================================
 
+/// Whether a name has something before its last dot and one to five letters or
+/// digits after it. So "flush.md" has an ending, and ".bashrc" has none.
 pub(super) fn has_an_ending(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(stem, end)| {
         !stem.is_empty() && (1..=5).contains(&end.len()) && end.chars().all(char::is_alphanumeric)
     })
 }
+
+// END OF FILE

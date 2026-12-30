@@ -4,25 +4,24 @@
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
-// This module defines the character system for TalkOS, allowing the LLM to
-// have different personalities and response styles while maintaining the same
-// core capabilities and safety guardrails.
+// Defines what a character is: the personality that TalkOS answers with.
+// A character changes the style of the answers, never what TalkOS can do or
+// which safety rules hold.
 //
-// Architecture:
-//   - Character-as-code: Rust modules are source of truth
-//   - SQL customization: User preferences stored in database
-//   - Layered prompts: kernel -> product -> character -> user overrides
-//
-// Design principles:
-//   - Characters change style, NEVER capabilities or guardrails
-//   - System prompts are excluded from token accounting
-//   - Character switching only affects future messages
+//   - Characters are Rust code: one file for each. Paco is the only one now.
+//   - What the user changed (sliders, no jokes, serious mode) is kept in the
+//     database by memory.rs and arrives here as CharacterSettings.
+//   - prompt_builder.rs puts the system prompt together in layers: safety
+//     rules, product rules, character, and the user's settings. The last
+//     layer is off unless TALKOS_PROMPT_USER_LAYER turns it on.
+//   - The system prompt is left out when tokens are counted.
+//   - Changing the character only affects messages that come after it.
 // ============================================================================
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-// Re-export character implementations
+// The characters, and what belongs to them
 pub mod intent;
 pub mod paco;
 pub mod prompt_guardrails;
@@ -33,9 +32,9 @@ pub use intent::CompletionIntent;
 // Import canon types for character trait
 use crate::core::canon::CharacterCanon;
 
-// ----------------------------------------------------------------------------
-// Character Trait
-// ----------------------------------------------------------------------------
+// ============================================================================
+// Integration Points: The Character Trait
+// ============================================================================
 
 /// Defines the interface for a character personality in TalkOS.
 ///
@@ -49,8 +48,8 @@ use crate::core::canon::CharacterCanon;
 ///   - Skill availability (handled by registry)
 ///   - Memory or persistence (handled by memory system)
 ///
-/// Note: Trait and implementations are scaffolded for future character switching.
-/// PacoCharacter exists but is not yet integrated into the shell's LLM flow.
+/// `Send + Sync` lets several threads share one character. Most methods have
+/// a default body, so a new character only writes what is special about it.
 #[allow(dead_code)]
 pub trait Character: Send + Sync {
     /// Unique identifier for this character (e.g., "paco", "cortex")
@@ -68,18 +67,21 @@ pub trait Character: Send + Sync {
 
     /// What holds for the character's answers whatever they sound like. It
     /// stays when somebody turned the personality off.
+    ///
+    /// Returns text for the system prompt. It is empty unless the character has
+    /// such rules.
     fn ways(&self) -> &str {
         ""
     }
 
-    /// Optional boot greeting (shown once on startup), with the user's name
-    /// when they have told it
+    /// Returns the greeting for the start, or None if the character has none.
+    /// `_name` is the user's name when they have told it.
     fn boot_greeting(&self, _name: Option<&str>) -> Option<String> {
         None
     }
 
-    /// Optional success flavor (shown occasionally after task completion)
-    /// Intent indicates what operation just completed
+    /// Returns a short word after a finished task, or None to stay quiet.
+    /// `_intent` says what kind of work it was. Nothing calls this yet.
     fn success_flavor(&self, _intent: Option<CompletionIntent>) -> Option<String> {
         None
     }
@@ -123,25 +125,22 @@ pub trait Character: Send + Sync {
     fn character_canon(&self) -> &CharacterCanon;
 }
 
-// ----------------------------------------------------------------------------
-// Character Registry
-// ----------------------------------------------------------------------------
+// ============================================================================
+// Public API: Character Registry
+// ============================================================================
 
-/// Central registry of all available characters.
+/// The list of all characters that exist, each under its id.
 ///
-/// Similar to SkillRegistry, this provides:
-///   - Character lookup by id
-///   - List all available characters
-///   - Thread-safe access via Arc<CharacterRegistry>
-///
-/// Note: Will be used when character switching UI is implemented.
+/// The engine, the inference router and the shell each make one and look
+/// characters up in it. The characters are held by `Arc`, a shared pointer
+/// that counts its owners, so handing one out does not copy it.
 #[allow(dead_code)]
 pub struct CharacterRegistry {
     characters: HashMap<String, Arc<dyn Character>>,
 }
 
 impl CharacterRegistry {
-    /// Create a new registry and populate with built-in characters
+    /// Makes a registry that already holds the built-in characters.
     pub fn new() -> Self {
         let mut registry = Self {
             characters: HashMap::new(),
@@ -150,51 +149,50 @@ impl CharacterRegistry {
         // Register built-in characters
         registry.register("paco", Arc::new(paco::PacoCharacter::new()));
 
-        // Future characters:
-        // registry.register("cortex", Arc::new(cortex::CortexCharacter));
-        // registry.register("whisper", Arc::new(whisper::WhisperCharacter));
+        // TODO: register further characters here once they are written. Paco is
+        // the only one that exists.
 
         registry
     }
 
-    /// Register a character implementation
+    /// Adds a character under `id`. One with the same id is replaced.
     pub fn register(&mut self, id: &str, character: Arc<dyn Character>) {
         self.characters.insert(id.to_string(), character);
     }
 
-    /// Get a character by id
+    /// Returns the character with this id, or None if there is none.
     pub fn get(&self, id: &str) -> Option<Arc<dyn Character>> {
         self.characters.get(id).cloned()
     }
 
-    /// List all registered character ids (alphabetically sorted)
+    /// Returns the ids of all characters in alphabetical order.
     pub fn list_all(&self) -> Vec<String> {
         let mut ids: Vec<String> = self.characters.keys().cloned().collect();
         ids.sort();
         ids
     }
 
-    /// Check if a character exists
+    /// Returns true if there is a character with this id.
     pub fn contains(&self, id: &str) -> bool {
         self.characters.contains_key(id)
     }
 }
 
 impl Default for CharacterRegistry {
+    /// Returns the same as `new()`: a registry with the built-in characters.
     fn default() -> Self {
         Self::new()
     }
 }
 
-// ----------------------------------------------------------------------------
-// Character Settings (from SQL)
-// ----------------------------------------------------------------------------
+// ============================================================================
+// Public API: Character Settings
+// ============================================================================
 
-/// User customizations for character behavior, loaded from database.
+/// What the user changed about the character.
 ///
-/// These override the character's defaults and allow per-user tuning.
-///
-/// Note: Will be loaded from SQL when character customization UI is added.
+/// memory.rs loads it from the database and saves it there. A slider without
+/// a value of its own uses the default of the character.
 #[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct CharacterSettings {
@@ -217,6 +215,8 @@ pub struct CharacterSettings {
 }
 
 impl Default for CharacterSettings {
+    /// Returns the settings of someone who changed nothing: Paco, with the
+    /// character's own sliders and no special mode.
     fn default() -> Self {
         Self {
             active_character: "paco".to_string(),
@@ -233,37 +233,35 @@ impl Default for CharacterSettings {
 }
 
 impl CharacterSettings {
-    /// Get effective humor level (override or character default)
+    /// Returns the humor level: the user's own, or else the character's default.
     pub fn effective_humor(&self, character: &dyn Character) -> u8 {
         self.humor_override
             .unwrap_or_else(|| character.default_humor())
     }
 
-    /// Get effective verbosity level
+    /// Returns the verbosity: the user's own, or else the character's default.
     pub fn effective_verbosity(&self, character: &dyn Character) -> u8 {
         self.verbosity_override
             .unwrap_or_else(|| character.default_verbosity())
     }
 
-    /// Get effective directness level
+    /// Returns the directness: the user's own, or else the character's default.
     pub fn effective_directness(&self, character: &dyn Character) -> u8 {
         self.directness_override
             .unwrap_or_else(|| character.default_directness())
     }
 
-    /// Get effective energy level
+    /// Returns the energy level: the user's own, or else the character's default.
     pub fn effective_energy(&self, character: &dyn Character) -> u8 {
         self.energy_override
             .unwrap_or_else(|| character.default_energy())
     }
 
-    /// Get effective proactivity level
+    /// Returns the proactivity: the user's own, or else the character's default.
     pub fn effective_proactivity(&self, character: &dyn Character) -> u8 {
         self.proactivity_override
             .unwrap_or_else(|| character.default_proactivity())
     }
 }
 
-// ============================================================================
 // END OF FILE
-// ============================================================================

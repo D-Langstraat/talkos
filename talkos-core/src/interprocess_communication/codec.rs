@@ -1,35 +1,27 @@
-// -------------------------------------------------------------
-// interprocess_communication/codec.rs
-// -------------------------------------------------------------
-// TalkOS IPC Codec (v0.3 - Real JSON Serialization)
+// ============================================================================
+// File: talkos-core/src/interprocess_communication/codec.rs
+// Module: IPC Codec (JSON)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Turns the messages between the parts of TalkOS into bytes and back.
 //
-// This module provides encoding/decoding utilities for IPC
-// messages moving between TalkOS components. In v0.3 we switch
-// from stub behavior to real JSON serialization using `serde`.
-//
-// Why JSON?
-//   - Human-readable for debugging
-//   - Cross-language (Python skills runtime compatible)
-//   - Works with sockets, pipes, stdin/stdout, etc.
-//
-// Later versions may support binary formats (e.g., MessagePack,
-// CBOR, or custom framing), but JSON keeps v0.3 fast to build
-// and easy to reason about.
-// -------------------------------------------------------------
+//   - Why JSON: a person can read it, every language has it, and it works
+//     over sockets, pipes and files alike.
+//   - How it fits in: the bus encodes each message to make sure that it could
+//     be sent.
+//   - Limits: the bytes are not sent anywhere yet, because both sides run in
+//     one process.
+// ============================================================================
 
 use crate::interprocess_communication::messages::IpcMessage;
 use serde_json;
 
-/// A typed result for codec operations.
+/// The result of encoding or decoding. The error is text for the log.
 pub type CodecResult<T> = Result<T, String>;
 
-/// Encode an IpcMessage into UTF-8 JSON bytes.
-///
-/// Returns:
-///   Ok(Vec<u8>)  -> serialized message
-///   Err(String)  -> JSON serialization failed
-///
-/// Used by: IPC Bus, future shell/core transport layers.
+/// Returns the message as JSON bytes, or an error text if a value in it has no
+/// form in JSON.
 pub fn encode(msg: &IpcMessage) -> CodecResult<Vec<u8>> {
     match serde_json::to_vec(msg) {
         Ok(bytes) => Ok(bytes),
@@ -37,13 +29,8 @@ pub fn encode(msg: &IpcMessage) -> CodecResult<Vec<u8>> {
     }
 }
 
-/// Decode UTF-8 JSON bytes into an IpcMessage.
-///
-/// Returns:
-///   Ok(IpcMessage) -> valid inbound IPC message
-///   Err(String)    -> parse error, malformed JSON, wrong structure
-///
-/// This will become essential once real IPC uses sockets/pipes.
+/// Returns the message that is in these JSON bytes, or an error text if they
+/// are not JSON or do not have the form of a message.
 pub fn decode(bytes: &[u8]) -> CodecResult<IpcMessage> {
     match serde_json::from_slice::<IpcMessage>(bytes) {
         Ok(msg) => Ok(msg),
@@ -51,11 +38,16 @@ pub fn decode(bytes: &[u8]) -> CodecResult<IpcMessage> {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::interprocess_communication::messages::{IpcMessage, ShellToCoreMessage};
 
+    /// A message that goes to JSON and back still has its numbers and its text.
     #[test]
     fn test_codec_roundtrip() {
         let msg = IpcMessage::ShellToCore(ShellToCoreMessage::UserText {
@@ -69,8 +61,8 @@ mod tests {
         let encoded = encode(&msg).expect("encode failed");
         let decoded = decode(&encoded).expect("decode failed");
 
-        // Roundtrip must reproduce original message.
-        // This ensures stable IPC contract.
+        // What comes back has to be what went in, or the two sides would
+        // understand different things.
         match decoded {
             IpcMessage::ShellToCore(inner) => match inner {
                 ShellToCoreMessage::UserText {
@@ -89,3 +81,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

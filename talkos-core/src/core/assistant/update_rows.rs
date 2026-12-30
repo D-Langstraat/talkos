@@ -1,7 +1,19 @@
-//! What gets newer or tidied up by itself, each on its own: TalkOS with the
-//! system under it, snap apps, flatpak apps, what updates leave behind, and
-//! the programs inside the hardware. This file knows how people say it, and
-//! what of it is on this computer. When it runs is in `housekeeping`.
+// ============================================================================
+// File: talkos-core/src/core/assistant/update_rows.rs
+// Module: Update Rows (what gets updated by itself)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// What gets newer or tidied up by itself, each on its own: TalkOS with the
+// system under it, snap apps, flatpak apps, what updates leave behind, and
+// the programs inside the hardware.
+//
+//   - This file knows how people say it, and what of it is on this computer.
+//     When it runs is in housekeeping.rs.
+//   - The name comes from the settings, where each part has a row.
+//   - Looking changes nothing on the computer. The one thing that is kept is
+//     whether the hardware can be updated.
+// ============================================================================
 
 use super::engine::Assistant;
 use super::everyday::together;
@@ -10,13 +22,18 @@ use crate::core::settings::Housekeeping;
 use crate::t;
 use chrono::{Local, NaiveDate, TimeDelta};
 
+/// One part of the computer that is updated or tidied up by itself, or not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Part {
     /// Ubuntu, TalkOS and every app that came as a package.
     System,
+    /// Apps in the snap format.
     Snaps,
+    /// Apps in the flatpak format.
     Flatpaks,
+    /// Removing the packages that nothing needs after an update.
     CleanUp,
+    /// The programs inside the hardware, such as the BIOS.
     Firmware,
 }
 
@@ -24,16 +41,20 @@ pub enum Part {
 /// firmware always asks.
 pub(super) const UPDATES: [Part; 3] = [Part::System, Part::Snaps, Part::Flatpaks];
 
+/// Which of the parts a sentence is about.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Which {
     /// All updates.
     All,
+    /// Just the named ones. The others stay as they are.
     These(Vec<Part>),
     /// These, and nothing else by itself.
     Only(Vec<Part>),
+    /// All updates except the named ones.
     AllBut(Vec<Part>),
 }
 
+/// Words that say that something gets newer.
 const UPDATE: &[&str] = &[
     "update",
     "updates",
@@ -46,7 +67,14 @@ const UPDATE: &[&str] = &[
     "refreshing",
 ];
 
-/// The parts someone names, in the order of the rows.
+// ============================================================================
+// Internal Helpers: Reading a Sentence
+// ============================================================================
+
+/// Returns the parts that someone names, in the order of the rows.
+///
+/// The word "system" is used for many things, so it only counts when `only` is
+/// true: after "only", "just" or "except".
 fn named(words: &[&str], only: bool) -> Vec<Part> {
     let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
     let mut parts = Vec::new();
@@ -69,7 +97,8 @@ fn named(words: &[&str], only: bool) -> Vec<Part> {
     parts
 }
 
-/// "15 minutes", "half an hour", as minutes.
+/// Returns the time in a sentence as minutes: 15 for "15 minutes", 30 for
+/// "half an hour". `None` without one, or when it is over twelve hours.
 fn how_long(words: &[&str]) -> Option<u32> {
     for (at, word) in words.iter().enumerate() {
         let unit = match word.trim_end_matches('s') {
@@ -77,6 +106,8 @@ fn how_long(words: &[&str]) -> Option<u32> {
             "hour" | "hr" => 60,
             _ => continue,
         };
+        // Returns the word that stands `back` places before the unit, or ""
+        // when there is none.
         let before = |back: usize| at.checked_sub(back).map_or("", |at| words[at]);
         let count = match before(1) {
             "an" | "a" if before(2) == "half" => return Some(unit / 2),
@@ -98,7 +129,9 @@ fn how_long(words: &[&str]) -> Option<u32> {
     None
 }
 
-/// "Away means 15 minutes", "wait 20 minutes before you update".
+/// Returns the minutes that someone wants to count as being away: "away means
+/// 15 minutes", "wait 20 minutes before you update". `None` for anything else,
+/// such as a reminder.
 fn away(words: &[&str]) -> Option<u32> {
     let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
     let gone = has(&["away", "gone", "idle", "untouched"]);
@@ -116,7 +149,8 @@ fn away(words: &[&str]) -> Option<u32> {
     how_long(words)
 }
 
-/// "What would be updated?"
+/// Whether the sentence asks which updates are waiting, such as "what would be
+/// updated?". `words` must not be empty.
 fn asks_what_waits(words: &[&str]) -> bool {
     let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
     ["what", "whats", "which"].contains(&words[0])
@@ -134,7 +168,15 @@ fn asks_what_waits(words: &[&str]) -> bool {
         && words.len() <= 9
 }
 
-/// `words` are in small letters, without signs and apostrophes.
+// ============================================================================
+// Public API: Reading a Sentence
+// ============================================================================
+
+/// Returns what a sentence wants from the updates that run by themselves.
+///
+/// `low` is the sentence in small letters without apostrophes, and `words` its
+/// words without signs. There has to be at least one. `None` when it is about
+/// something else, such as one app.
 pub(super) fn understand(low: &str, words: &[&str]) -> Option<Wish> {
     let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
     if has(&["remind", "timer", "alarm", "snapshot"]) || words.len() > 16 {
@@ -160,6 +202,7 @@ pub(super) fn understand(low: &str, words: &[&str]) -> Option<Wish> {
                     .position(|two| two == ["everything", "but"])
             })
         });
+    // From here on, `has` looks only at the part before "except".
     let (told, spared) = words.split_at(but.unwrap_or(words.len()));
     let spared = named(spared, true);
     let has = |any: &[&str]| told.iter().any(|w| any.contains(w));
@@ -199,6 +242,8 @@ pub(super) fn understand(low: &str, words: &[&str]) -> Option<Wish> {
     if !updates && !touches && !(has(&["new", "newer"]) && parts == [Part::Firmware]) {
         return None;
     }
+    // The order below matters. "Never without asking" has a no in it and still
+    // means "ask first", so that is looked at before a plain no.
     let no = has(&["never", "dont", "stop", "no", "not", "quit"]) || touches && has(&["alone"]);
     let first = has(&["ask", "check"]) && has(&["me", "before", "first"])
         || has(&["tell", "let"]) && has(&["me"]) && has(&["when", "know", "about"]);
@@ -229,13 +274,22 @@ pub(super) fn understand(low: &str, words: &[&str]) -> Option<Wish> {
     Some(Wish::Set(which, how))
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 /// What of it is on this computer.
+///
+/// Made anew each time by `what_gets_updated`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct There {
+    /// At least one snap app is installed.
     pub snaps: bool,
     /// The system updates snap apps by itself, until someone holds that.
     pub held: bool,
+    /// At least one flatpak app is installed.
     pub flatpaks: bool,
+    /// A part of this hardware can be updated from here.
     pub firmware: bool,
 }
 
@@ -253,13 +307,15 @@ command -v flatpak >/dev/null 2>&1 &&
 command -v fwupdmgr >/dev/null 2>&1 && echo fwupd
 true";
 
-/// Whether any part of this hardware can get something newer from here. It
-/// takes a moment to find out, so it is kept for a month: hardware gets
-/// plugged in.
+/// The name under which it is remembered whether any part of this hardware can
+/// get something newer from here. It takes a moment to find out, so it is kept
+/// for a month: hardware gets plugged in.
 const FIRMWARE: &str = "firmware can be updated here";
+/// Asks the firmware service for all devices as JSON, for at most 20 seconds.
 const CAN_FIRMWARE: &str = "timeout 20 fwupdmgr get-devices --json 2>/dev/null";
 
 impl Part {
+    /// Returns the translated name of the part, for the middle of a sentence.
     pub(super) fn in_words(self) -> &'static str {
         match self {
             Self::System => t!("updates.talkos"),
@@ -271,12 +327,15 @@ impl Part {
     }
 }
 
+/// Returns the names of several parts as one list for a sentence.
 pub(super) fn in_words(parts: &[Part]) -> String {
     let all: Vec<String> = parts.iter().map(|p| p.in_words().to_string()).collect();
     together(&all)
 }
 
 impl There {
+    /// Whether the part is on this computer. The system and its leftovers
+    /// always are.
     pub(super) fn has(self, part: Part) -> bool {
         match part {
             Part::System | Part::CleanUp => true,
@@ -287,7 +346,8 @@ impl There {
     }
 }
 
-/// Prints what waits, and may ask the store for that first.
+/// Returns the command that prints what waits for this part. It may ask the
+/// store for that first. `None` for a part that has no such list.
 fn list_of_updates(part: Part) -> Option<&'static str> {
     match part {
         Part::System => Some("apt list --upgradable 2>/dev/null"),
@@ -298,7 +358,8 @@ fn list_of_updates(part: Part) -> Option<&'static str> {
 }
 
 impl Assistant {
-    /// What the hello asks about updates, when it asks at all.
+    /// Returns the commands whose output the hello needs to say something about
+    /// updates: one for each part that is set to ask first.
     pub(super) fn looks_for_updates(&self) -> Vec<String> {
         let paco = &self.settings.paco;
         let parts = [
@@ -314,6 +375,8 @@ impl Assistant {
         asks.chain(left).map(str::to_string).collect()
     }
 
+    /// Looks which of the parts are on this computer. The hardware counts only
+    /// if it was looked at before, see `look_at_the_hardware`.
     pub(super) fn what_gets_updated(&self) -> There {
         let said = self.look_up(LOOK).stdout;
         let some = |what: &str| {
@@ -330,7 +393,8 @@ impl Assistant {
         }
     }
 
-    /// What was found out about the hardware lately.
+    /// Returns what was found out about the hardware lately, or None when it was
+    /// never looked at or too long ago.
     fn hardware_has_updates(&self) -> Option<bool> {
         let kept = self.parts.memory.get_value(FIRMWARE).ok().flatten()?;
         let (can, until) = kept.split_once(' ')?;
@@ -338,12 +402,16 @@ impl Assistant {
         (Local::now().date_naive() <= until).then_some(can == "yes")
     }
 
+    /// Whether it is time to look at the hardware again.
     pub(super) fn wonders_about_the_hardware(&self) -> bool {
         self.hardware_has_updates().is_none()
     }
 
+    /// Finds out whether the hardware can be updated, and keeps the answer.
+    ///
     /// Can take a while, so nobody waits for it: this happens while nobody is
-    /// there, or when someone asks about exactly this.
+    /// there, or when someone asks about exactly this. Does nothing while the last
+    /// answer still counts.
     pub(super) fn look_at_the_hardware(&self) {
         if self.hardware_has_updates().is_some() {
             return;
@@ -365,8 +433,8 @@ impl Assistant {
             .set(FIRMWARE, &[can, &until.to_string()].join(" "));
     }
 
-    /// How a part is set. `None` while the system does it in a way of its own
-    /// that nobody chose.
+    /// Returns how a part is set, or None while the system does it in a way of its
+    /// own that nobody chose. That is so for snap apps that nobody holds.
     pub(super) fn is_set(&self, part: Part, there: There) -> Option<Housekeeping> {
         let set = &self.settings.paco;
         Some(match part {
@@ -379,7 +447,8 @@ impl Assistant {
         })
     }
 
-    /// Those that wait for a yes before anything happens.
+    /// Returns the updates that wait for a yes before anything happens. `there` is
+    /// what is on this computer.
     pub(super) fn asks_first_about(&self, there: There) -> Vec<Part> {
         UPDATES
             .into_iter()
@@ -388,11 +457,13 @@ impl Assistant {
             .collect()
     }
 
-    /// The names of what is newer somewhere.
+    /// Returns the names of the packages or apps that have something newer. This
+    /// can take a while, because some of the commands ask the store.
     pub(super) fn what_waits_for(&self, part: Part) -> Vec<String> {
         let Some(command) = list_of_updates(part) else {
             return Vec::new();
         };
+        // The list of snap apps has a line of headings.
         let skip = usize::from(part == Part::Snaps);
         let said = self.look_up(command).stdout;
         let lines = said.lines().skip(skip).filter(|l| !l.trim().is_empty());
@@ -408,11 +479,16 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::super::{firmware, housekeeping};
     use super::*;
 
+    /// Writes a wish as a short word, the way the test files have it.
     fn in_short(wish: Option<Wish>) -> String {
         let names = |parts: &[Part]| -> String {
             let all: Vec<&str> = parts
@@ -452,6 +528,8 @@ mod tests {
         }
     }
 
+    /// Reads test lines of the form "wanted, tab, sentence". Returns how many
+    /// there are, and a message for each that came out wrong.
     fn wrong_of(all: &str) -> (usize, Vec<String>) {
         let mut wrong = Vec::new();
         for line in all.lines() {
@@ -467,6 +545,7 @@ mod tests {
         (all.lines().count(), wrong)
     }
 
+    /// Each sentence in the known list is read right.
     #[test]
     fn each_row_can_be_said() {
         let (_, wrong) = wrong_of(include_str!("../../../tests/people/update_rows.tsv"));
@@ -474,6 +553,8 @@ mod tests {
     }
 
     /// Written before the code had seen them, and never looked at one by one.
+    ///
+    /// A quarter of them may be wrong.
     #[test]
     fn rows_said_in_ways_that_nobody_looked_at() {
         let all = include_str!("../../../tests/people/update_rows_unseen.tsv");
@@ -482,3 +563,5 @@ mod tests {
         assert!(wrong.len() * 4 <= many, "only {} right", many - wrong.len());
     }
 }
+
+// END OF FILE

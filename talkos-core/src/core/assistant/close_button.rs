@@ -1,5 +1,16 @@
-//! The small x that closes the settings menu can go and come back. Esc and a
-//! press beside the menu close it too, so nobody is locked in without it.
+// ============================================================================
+// File: talkos-core/src/core/assistant/close_button.rs
+// Module: Close Button (assistant wish)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Hides and shows the small x that closes the settings menu.
+//
+//   - Safe to hide: Esc and a press beside the menu close it too, so nobody
+//     is locked in without it.
+//   - How it fits in: `understand` reads the sentence, `show_the_x` saves
+//     the choice in the settings.
+// ============================================================================
 
 use super::again::CHATTER;
 use super::engine::Assistant;
@@ -7,8 +18,9 @@ use super::mic_button::{brings_back, by_name, takes_away};
 use super::reply::Reply;
 use crate::t;
 
-/// Whether to show it, when that is what was asked. `in_the_menu` is true for
-/// what is typed there, where nobody says which x.
+/// Returns whether to show the x, or None if that is not what was asked.
+///
+/// `in_the_menu` is true for what is typed there, where nobody says which x.
 pub(super) fn understand(text: &str, in_the_menu: bool) -> Option<bool> {
     let low = text.to_lowercase().replace('\u{2019}', "'");
     let words: Vec<&str> = low
@@ -32,6 +44,8 @@ pub(super) fn understand(text: &str, in_the_menu: bool) -> Option<bool> {
 }
 
 impl Assistant {
+    /// Shows or hides the x, saves that and returns the answer with a button
+    /// for the other way. If it can't be saved, the old choice stays.
     pub(super) fn show_the_x(&mut self, shown: bool) -> Reply {
         let before = std::mem::replace(&mut self.settings.window.no_x_in_the_menu, !shown);
         if let Err(e) = self.settings.save() {
@@ -48,10 +62,16 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Only a sentence about the x of the settings menu is understood, and no
+    /// other x.
     #[test]
     fn it_is_the_x_of_the_menu_and_no_other() {
         for (said, in_the_menu, shown) in [
@@ -78,3 +98,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

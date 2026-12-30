@@ -1,9 +1,24 @@
-//! How the Smart Terminal looks: every color, the fonts and the size.
-//!
-//! All of it stands in one file that a person can read, change, save and give
-//! to someone else. It holds values and nothing that runs. What it leaves out,
-//! or gets wrong, is as it was made, so a broken file still gives a window
-//! that can be read.
+// ============================================================================
+// File: talkos-core/src/core/theme.rs
+// Module: Look of the Window
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// How the Smart Terminal looks: every color, the fonts and the size, and
+// which words a person can change.
+//
+//   - One file: all of it stands in look.toml in the settings folder. A
+//     person can read, change, save and give it to someone else. It holds
+//     values and nothing that runs.
+//   - Mistakes are cheap: what the file leaves out, or gets wrong, is as it
+//     was made. A broken file still gives a window that can be read.
+//   - A way back: every change can be taken back alone, without losing what
+//     was changed later (see Theme::way_back).
+//   - How it fits in: the assistant changes the look when someone asks for
+//     it, and talkos-overlay draws the window with it.
+//   - Limits: words that say what a switch does can not be changed (see
+//     TRUE_WORDS).
+// ============================================================================
 
 use crate::core::lang;
 use crate::t;
@@ -13,16 +28,24 @@ use std::path::{Path, PathBuf};
 
 use super::paths;
 
+// ============================================================================
+// Public API: Colors
+// ============================================================================
+
+/// A color as red, green and blue, each from 0 to 255.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rgb(pub u8, pub u8, pub u8);
 
 impl Rgb {
-    /// "#1a2b3c", or "#abc" for short.
+    /// Returns the color for "#1a2b3c", or "#abc" for short, and None for
+    /// anything else.
     pub fn read(text: &str) -> Option<Self> {
         let digits = text.trim().trim_start_matches('#');
         if !digits.chars().all(|c| c.is_ascii_hexdigit()) {
             return None;
         }
+        // `len` is 1 or 2 digits. A single digit is written twice, so "a" means
+        // "aa".
         let part = |from: usize, len: usize| {
             u8::from_str_radix(&digits[from..from + len].repeat(3 - len), 16).ok()
         };
@@ -33,7 +56,11 @@ impl Rgb {
         }
     }
 
-    /// How bright it is to the eye, from 0 to 1.
+    /// Returns how bright it is to the eye, from 0 to 1.
+    ///
+    /// The numbers come from the web guidelines for readable text (WCAG). Screens
+    /// do not store light evenly, so each part is first turned into real light.
+    /// Then green counts most and blue least, as in the eye.
     fn light(self) -> f64 {
         let part = |value: u8| {
             let value = f64::from(value) / 255.0;
@@ -45,14 +72,15 @@ impl Rgb {
         0.2126 * part(self.0) + 0.7152 * part(self.1) + 0.0722 * part(self.2)
     }
 
-    /// How well one can be read on the other: 1 is not at all, 21 is black on
-    /// white. Below 4.5, small text is hard work.
+    /// Returns how well one can be read on the other: 1 is not at all, 21 is black
+    /// on white. Below 4.5, small text is hard work.
     pub fn contrast(self, other: Self) -> f64 {
         let (a, b) = (self.light(), other.light());
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
 
-    /// Somewhere between the two.
+    /// Returns a color between the two. `share` goes from 0 for this one to 1 for
+    /// the other.
     pub fn mix(self, other: Self, share: f64) -> Self {
         let part = |a: u8, b: u8| {
             let mixed = f64::from(a) + (f64::from(b) - f64::from(a)) * share.clamp(0.0, 1.0);
@@ -67,18 +95,22 @@ impl Rgb {
 }
 
 impl Serialize for Rgb {
+    /// Writes the color as text, like "#1a2b3c".
     fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
         to.serialize_str(&format!("#{:02x}{:02x}{:02x}", self.0, self.1, self.2))
     }
 }
 
 impl<'de> Deserialize<'de> for Rgb {
+    /// Reads the color from text. Text that is no color gives an error.
     fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
         let text = String::deserialize(from)?;
         Self::read(&text).ok_or_else(|| serde::de::Error::custom("not a color like #1a2b3c"))
     }
 }
 
+/// Every color of the window. A color that is missing in the file is the usual
+/// one.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Colors {
@@ -105,6 +137,7 @@ pub struct Colors {
 }
 
 impl Default for Colors {
+    /// Returns the colors of the look "Night", which TalkOS starts with.
     fn default() -> Self {
         Self {
             background: Rgb(0x16, 0x1a, 0x21),
@@ -124,8 +157,11 @@ impl Default for Colors {
 }
 
 impl Rgb {
-    /// The nearest to it, on the way to another color, that stands out this
-    /// much from everything under it.
+    /// Returns the nearest color to it, on the way to another one, that stands out
+    /// enough from everything under it.
+    ///
+    /// `under` holds the colors behind it, `least` is the contrast it needs. If no
+    /// step on the way is enough, the result is `to`.
     fn until(self, to: Self, under: &[Self], least: f64) -> Self {
         let stands_out = |c: &Self| under.iter().all(|under| c.contrast(*under) >= least);
         let steps = (0..=20_u8).map(|step| self.mix(to, f64::from(step) / 20.0));
@@ -134,13 +170,15 @@ impl Rgb {
 }
 
 impl Colors {
-    /// Behind what Paco says: quiet, and still easy to tell from the rest.
+    /// Returns the color behind what Paco says. If the look has none of its own,
+    /// it is quiet, and still easy to tell from the rest.
     pub fn answer(&self) -> Rgb {
         let quiet = self.background.mix(self.text, 0.09);
         self.answer.unwrap_or(quiet)
     }
 
-    /// The words in it, as easy to read there as on the background.
+    /// Returns the color of the words in Paco's bubble. It is the text color,
+    /// moved toward black or white until it is easy to read there.
     pub fn answer_text(&self) -> Rgb {
         let under = self.answer();
         let (black, white) = (Rgb(0, 0, 0), Rgb(255, 255, 255));
@@ -151,22 +189,23 @@ impl Colors {
         self.text.until(far, &[under], 7.0)
     }
 
-    /// The edge of what can be pressed: easy to see on whatever it stands.
+    /// Returns the color for the edge of what can be pressed. It is easy to see on
+    /// the background and on the panel.
     pub fn edge(&self) -> Rgb {
         let under = [self.background, self.panel];
         self.line.until(self.text, &under, 3.0)
     }
 
-    /// Words that can be pressed are blue in every look, as light or as dark as
-    /// it takes to read them.
+    /// Returns the color of words that can be pressed. They are blue in every
+    /// look, as light or as dark as it takes to read them.
     pub fn link(&self) -> Rgb {
         let blue = Rgb(0x4d, 0x9b, 0xf0);
         let under = [self.background, self.panel, self.answer()];
         blue.until(self.text, &under, 4.5)
     }
 
-    /// The same look for someone who needs strong contrast: black and white,
-    /// dark or light as it was, and every other color bright enough to read.
+    /// Returns the same look for someone who needs strong contrast: black and
+    /// white, dark or light as it was, and every other color bright enough to read.
     pub fn strong(&self) -> Self {
         let (black, white) = (Rgb(0, 0, 0), Rgb(255, 255, 255));
         let dark = self.background.contrast(white) > self.background.contrast(black);
@@ -191,19 +230,29 @@ impl Colors {
     }
 }
 
-/// The time in the bar.
+// ============================================================================
+// Public API: The Time in the Bar
+// ============================================================================
+
+/// How the time in the bar looks. In the file it is one text: empty, a color,
+/// or "gone".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Clock {
     /// In the color of the text.
     #[default]
     Usual,
+    /// In a color of its own.
     Color(Rgb),
+    /// Not shown.
     Gone,
 }
 
 impl Clock {
+    /// The word in the file for a time that is not shown.
     const GONE: &str = "gone";
 
+    /// Returns what the text in the file means. A text that is no color counts
+    /// as nothing written.
     fn read(text: &str) -> Self {
         match text.trim() {
             Self::GONE => Self::Gone,
@@ -214,6 +263,7 @@ impl Clock {
 }
 
 impl Serialize for Clock {
+    /// Writes it as the text that `read` understands.
     fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
         match self {
             Self::Usual => to.serialize_str(""),
@@ -224,6 +274,7 @@ impl Serialize for Clock {
 }
 
 impl<'de> Deserialize<'de> for Clock {
+    /// Reads it from text. Only something that is no text at all is an error.
     fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
         Ok(Self::read(&String::deserialize(from)?))
     }
@@ -241,11 +292,12 @@ pub enum TimePart {
 }
 
 impl TimePart {
+    /// All pieces, in the order they are written.
     pub const ALL: [Self; 4] = [Self::Hours, Self::Colon, Self::Minutes, Self::Half];
 }
 
-/// A piece of the time that has a color of its own. The others look like the
-/// whole of it.
+/// The colors for single pieces of the time. A piece without one looks like
+/// the whole of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TimeParts {
@@ -260,10 +312,13 @@ pub struct TimeParts {
 }
 
 impl TimeParts {
+    /// Returns true if no piece has a color of its own. Then the file leaves
+    /// out this whole part.
     pub fn none(&self) -> bool {
         *self == Self::default()
     }
 
+    /// Returns the own color of a piece, or None if it has none.
     pub fn of(&self, part: TimePart) -> Option<Rgb> {
         match part {
             TimePart::Hours => self.hours,
@@ -273,6 +328,7 @@ impl TimeParts {
         }
     }
 
+    /// Gives a piece a color of its own, or takes it away with None.
     pub fn put(&mut self, part: TimePart, color: Option<Rgb>) {
         let one = match part {
             TimePart::Hours => &mut self.hours,
@@ -283,6 +339,8 @@ impl TimeParts {
         *one = color;
     }
 
+    /// Returns the colors from that part of the file. A color that is missing
+    /// or wrong is None, and the others stay.
     fn read(table: Option<&toml::Value>) -> Self {
         let color = |key: &str| table?.get(key)?.as_str().and_then(Rgb::read);
         Self {
@@ -294,9 +352,18 @@ impl TimeParts {
     }
 }
 
+// ============================================================================
+// Public API: The Look
+// ============================================================================
+
+/// A whole look: what the file holds, and what the window is drawn from.
+///
+/// Values that are as usual are left out of the file where the attributes say
+/// so, which keeps it short.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Theme {
+    /// The name of a ready look, or one that a person gave it.
     pub name: String,
     /// 1 is as it was made, 1.5 is half as big again.
     pub size: f32,
@@ -322,16 +389,21 @@ pub struct Theme {
     /// Dark mode takes a light look along, and light mode a dark one.
     #[serde(skip_serializing_if = "is_on")]
     pub follows: bool,
+    /// Every color of the window.
     pub colors: Colors,
     /// Other words for a piece of the window, by its name. Empty takes it away.
     pub words: BTreeMap<String, String>,
 }
 
+/// Returns the value itself. serde calls it to leave a switch that is on, as it
+/// is made, out of the file. It needs a function that takes a reference.
 fn is_on(on: &bool) -> bool {
     *on
 }
 
 impl Theme {
+    /// Returns on which side of the time a picture stands, or None if it is
+    /// only in the menu.
     pub fn beside(&self, corner: Corner) -> Option<Beside> {
         let on = |side: &[Corner]| side.contains(&corner);
         match (on(&self.left_of_time), on(&self.right_of_time)) {
@@ -341,13 +413,16 @@ impl Theme {
         }
     }
 
-    /// All that stand there, from left to right.
+    /// Returns all pictures that stand beside the time, from left to right.
     pub fn in_the_bar(&self) -> Vec<Corner> {
         [self.left_of_time.clone(), self.right_of_time.clone()].concat()
     }
 
-    /// Right before or right after another one. One that is only in the menu
-    /// can't have a neighbor in the bar.
+    /// Moves a picture right before another one in the bar, or right after it with
+    /// `after`.
+    ///
+    /// Returns false and changes nothing if the two are the same, or if `other` is
+    /// only in the menu, because then it has no place in the bar.
     pub fn put_next_to(&mut self, corner: Corner, other: Corner, after: bool) -> bool {
         if corner == other || self.beside(other).is_none() {
             return false;
@@ -361,6 +436,8 @@ impl Theme {
         true
     }
 
+    /// Moves a picture to the end of one side of the time, or with None back
+    /// into the menu only.
     pub fn put_beside(&mut self, corner: Corner, to: Option<Beside>) {
         self.left_of_time.retain(|c| *c != corner);
         self.right_of_time.retain(|c| *c != corner);
@@ -383,6 +460,7 @@ pub enum Corner {
 }
 
 impl Corner {
+    /// All of them.
     pub const ALL: [Self; 4] = [
         Self::Network,
         Self::Notifications,
@@ -391,20 +469,26 @@ impl Corner {
     ];
 }
 
-/// See [`Theme::way_back`].
+/// What it takes to undo one change of the look. It is stored as JSON with the
+/// change. See [`Theme::way_back`].
+///
+/// Unknown fields are refused, so that only a text from `way_back` is taken for
+/// one of these.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Back {
-    /// None when there was nothing.
+    /// Each value that changed, by its name, as it was. None when there was
+    /// nothing.
     values: BTreeMap<String, Option<toml::Value>>,
-    /// On the left of the time, on the right, or in the menu.
+    /// Where each picture that moved stood before: true is left of the time,
+    /// false right of it, and None only in the menu.
     corners: Vec<(Corner, Option<bool>)>,
     /// All that stood there, from left to right, when only their order changed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     order: Vec<Corner>,
 }
 
-/// Where one of them can stand as well.
+/// The sides of the time where a picture can stand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Beside {
     Left,
@@ -412,6 +496,7 @@ pub enum Beside {
 }
 
 impl Default for Theme {
+    /// Returns the look "Night" at its usual size, which TalkOS starts with.
     fn default() -> Self {
         Self {
             name: "Night".into(),
@@ -431,15 +516,19 @@ impl Default for Theme {
     }
 }
 
+/// The smallest size that a look can have, as a factor.
 pub const SMALLEST: f32 = 0.7;
+/// The biggest size that a look can have.
 pub const BIGGEST: f32 = 2.5;
 
 /// The steps that a browser goes in.
 const STEPS: [f32; 10] = [0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5];
 
-/// The next step up or down. A size in between goes to the nearest step on
-/// that side.
+/// Returns the next size up or down. A size in between goes to the nearest
+/// step on that side. At the end of the steps it stays as it is.
 pub fn next_size(size: f32, bigger: bool) -> f32 {
+    // Sizes are decimal numbers that are never exact. What is this close to a
+    // step counts as that step.
     const SAME: f32 = 0.005;
     let next = match bigger {
         true => STEPS.into_iter().find(|step| *step > size + SAME),
@@ -448,25 +537,36 @@ pub fn next_size(size: f32, bigger: bool) -> f32 {
     next.unwrap_or(size)
 }
 
-/// How far a wheel or two fingers have to go for one step.
+/// Adds up how far a wheel or two fingers went, until it is enough for one step
+/// of the size.
 #[derive(Debug, Default)]
 pub struct Notches {
+    /// What was moved since the last step, below zero for down.
     so_far: f32,
+    /// When the last move came.
     last: Option<std::time::Instant>,
 }
 
 impl Notches {
+    /// Takes one move and returns the steps up, or down below zero.
+    ///
     /// A notch of a wheel is one step. Two fingers send many small moves, and
-    /// those add up to one now and then, so that the size never jumps.
-    /// Returns the steps up, or down below zero.
+    /// those add up to one now and then, so that the size never jumps. `now` is
+    /// the time of the move.
     pub fn turn(&mut self, notches: f32, now: std::time::Instant) -> i32 {
         const PAUSE: std::time::Duration = std::time::Duration::from_millis(400);
         let new = self.last.is_none_or(|last| now - last > PAUSE);
+        // A pause or a turn in the other direction starts from nothing. The
+        // product is below zero when the two have different signs.
         if new || self.so_far * notches < 0.0 {
             self.so_far = 0.0;
         }
         self.last = Some(now);
+        // At most one step at a time, also when a fast wheel reports several
+        // notches at once.
         self.so_far += notches.clamp(-1.0, 1.0);
+        // Ten times 0.1 is a tiny bit less than 1 for the computer. The 0.01
+        // makes sure that it still counts as a whole step.
         let steps = (self.so_far + self.so_far.signum() * 0.01).trunc();
         self.so_far -= steps;
         steps as i32
@@ -474,19 +574,28 @@ impl Notches {
 }
 
 impl Theme {
+    // ============================================================================
+    // Public API: Reading and Writing the File
+    // ============================================================================
+
+    /// Returns the path of the file with the look, in the settings folder.
     pub fn path() -> PathBuf {
         paths::config_dir().join("look.toml")
     }
 
+    /// Returns the look of this user. Without a file it is the usual one.
     pub fn load() -> Self {
         Self::load_from(&Self::path())
     }
 
+    /// Returns the look from a file, or the usual one if the file can not be
+    /// read.
     pub fn load_from(path: &Path) -> Self {
         std::fs::read_to_string(path).map_or_else(|_| Self::default(), |text| Self::read(&text))
     }
 
-    /// Reads it value by value, so that one mistake costs one value.
+    /// Returns the look that a text describes. It reads value by value, so that
+    /// one mistake costs one value.
     pub fn read(text: &str) -> Self {
         let made = Self::default();
         let Ok(table) = text.parse::<toml::Table>() else {
@@ -494,7 +603,7 @@ impl Theme {
         };
         let word = |key: &str| {
             let value = table.get(key).and_then(toml::Value::as_str).unwrap_or("");
-            // A name, and no more than that.
+            // A name of a look or a font, and no more than that.
             let plain = value
                 .chars()
                 .all(|c| c.is_alphanumeric() || " -_'.".contains(c));
@@ -508,6 +617,8 @@ impl Theme {
             toml::Value::Integer(size) => Some(*size as f32),
             _ => None,
         });
+        // Start with every usual color, and put the good ones of the file over
+        // them. A name that is not a color of the window is left out.
         let colors = table.get("colors").and_then(toml::Value::as_table);
         let mut all = toml::Table::try_from(made.colors).unwrap_or_default();
         for (key, value) in colors.into_iter().flatten() {
@@ -518,6 +629,7 @@ impl Theme {
             }
         }
         let name = word("name");
+        // A switch is only off if the file says so.
         let on = |key: &str| table.get(key).and_then(toml::Value::as_bool) != Some(false);
         // One that nobody knows is left out, and the rest stays.
         let side = |key: &str| -> Vec<Corner> {
@@ -553,17 +665,21 @@ impl Theme {
         }
     }
 
-    /// What a piece of the window says, by its usual words.
+    /// Returns what a piece of the window says in this look. `usual` is what it
+    /// says as it was made, and also what comes back if nobody changed it.
     pub fn word<'a>(&'a self, usual: &'a str) -> &'a str {
         let piece = WORDS.iter().find(|w| w.usual() == usual);
         piece.map_or(usual, |piece| self.says(piece))
     }
 
+    /// Returns the words of one piece: those of this look, or the usual ones.
     pub fn says(&self, piece: &Shown) -> &str {
         let own = self.words.get(piece.id);
         own.map_or_else(|| piece.usual(), String::as_str)
     }
 
+    /// Writes the look to its file. The usual look needs no file, so then the
+    /// file is deleted. Returns the error as text.
     pub fn save(&self) -> Result<(), String> {
         let path = Self::path();
         if *self == Self::default() {
@@ -574,13 +690,21 @@ impl Theme {
         }
         let text = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(paths::config_dir()).map_err(|e| e.to_string())?;
+        // Written to a second file first and then renamed. A rename happens in
+        // one step, so the look is never half written, whatever happens.
         let new = path.with_extension("new");
         std::fs::write(&new, text).map_err(|e| e.to_string())?;
         std::fs::rename(&new, &path).map_err(|e| e.to_string())
     }
 
-    /// What brings this look back after a change to `after`: only what that
-    /// change was about. What was changed later stays.
+    // ============================================================================
+    // Public API: Taking a Change Back
+    // ============================================================================
+
+    /// Returns the way back from `after` to this look, as JSON text for
+    /// `put_back`.
+    ///
+    /// It holds only what that change was about, so what was changed later stays.
     pub fn way_back(&self, after: &Self) -> String {
         let mut back = Back::default();
         let [was, is] = [self, after].map(Self::flat);
@@ -591,6 +715,8 @@ impl Theme {
         for corner in Corner::ALL {
             let was = self.beside(corner);
             if was != after.beside(corner) {
+                // Some(true) is left, Some(false) is right, and None is the
+                // menu.
                 let left = was.map(|side| side == Beside::Left);
                 back.corners.push((corner, left));
             }
@@ -601,12 +727,17 @@ impl Theme {
         serde_json::to_string(&back).unwrap_or_default()
     }
 
-    /// Goes that way, from however it looks by now. Up to 0.5.11 the whole look
-    /// was kept in its place.
+    /// Takes a change back from however the look is by now, and saves it.
+    ///
+    /// `way` is the text from `way_back`. Up to 0.5.11 it was the whole look, and
+    /// that still works. Returns the error as text if it can not be saved.
     pub fn put_back(way: &str) -> Result<(), String> {
         Self::load().went_back(way).save()
     }
 
+    /// Returns this look with the change taken back. It saves nothing. A `way`
+    /// that is not from `way_back` is read as a whole look, as older versions
+    /// wrote it.
     fn went_back(self, way: &str) -> Self {
         let Ok(back) = serde_json::from_str::<Back>(way) else {
             return Self::read(way);
@@ -619,6 +750,8 @@ impl Theme {
                 None => flat.remove(&key),
             };
         }
+        // From flat names like "colors/accent" back to a table with parts in
+        // it, so that the usual reading checks every value.
         let mut table = toml::Table::new();
         for (key, value) in flat {
             match key.split_once('/') {
@@ -642,6 +775,8 @@ impl Theme {
             look.put_beside(corner, left.map(side));
         }
         // What came there since stays behind them.
+        // Put them in the order they had. The sort keeps the order of equal
+        // ones, so newcomers stay as they were among themselves.
         let place = |c: &Corner| back.order.iter().position(|was| was == c);
         let last = back.order.len();
         look.left_of_time.sort_by_key(|c| place(c).unwrap_or(last));
@@ -649,8 +784,8 @@ impl Theme {
         look
     }
 
-    /// Each value by its name, "colors/accent", without the pictures beside
-    /// the time, which have a place each.
+    /// Returns each value by its name, like "colors/accent". The pictures beside
+    /// the time are not in it, because they have a place each.
     fn flat(&self) -> BTreeMap<String, toml::Value> {
         let mut all = BTreeMap::new();
         for (key, value) in toml::Table::try_from(self).unwrap_or_default() {
@@ -667,7 +802,8 @@ impl Theme {
         all
     }
 
-    /// What will be hard to read, if anything.
+    /// Returns the name of the first thing that will be hard to read, or None if
+    /// everything is fine.
     pub fn hard_to_read(&self) -> Option<&'static str> {
         let c = &self.colors;
         [
@@ -682,7 +818,11 @@ impl Theme {
     }
 }
 
-/// Words in the window that a person can change.
+// ============================================================================
+// Public API: Words That Can Be Changed
+// ============================================================================
+
+/// A piece of the window whose words a person can change.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Shown {
     /// How the file with the look calls it.
@@ -694,12 +834,14 @@ pub struct Shown {
     pub can_go: bool,
 }
 
+/// Returns one entry for WORDS. It is `const` so that the list can be made
+/// while the program is built.
 const fn shown(id: &'static str, words: &'static str, can_go: bool) -> Shown {
     Shown { id, words, can_go }
 }
 
 impl Shown {
-    /// What it says as it was made.
+    /// Returns what it says as it was made, in the language that is spoken now.
     pub fn usual(&self) -> &'static str {
         match self.words {
             "" => self.id,
@@ -707,22 +849,26 @@ impl Shown {
         }
     }
 
-    /// Said about it: "The hint in the box says ... now."
+    /// Returns its name for a sentence about it: "The hint in the box says ... now."
     pub fn name(&self) -> &'static str {
         lang::text(&format!("in_the_window.{}.name", self.id))
     }
 
-    /// What people call it, without its words.
+    /// Returns what people call it, without its words.
     pub fn called(&self) -> &'static [String] {
         lang::list(&format!("in_the_window.{}.called", self.id))
     }
 
-    /// Older files with a look have the English words in place of the name.
+    /// Returns true if a name in the file means this piece. Older files have the
+    /// English words in place of the name.
     fn is(&self, name: &str) -> bool {
         self.id == name || !self.words.is_empty() && lang::english(self.words) == name
     }
 }
 
+/// Every piece whose words can be changed. The first value is its name in the
+/// file, the second its key in the language file, and the last one says whether
+/// it can be taken away.
 pub const WORDS: &[Shown] = &[
     shown("hint", "window.say_what_you_want", true),
     shown("paco", "menu.paco", true),
@@ -739,8 +885,9 @@ pub const WORDS: &[Shown] = &[
     shown("newest", "menu.newest", false),
 ];
 
-/// These say what a switch really does, or where something goes. They stay
-/// true under every look, also one from someone else.
+/// Keys of words that nobody can change. They say what a switch really does,
+/// or where something goes, and stay true under every look, also one from
+/// someone else.
 const TRUE_WORDS: &[&str] = &[
     "menu.private_chat",
     "menu.end_private_chat",
@@ -812,12 +959,13 @@ const TRUE_WORDS: &[&str] = &[
     "window.delete",
 ];
 
-/// [`TRUE_WORDS`] in the language that is spoken now.
+/// Returns the words of [`TRUE_WORDS`] in the language that is spoken now.
 pub fn true_words() -> impl Iterator<Item = &'static str> {
     TRUE_WORDS.iter().map(|key| lang::text(key))
 }
 
-/// One short line that shows what it holds, or nothing.
+/// Returns the words without spaces around them if they are fit for the window:
+/// one line of at most 80 characters that shows what it holds. None if not.
 pub fn fit_to_show(words: &str) -> Option<String> {
     // Marks that turn the direction of writing can make words look like others.
     let hidden = |c: char| {
@@ -829,6 +977,8 @@ pub fn fit_to_show(words: &str) -> Option<String> {
     fine.then(|| words.to_string())
 }
 
+/// Returns the own words from the file, by the name of the piece. What is
+/// unknown, not fit to show, or empty where it may not be, is left out.
 fn read_words(table: &toml::Table) -> BTreeMap<String, String> {
     let all = table.get("words").and_then(toml::Value::as_table);
     all.into_iter()
@@ -841,8 +991,13 @@ fn read_words(table: &toml::Table) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// Looks that come with it: background, panel, line, text, faint, accent,
-/// bubble and the text in it.
+// ============================================================================
+// Public API: The Looks That Come With It
+// ============================================================================
+
+/// The looks that come with it, besides "Night". Each has 8 colors in this
+/// order: background, panel, line, text, faint, accent, bubble and the text in
+/// it.
 const READY: &[(&str, [u32; 8])] = &[
     (
         "Day",
@@ -876,7 +1031,7 @@ const READY: &[(&str, [u32; 8])] = &[
     ),
 ];
 
-/// Every look by its name, the usual one first.
+/// Returns the names of all looks, the usual one first.
 pub fn names() -> Vec<&'static str> {
     std::iter::once("Night")
         .chain(READY.iter().map(|(name, _)| *name))
@@ -884,10 +1039,15 @@ pub fn names() -> Vec<&'static str> {
 }
 
 impl Theme {
-    /// The look that goes with a dark computer, or with a light one, when this
-    /// one doesn't. Colors that somebody picked themselves stay.
+    /// Returns the name of the look to change to on a dark or a light computer, or
+    /// None if this one can stay.
+    ///
+    /// Colors that somebody picked themselves stay, and so does a look that is set
+    /// not to follow.
     pub fn goes_with(&self, dark: bool) -> Option<&'static str> {
         let is_dark = self.colors.background.light() < 0.5;
+        // It is their own when no ready look has this name, or when its
+        // background is another one by now.
         let theirs =
             ready(&self.name).is_none_or(|colors| colors.background != self.colors.background);
         let other = if dark { "Night" } else { "Day" };
@@ -895,12 +1055,16 @@ impl Theme {
     }
 }
 
+/// Returns the colors of a ready look by its name, or None if there is none.
+/// Capital letters make no difference.
 pub fn ready(name: &str) -> Option<Colors> {
     if name.eq_ignore_ascii_case("Night") {
         return Some(Colors::default());
     }
     let (_, all) = READY.iter().find(|(n, _)| n.eq_ignore_ascii_case(name))?;
     let [background, panel, line, text, faint, accent, bubble, bubble_text] =
+        // Each number holds three bytes, like 0xRR_GGBB. The shift moves the
+        // wanted byte to the end, and `as u8` keeps only that one.
         all.map(|c| Rgb((c >> 16) as u8, (c >> 8) as u8, c as u8));
     // On a bright background, the colors that warn have to be darker.
     let bright = background.light() > 0.5;
@@ -925,10 +1089,16 @@ pub fn ready(name: &str) -> Option<Colors> {
     })
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// One change goes back and a later one stays, also with a way back from an
+    /// older version.
     #[test]
     fn a_change_is_taken_back_alone() {
         let first = Theme::default();
@@ -951,6 +1121,7 @@ mod tests {
         assert_eq!(now.went_back(&old), second);
     }
 
+    /// A picture can be put beside another one, and the old order comes back.
     #[test]
     fn the_small_pictures_have_an_order_that_comes_back() {
         let mut was = Theme::default();
@@ -969,6 +1140,8 @@ mod tests {
         assert_eq!(was.right_of_time.len(), 3);
     }
 
+    /// In every look, also with strong contrast, Paco's bubble differs from the
+    /// background and its words and links are easy to read.
     #[test]
     fn his_bubble_can_be_told_apart_and_read_in_every_look() {
         for name in names() {
@@ -982,6 +1155,8 @@ mod tests {
         }
     }
 
+    /// A bubble that is turned off is still off after writing and reading, and
+    /// the change can be taken back.
     #[test]
     fn a_bubble_that_is_off_stays_off() {
         let mut look = Theme::default();
@@ -1025,6 +1200,7 @@ mod tests {
         }
     }
 
+    /// Every ready look has text and small things that can be read.
     #[test]
     fn every_look_can_be_read() {
         for name in names() {
@@ -1046,6 +1222,8 @@ mod tests {
         }
     }
 
+    /// The words of a switch can not be changed by a file, and words that must
+    /// be there can not be made empty.
     #[test]
     fn words_that_say_what_a_switch_does_stay_true() {
         let look = Theme::read(
@@ -1063,6 +1241,8 @@ mod tests {
         assert_eq!(again, look);
     }
 
+    /// A file with mistakes loses only the wrong values, and what is written
+    /// can be read again.
     #[test]
     fn a_file_holds_values_and_a_mistake_costs_one() {
         let look = Theme::read(
@@ -1079,6 +1259,7 @@ mod tests {
         assert_eq!(Rgb(0, 0, 0).contrast(Rgb(255, 255, 255)).round(), 21.0);
     }
 
+    /// The size goes to the next step, and stops at both ends.
     #[test]
     fn the_size_goes_in_steps() {
         assert_eq!(next_size(1.0, true), 1.1);
@@ -1091,6 +1272,8 @@ mod tests {
         assert_eq!(next_size(0.7, false), 0.7);
     }
 
+    /// A notch of the wheel is one step, small moves add up, and a pause clears
+    /// what is left.
     #[test]
     fn two_fingers_go_as_gently_as_a_wheel() {
         use std::time::{Duration, Instant};
@@ -1109,3 +1292,5 @@ mod tests {
         assert_eq!(fingers.turn(0.2, at(3000)), 0);
     }
 }
+
+// END OF FILE

@@ -1,7 +1,21 @@
-//! What is running, in words: which program takes the memory or the work.
-//!
-//! One program is many processes, so they are added up. And a computer that
-//! speaks has to know itself: what thinks for Paco is Paco.
+// ============================================================================
+// File: talkos-core/src/core/assistant/running.rs
+// Module: Running (what takes memory and work)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Tells what is running, in words: which program takes the memory or the
+// work of the processor.
+//
+//   - Added up: one program is many processes, so they are added up under the
+//     name that people know.
+//   - It knows itself: what thinks for Paco is Paco. The model and TalkOS are
+//     called "me" and never offered for closing.
+//   - Two ways to look: who works hard is measured over a short moment. Who
+//     takes the most memory is read from `ps`.
+//   - How it fits: the engine calls the what_... functions. slow.rs and
+//     was_busy.rs use the names and sizes from here.
+// ============================================================================
 
 use super::engine::{Assistant, Session};
 use super::reply::Reply;
@@ -15,21 +29,33 @@ use std::time::Duration;
 /// Size, work, the group it belongs to and its name. Then all there is.
 const ALL: &str = "ps -eo rss=,pcpu=,cgroup:300=,comm=; echo ==; grep MemTotal /proc/meminfo";
 
+// ============================================================================
+// Public API: What Is Found
+// ============================================================================
+
+/// What one program uses, with all of its processes together.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Using {
     pub name: String,
+    /// True for TalkOS and what runs the model.
     me: bool,
     pub kb: u64,
+    /// How much of the processor it uses, in percent.
     pub work: f64,
     /// The name is that of a process, which says little to most people.
     is_process: bool,
 }
 
+/// What works at one moment, and how much memory there is.
 pub(super) struct AtWork {
     pub all: Vec<Using>,
     pub free_kb: u64,
     pub total_kb: u64,
 }
+
+// ============================================================================
+// Internal Helpers
+// ============================================================================
 
 /// Parts of the desktop and the system that nobody knows by name.
 const KNOWN: &[(&str, &str)] = &[
@@ -52,6 +78,10 @@ const KNOWN: &[(&str, &str)] = &[
     ("NetworkManager", "the network"),
 ];
 
+/// Reads what the command ALL printed. Returns what each program uses and the
+/// whole memory in kB, which is 0 when it is missing.
+///
+/// `apps` are the installed apps. Lines that do not look right are left out.
 fn read(out: &str, apps: &[App]) -> (Vec<Using>, u64) {
     let (lines, total) = out.split_once("\n==").unwrap_or((out, ""));
     let total = total
@@ -60,6 +90,8 @@ fn read(out: &str, apps: &[App]) -> (Vec<Using>, u64) {
         .unwrap_or(0);
     let mut all: Vec<Using> = Vec::new();
     for line in lines.lines() {
+        // The first three words are the memory, the work and the group. The
+        // rest is the name, which may have blanks in it.
         let mut words = line.split_whitespace();
         let (Some(kb), Some(work), Some(group)) = (
             words.next().and_then(|w| w.parse::<u64>().ok()),
@@ -80,6 +112,9 @@ fn read(out: &str, apps: &[App]) -> (Vec<Using>, u64) {
                 one.work += work;
             }
             None => all.push(Using {
+                // `is_process` stands first because it still reads `name`. The
+                // next line moves `name` into the new value, and after that it
+                // is gone.
                 is_process: name == program,
                 name,
                 me,
@@ -91,7 +126,15 @@ fn read(out: &str, apps: &[App]) -> (Vec<Using>, u64) {
     (all, total)
 }
 
+// ============================================================================
+// Public API: Names and Sizes
+// ============================================================================
+
 /// The app that a process belongs to, and whether that is me.
+///
+/// `group` is the control group, in which systemd keeps the processes of one
+/// app together, and `program` is the name of the process. The second value is
+/// true for TalkOS. Without a better name, the name of the process is returned.
 pub(super) fn whose(group: &str, program: &str, apps: &[App]) -> (String, bool) {
     let unit = group.rsplit('/').next().unwrap_or(group);
     let mine = [
@@ -104,7 +147,9 @@ pub(super) fn whose(group: &str, program: &str, apps: &[App]) -> (String, bool) 
     if mine.contains(&program) || unit.contains("ollama") || unit.starts_with("talkosd") {
         return ("me".to_string(), true);
     }
-    // "app-gnome-org.gnome.Nautilus-2301.scope", "snap.firefox.firefox-….scope"
+    // The groups have names like "app-gnome-org.gnome.Nautilus-2301.scope" and
+    // "snap.firefox.firefox-1a.scope".
+    // systemd writes a "-" inside a name as \x2d.
     let unit = unit.replace("\\x2d", "-");
     let app = apps.iter().find(|app| {
         let id = app.id.trim_end_matches(".desktop");
@@ -145,6 +190,7 @@ pub(super) fn whose(group: &str, program: &str, apps: &[App]) -> (String, bool) 
     (name.to_string(), false)
 }
 
+/// The size in words, in MB, or in GB from about one GB on. `kb` is in kB.
 pub(super) fn size(kb: u64) -> String {
     match kb as f64 / 1_048_576.0 {
         gb if gb >= 0.95 => t!("running.gb", gb = format!("{:.1}", gb)),
@@ -152,17 +198,27 @@ pub(super) fn size(kb: u64) -> String {
     }
 }
 
+/// Returns `text` with its first letter large. Empty text stays empty.
 pub(super) fn first_up(text: &str) -> String {
     let mut letters = text.chars();
     letters
         .next()
+        // Some letters become two when they are large, so this is a chain and
+        // not one letter.
         .map(|c| c.to_uppercase().chain(letters).collect())
         .unwrap_or_default()
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 impl Assistant {
     /// The list behind the answer: the point first, then a line for each, with
     /// headings and names that are whole.
+    ///
+    /// `by_memory` says which first line it gets. The order of the lines is the
+    /// one in `now`.
     fn listed(&self, now: &AtWork, by_memory: bool) -> String {
         let top: Vec<&Using> = now.all.iter().take(LISTED).collect();
         let about = self.what_they_are(&top);
@@ -185,6 +241,8 @@ impl Assistant {
                 total = size(now.total_kb)
             ),
         };
+        // The blanks are added by hand, because the letters have to be counted
+        // and not the bytes. ":>10" puts a number to the right in ten places.
         let row = |name: &str, work: &str, kb: &str| {
             let gap = " ".repeat(WIDE.saturating_sub(name.chars().count()));
             [name.to_string(), gap, format!("{work:>10}{kb:>9}")].concat()
@@ -207,6 +265,9 @@ impl Assistant {
 
     /// What the package says that a process belongs to: "tracker-extract-3" is
     /// "metadata database, indexer and search tool".
+    ///
+    /// Returns the texts by the name of the process. One that no package owns
+    /// is missing.
     fn what_they_are(&self, all: &[&Using]) -> HashMap<String, String> {
         let names: Vec<String> = all
             .iter()
@@ -216,6 +277,9 @@ impl Assistant {
         if names.is_empty() {
             return HashMap::new();
         }
+        // For each name: the file it runs from, then the package that this file
+        // belongs to, then the first line about that package. The system cuts
+        // names after 15 letters, so the search uses 15 too.
         let ask = [
             "for n in ",
             &names.join(" "),
@@ -234,10 +298,14 @@ impl Assistant {
             .collect()
     }
 
+    /// Whether a program with `name` in its name runs now. TalkOS itself does
+    /// not count.
     pub(super) fn runs_by_name(&self, name: &str) -> bool {
         let look = self.parts.system.look_at_work();
         let apps = (self.parts.apps)();
         let low = name.to_lowercase();
+        // Compared with itself, one look gives everything that runs, and no
+        // work.
         look.since(&look).iter().any(|share| {
             let (name, me) = whose(&share.unit, &share.program, &apps);
             !me && name.to_lowercase().contains(&low)
@@ -245,6 +313,8 @@ impl Assistant {
     }
 
     /// What each program does at this moment, the hardest worker first.
+    ///
+    /// It takes a moment, because the work is the difference between two looks.
     pub(super) fn at_work(&self) -> AtWork {
         let before = self.parts.system.look_at_work();
         std::thread::sleep(A_MOMENT);
@@ -253,6 +323,8 @@ impl Assistant {
         let mut all: Vec<Using> = Vec::new();
         for share in now.since(&before) {
             let (name, me) = whose(&share.unit, &share.program, &apps);
+            // In percent of the whole processor, so all cores together make
+            // 100.
             let work = share.cores / now.cores() * 100.0;
             match all.iter_mut().find(|one| one.name == name) {
                 Some(one) => {
@@ -278,6 +350,9 @@ impl Assistant {
 
     /// "What is slowing the computer down?": who works hard at this moment, not
     /// on average since it was opened.
+    ///
+    /// Offers to close it when it is an app, and keeps the list in the session
+    /// for "show me the list".
     pub(super) fn what_works_the_hardest(&mut self, session: &mut Session) -> Reply {
         let now = self.at_work();
         let [first, rest @ ..] = now.all.as_slice() else {
@@ -319,6 +394,8 @@ impl Assistant {
     }
 
     /// "What is running?": the windows, and what works behind them.
+    ///
+    /// The list goes into the details of the reply.
     pub(super) fn what_runs(&mut self) -> Reply {
         let now = self.at_work();
         if now.all.is_empty() {
@@ -335,6 +412,8 @@ impl Assistant {
             .details(self.listed(&now, false))
     }
 
+    /// Tells which program uses the most memory, and which one comes next. The
+    /// list is kept in the session for "show me the list".
     pub(super) fn what_takes_the_most(&mut self, session: &mut Session) -> Reply {
         let out = self.run_quietly(ALL).stdout;
         let (mut all, total) = read(&out, &(self.parts.apps)());
@@ -373,10 +452,15 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Internal Helpers: Fixed Values
+// ============================================================================
+
 /// Long enough to tell who works now.
 const A_MOMENT: Duration = Duration::from_millis(900);
 /// From this much of the whole processor on, someone may notice.
 const HARD: f64 = 8.0;
+/// So many lines the list has at most.
 const LISTED: usize = 8;
 /// As wide as a name may be, so that all three columns fit the window.
 const WIDE: usize = 44;
@@ -384,10 +468,16 @@ const WIDE: usize = 44;
 /// Behind an answer that said it in words.
 pub(super) const SHOW: &str = "show me the list";
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Proves that processes are added up under the right names, that the model
+    /// counts as TalkOS, and how sizes are written.
     #[test]
     fn adds_up_what_belongs_together_and_knows_itself() {
         let app = |id: &str, name: &str, program: &str| App {
@@ -427,3 +517,5 @@ mod tests {
         );
     }
 }
+
+// END OF FILE

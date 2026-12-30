@@ -1,10 +1,21 @@
-//! Any browser at any site: "open firefox to google", "go to wikipedia",
-//! "youtube in brave".
-//!
-//! The browsers come from this computer, so a new one is known at once. An
-//! address is only used when it was said, or belongs to a name on the list
-//! below. For any other name I search the web and say so, because a guessed
-//! address can lead anywhere.
+// ============================================================================
+// File: talkos-core/src/core/assistant/browser.rs
+// Module: Browser and Sites
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Understands any site in any browser: "open firefox to google", "go to
+// wikipedia", "youtube in brave".
+//
+//   - Browsers: they come from this computer, so a new one is known at once.
+//   - Addresses: one is only used when it was said, or belongs to a name on
+//     the list below. For any other name TalkOS searches the web and says so,
+//     because a guessed address can lead anywhere.
+//   - How it fits in: the engine calls understand() and browse() when no
+//     browser is named. open_parts.rs uses the helpers here to read a sentence
+//     that names one.
+//   - Limit: the forms are English.
+// ============================================================================
 
 use super::engine::Assistant;
 use super::everyday::for_an_address;
@@ -112,6 +123,7 @@ pub(super) const BROWSERS: &[&str] = &[
     "zen",
 ];
 
+/// Where to go.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum To {
     /// A name or an address, as it was said.
@@ -120,6 +132,12 @@ pub(super) enum To {
     Search(String, Option<&'static str>),
 }
 
+// ============================================================================
+// Internal Helpers: Names and Addresses
+// ============================================================================
+
+/// Returns the name and address of a site on the list, for its exact name,
+/// whatever the case.
 pub(super) fn well_known(said: &str) -> Option<(&'static str, &'static str)> {
     SITES
         .iter()
@@ -128,6 +146,9 @@ pub(super) fn well_known(said: &str) -> Option<(&'static str, &'static str)> {
 }
 
 /// An address the way people type it: "example.com/page".
+///
+/// Returns the address with https:// in front, or None when it does not look
+/// like one. An address that begins with http:// or https:// stays as it is.
 pub(super) fn address(said: &str) -> Option<String> {
     let low = said.to_lowercase();
     if low.starts_with("http://") || low.starts_with("https://") {
@@ -165,6 +186,9 @@ fn is_plainly_an_address(said: &str) -> bool {
         })
 }
 
+/// Returns the name and address of a site that people name, also by a nickname
+/// or with a slip of the finger. None when the list has no such site, or when
+/// more than one is as close.
 pub(super) fn known_name(said: &str) -> Option<(&'static str, &'static str)> {
     let said = said.trim();
     let bare = said
@@ -197,6 +221,8 @@ pub(super) fn known_name(said: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
+// Said before an order. The space at the end makes sure that only whole words
+// come off.
 const POLITE: &[&str] = &[
     "please ",
     "hey ",
@@ -246,6 +272,7 @@ const GOES: &[&str] = &[
     "check",
     "look at",
 ];
+// What starts a search.
 const LOOKS: &[&str] = &[
     "search for",
     "search",
@@ -255,7 +282,12 @@ const LOOKS: &[&str] = &[
     "find",
 ];
 
-/// Words up to the end of one of these, and the rest.
+// ============================================================================
+// Internal Helpers: Taking Words Off
+// ============================================================================
+
+/// Returns what follows one of these beginnings, or None when the text starts
+/// with none of them. The longest one is tried first, and only whole words count.
 pub(super) fn after<'a>(text: &'a str, starts: &[&str]) -> Option<&'a str> {
     let mut all: Vec<&&str> = starts.iter().collect();
     all.sort_by_key(|s| std::cmp::Reverse(s.len()));
@@ -266,12 +298,17 @@ pub(super) fn after<'a>(text: &'a str, starts: &[&str]) -> Option<&'a str> {
 }
 
 /// Take a beginning off, whatever the size of its letters.
+///
+/// None when the text does not start with it.
 fn strip<'a>(text: &'a str, start: &str) -> Option<&'a str> {
+    // get() gives None instead of a panic when the cut would be in the middle
+    // of a letter.
     let head = text.get(..start.len())?;
     head.eq_ignore_ascii_case(start)
         .then(|| &text[start.len()..])
 }
 
+/// Returns the request without polite words before and after it.
 pub(super) fn without_politeness(text: &str) -> String {
     let mut text = text.trim().replace('\u{2019}', "'");
     while let Some(rest) = POLITE.iter().find_map(|p| strip(&text, p)) {
@@ -294,7 +331,8 @@ pub(super) fn without_politeness(text: &str) -> String {
     }
 }
 
-/// How each browser is asked for one, by the program it runs.
+/// Returns the option that opens a private window, by the program that the
+/// browser runs. None for a browser that is not known here.
 pub(super) fn private_option(app: &App) -> Option<&'static str> {
     let is = |name: &str| app.program.contains(name) || app.id.contains(name);
     Some(if is("edge") {
@@ -312,11 +350,17 @@ pub(super) fn private_option(app: &App) -> Option<&'static str> {
     })
 }
 
+/// Whether an app says of itself that it is a web browser.
 pub(super) fn is_browser(app: &App) -> bool {
     app.categories.iter().any(|c| c == "WebBrowser")
 }
 
-/// A site or a search with no word about the browser.
+// ============================================================================
+// Internal Helpers: Reading
+// ============================================================================
+
+/// Reads a site or a search from a message that says nothing about a browser.
+/// Returns None when it is about something else, or when that is not sure.
 pub(super) fn understand(text: &str) -> Option<To> {
     if text.contains('\n') || text.len() > 300 {
         return None;
@@ -361,7 +405,9 @@ pub(super) fn understand(text: &str) -> Option<To> {
     (sure && !name.is_empty()).then(|| To::Site(name.to_string()))
 }
 
-/// Without a browser or a site in it, a search may be one for files.
+/// Reads a search and returns what to look for, and where. With `in_browser`
+/// any search counts. Without it, one that names no site and no web is left
+/// alone, because it may be about files.
 pub(super) fn search(text: &str, in_browser: bool) -> Option<To> {
     let site_in = |name: &str| {
         let low = name.to_lowercase();
@@ -402,7 +448,8 @@ pub(super) fn search(text: &str, in_browser: bool) -> Option<To> {
     (in_browser && !words.is_empty()).then(|| To::Search(words.to_string(), None))
 }
 
-/// "the wikipedia website" is Wikipedia, and surely a site.
+/// Takes the words for a website off: "the wikipedia website" is Wikipedia.
+/// Returns the rest, and true when such words were there, so it is a site.
 pub(super) fn without_kind(said: &str) -> (String, bool) {
     let mut said = said.trim();
     let mut sure = false;
@@ -437,7 +484,8 @@ pub(super) fn without_kind(said: &str) -> (String, bool) {
     (said.to_string(), sure)
 }
 
-/// The page of a search, and what to call it.
+/// Returns what to call a search, and the address of its page. `place` is one of
+/// SEARCHES, or None for the web.
 pub(super) fn search_address(words: &str, place: Option<&str>) -> (String, String) {
     let start = place
         .and_then(|place| SEARCHES.iter().find(|(name, _)| *name == place))
@@ -449,8 +497,12 @@ pub(super) fn search_address(words: &str, place: Option<&str>) -> (String, Strin
     (format!("a search of {at} for {words}"), address)
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 impl Assistant {
-    /// In the usual browser.
+    /// Opens a site or a search in the usual browser and returns the answer.
     pub(super) fn browse(&mut self, to: &To) -> Reply {
         // Said by name, or in full.
         let (what, address) = match to {
@@ -476,7 +528,14 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Internal Helpers: Browsers
+// ============================================================================
+
 /// The installed browser that a name means.
+///
+/// `here` are the installed browsers, and `name` is in small letters. None when
+/// it is not installed.
 pub(super) fn named(here: &[App], name: &str) -> Option<App> {
     let same = |app: &&App| {
         let program = app.program.to_lowercase();
@@ -501,6 +560,7 @@ pub(super) fn named(here: &[App], name: &str) -> Option<App> {
     here.iter().filter(not_mixed_up).find(same).cloned()
 }
 
+/// Returns the text with a capital letter at the beginning of each word.
 pub(super) fn with_capitals(name: &str) -> String {
     name.split(' ')
         .map(|word| {
@@ -513,10 +573,15 @@ pub(super) fn with_capitals(name: &str) -> String {
         .join(" ")
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Makes a browser for the tests.
     fn here(name: &str, id: &str, program: &str) -> App {
         App {
             id: id.into(),
@@ -529,6 +594,7 @@ mod tests {
         }
     }
 
+    /// Returns the browsers that these tests take as installed.
     fn installed() -> Vec<App> {
         vec![
             here("Firefox", "firefox_firefox", "firefox"),
@@ -538,6 +604,8 @@ mod tests {
         ]
     }
 
+    /// Returns what understand() read as one short text: a site, or
+    /// "site?words" for a search.
     fn u(text: &str) -> Option<String> {
         Some(match understand(text)? {
             To::Site(site) => without_kind(&site).0,
@@ -546,6 +614,8 @@ mod tests {
         })
     }
 
+    /// Checks the sites and searches that are read without a word about a
+    /// browser.
     #[test]
     fn a_site_needs_no_browser_beside_it() {
         for (text, to) in [
@@ -563,6 +633,7 @@ mod tests {
         }
     }
 
+    /// Checks that requests for apps, files and named browsers are left alone.
     #[test]
     fn other_things_are_left_alone() {
         for text in [
@@ -597,6 +668,8 @@ mod tests {
         }
     }
 
+    /// Checks which installed browser a name means, and that Chrome is not
+    /// Chromium.
     #[test]
     fn a_name_is_matched_to_what_is_installed() {
         let here = installed();
@@ -611,6 +684,8 @@ mod tests {
         assert_eq!(is("tor browser"), None);
     }
 
+    /// Checks that only names on the list, with small slips, and real addresses
+    /// give an address.
     #[test]
     fn an_address_is_never_made_up() {
         assert_eq!(known_name("youtub").map(|s| s.0), Some("YouTube"));
@@ -633,3 +708,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

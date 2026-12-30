@@ -1,9 +1,22 @@
-//! What Paco brings up without being asked.
-//!
-//! Everything that he says by himself goes through here: whether it matters
-//! enough, whether this person wants to hear about it, and whether he said it
-//! before. Keeping quiet about something changes nothing in what is kept, and
-//! asking still gets the whole answer.
+// ============================================================================
+// File: talkos-core/src/core/assistant/speaking_up.rs
+// Module: Speaking Up (what Paco says unasked)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Decides what Paco brings up without being asked.
+//
+//   - One door: everything that he says by himself goes through here. It is
+//     checked whether it matters enough, whether this person wants to hear
+//     about it, and whether he said it before.
+//   - Being quiet about something changes nothing in what is kept. Asking for
+//     it still gets the whole answer.
+//   - The answer: when someone says yes, no or "not that again" right after,
+//     `about_what_came_up` knows what it is about.
+//   - How it fits in: the hello in engine.rs asks for these. Other files with
+//     something to say (stays.rs, trouble.rs, housekeeping.rs) ask
+//     `may_bring_up` first.
+// ============================================================================
 
 use super::engine::{confirmation, Assistant, Confirmation, OnProgress, Session};
 use super::learned::Lesson;
@@ -18,16 +31,22 @@ use crate::t;
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 
+// ============================================================================
+// Topics
+// ============================================================================
+
 /// On the button right after he was told to be quiet, and good at any time.
 pub(super) const TELL_ME_AGAIN: &str = "you can tell me about that again";
 
 const MINUTE: i64 = 60_000;
-/// Right after it stopped they know.
+/// Before this much time has passed they know themselves that it stopped.
 const FRESH: i64 = 30 * MINUTE;
+/// What is older than a day is not brought up any more.
 const A_DAY: i64 = 24 * 60 * MINUTE;
-/// After as many other commands they have moved on.
+/// After more than this many other commands they have moved on.
 const MOVED_ON: usize = 3;
 
+/// The kinds of things that he may bring up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
@@ -45,7 +64,8 @@ pub enum Kind {
     Trouble,
 }
 
-/// One thing he may bring up.
+/// One thing he may bring up. It is also what someone can ask him to be quiet
+/// about.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Topic {
     pub kind: Kind,
@@ -54,6 +74,7 @@ pub struct Topic {
 }
 
 impl Topic {
+    /// Returns the topic for everything of this kind.
     pub fn all(kind: Kind) -> Self {
         Self {
             kind,
@@ -61,7 +82,7 @@ impl Topic {
         }
     }
 
-    /// Fits after "hear about".
+    /// Returns the topic in words that fit after "hear about".
     pub fn in_words(&self) -> String {
         match self.kind {
             Kind::Unfinished => "things that stopped partway".to_string(),
@@ -73,21 +94,31 @@ impl Topic {
         }
     }
 
+    /// Returns true if being quiet about `self` includes `other`. A topic
+    /// without a name in `about` covers its whole kind.
     fn covers(&self, other: &Self) -> bool {
         self.kind == other.kind && (self.about.is_empty() || self.about == other.about)
     }
 }
 
+// ============================================================================
+// Something Left Unfinished
+// ============================================================================
+
 /// Something they set out to do, and why it stopped.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Unfinished {
+    /// The command that stopped.
     pub record: Record,
     /// "Installing vlc".
     pub goal: String,
+    /// Why it stopped, when its output tells that.
     why: Option<&'static str>,
 }
 
 impl Unfinished {
+    /// Returns the sentence about it: what stopped, when and why.
+    /// `counts_to_24` says how the user reads the clock.
     fn in_words(&self, now: DateTime<Local>, counts_to_24: bool) -> String {
         let at = said_at::beside(self.record.time_utc_ms / 1000, now, counts_to_24);
         let when = match at.split_once(", ") {
@@ -106,7 +137,10 @@ impl Unfinished {
     }
 }
 
-/// What is worth going on with. Looking for a file that isn't there, a slip of
+/// Returns the last command that is worth going on with, or None.
+///
+/// `records` are the commands of the last time, the oldest first, and `now_ms`
+/// is the time in milliseconds. Looking for a file that isn't there, a slip of
 /// the finger or a wrong option is nothing anyone set out to finish.
 pub(super) fn unfinished(records: &[Record], now_ms: i64) -> Option<Unfinished> {
     for (later, record) in records.iter().rev().enumerate() {
@@ -118,8 +152,9 @@ pub(super) fn unfinished(records: &[Record], now_ms: i64) -> Option<Unfinished> 
             continue;
         };
         let why = why(record);
-        // It was at work, and not just turned away.
+        // It was at work for a while, and not just turned away.
         let at_work = why.is_some() || record.timed_out || record.duration_ms > 5_000;
+        // A program that is stopped with Ctrl+C ends with 130.
         let stopped_by_hand = record.exit_code == Some(130);
         if !at_work || stopped_by_hand {
             continue;
@@ -136,6 +171,8 @@ pub(super) fn unfinished(records: &[Record], now_ms: i64) -> Option<Unfinished> 
     None
 }
 
+/// Returns why a command stopped, read from the end of its output, or None when
+/// that isn't one of the known reasons. The words fit after "because".
 fn why(record: &Record) -> Option<&'static str> {
     let said = format!("{}\n{}", record.stdout_tail, record.stderr_tail).to_lowercase();
     let has = |any: &[&str]| any.iter().any(|part| said.contains(part));
@@ -154,6 +191,8 @@ fn why(record: &Record) -> Option<&'static str> {
         Some("the connection was lost")
     } else if has(&["input/output error", "i/o error"]) {
         Some("the drive had an error")
+    // A program that is killed from outside ends with 137. The system does that
+    // when the memory runs out.
     } else if has(&["dpkg was interrupted", "out of memory"]) || record.exit_code == Some(137) {
         Some("it was cut off")
     } else {
@@ -161,8 +200,10 @@ fn why(record: &Record) -> Option<&'static str> {
     }
 }
 
-/// What a command is for, when that is something to finish: "Installing vlc",
-/// "The update", "Copying photos".
+/// Returns what a command is for, when that is something to finish: "Installing
+/// vlc", "The update", "Copying photos". None for any other command.
+///
+/// With several commands on one line, the last one that has a goal counts.
 fn goal(command: &str) -> Option<String> {
     let script = lexer::parse(command).ok()?;
     script.commands.iter().rev().find_map(|one| {
@@ -207,6 +248,8 @@ fn goal(command: &str) -> Option<String> {
             "cp" | "rsync" | "scp" => Some(t!("speaking_up.copying", first = name(first?))),
             "mv" => Some(t!("speaking_up.moving", first = name(first?))),
             "wget" | "curl" => {
+                // Without an option like "-o", curl only prints what it gets,
+                // so there is nothing to finish.
                 let keeps = *program == "wget"
                     || rest
                         .iter()
@@ -230,6 +273,10 @@ fn goal(command: &str) -> Option<String> {
     })
 }
 
+// ============================================================================
+// Understanding What Is Said
+// ============================================================================
+
 /// What was said about something he brought up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Wish {
@@ -239,8 +286,11 @@ pub(super) enum Wish {
     Again,
 }
 
-/// Words, not sentences: something that says no more, something about
-/// speaking, and something that points at what was just said.
+/// Returns whether someone wants to hear no more about something, or to hear
+/// about it again. None for anything else.
+///
+/// It goes by words and not by whole sentences: something that says no more,
+/// something about speaking, and something that points at what was just said.
 pub(super) fn understand(text: &str) -> Option<Wish> {
     let low = text
         .to_lowercase()
@@ -321,7 +371,8 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     (points && (no && speaks || silence && words.len() <= 8)).then_some(Wish::Quiet)
 }
 
-/// "Only bring things up when I ask", "tell me everything you notice".
+/// Returns how much he should bring up, from sentences like "only bring things
+/// up when I ask" and "tell me everything you notice". None for anything else.
 pub(super) fn how_much(text: &str) -> Option<BringsUp> {
     let low = format!(" {} ", text.to_lowercase().replace('\u{2019}', "'"));
     let has = |any: &[&str]| any.iter().any(|part| low.contains(part));
@@ -362,7 +413,12 @@ pub(super) fn how_much(text: &str) -> Option<BringsUp> {
     }
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 impl Assistant {
+    /// Saves how much he brings up from now on, and says so.
     pub(super) fn set_brings_up(&mut self, how: BringsUp) -> Reply {
         let mut settings = self.settings.clone();
         settings.paco.brings_up = how;
@@ -377,8 +433,10 @@ impl Assistant {
         })
     }
 
-    /// Whether something may be brought up now. `matters` is for what a
-    /// person would want to be woken for.
+    /// Returns true if this topic may be brought up now.
+    ///
+    /// `matters` is for what a person would want to be woken for. A topic that
+    /// someone asked to be quiet about never may.
     pub(super) fn may_bring_up(&self, topic: &Topic, matters: bool) -> bool {
         let enough = match self.settings.paco.brings_up {
             BringsUp::WhenAsked => false,
@@ -388,7 +446,11 @@ impl Assistant {
         enough && !self.learned.hushed().any(|quiet| quiet.covers(topic))
     }
 
-    /// Something that stopped partway, for the hello. Once.
+    /// Returns a question for the hello about something that stopped partway,
+    /// or None. Each such thing is asked about once.
+    ///
+    /// It also goes on the list of to-dos, so that it isn't lost without an
+    /// answer.
     pub(super) fn something_unfinished(&self) -> Option<String> {
         let topic = Topic::all(Kind::Unfinished);
         if self.is_private() || !self.may_bring_up(&topic, true) {
@@ -425,8 +487,11 @@ impl Assistant {
         ))
     }
 
-    /// A program that starts by itself since a while and that nobody asked to:
-    /// said once with the hello. The first look only takes down what is there.
+    /// Returns a sentence for the hello about a program that starts by itself
+    /// since a while and that nobody asked to. Each is said once.
+    ///
+    /// The first look only writes down what is there, because nobody knows
+    /// since when that was so.
     pub(super) fn something_starts_now(&self) -> Option<String> {
         const KEY: &str = "starts by itself";
         let topic = Topic::all(Kind::Startup);
@@ -448,7 +513,8 @@ impl Assistant {
         if there == known {
             return None;
         }
-        // What was switched on through me was asked for.
+        // What was switched on through me was asked for. The list of changes
+        // that can be undone says what that was.
         let all = self.parts.undo.all();
         let asked_for = |name: &str| {
             let about = ["the start of ", name].concat();
@@ -478,26 +544,35 @@ impl Assistant {
         Some(says)
     }
 
-    /// The program that the hello was about.
+    /// Returns the program that the hello was about, or None when it was about
+    /// something else.
     pub(super) fn starts_since_lately(&self) -> Option<String> {
         let topic = self.brought_up.borrow();
         let topic = topic.as_ref().filter(|t| t.kind == Kind::Startup)?;
         Some(topic.about.clone())
     }
 
-    /// An answer to what he brought up a moment ago.
-    /// A yes, a no or a "not that again", right after he brought something up.
+    /// Returns true if `text` is a yes, a no or a "not that again", right after
+    /// he brought something up.
     pub(super) fn answers_what_came_up(&self, text: &str) -> bool {
         let just_now = self.brought_up.borrow().is_some();
         just_now && (confirmation(text).is_some() || understand(text) == Some(Wish::Quiet))
     }
 
+    /// Answers what someone says about the thing he brought up a moment ago.
+    /// Returns None when the text is about something else.
+    ///
+    /// What a yes does depends on the topic: it sets settings back, makes room,
+    /// runs updates, or explains what failed. "Not that again" is kept as
+    /// something learned, and works both ways.
     pub(super) fn about_what_came_up(
         &mut self,
         session: &mut Session,
         text: &str,
         progress: OnProgress,
     ) -> Option<Reply> {
+        // `take` leaves nothing behind, so only the very next sentence can be
+        // an answer.
         let topic = self.brought_up.take();
         if let Some(topic) = &topic {
             if topic.kind == Kind::Settings {
@@ -573,6 +648,10 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -581,6 +660,8 @@ mod tests {
 
     const HOUR: i64 = 60 * MINUTE;
 
+    /// Returns a record of a command that ran so many hours before hour 100,
+    /// for so many seconds. `says` is its error output.
     fn ran(command: &str, hours_ago: i64, seconds: u64, code: i32, says: &str) -> Record {
         let outcome = Outcome {
             exit_code: Some(code),
@@ -593,6 +674,9 @@ mod tests {
         record
     }
 
+    /// An installation that failed for lack of room counts. A typing mistake,
+    /// something stopped by hand, something old or fresh, and something they
+    /// moved on from don't.
     #[test]
     fn only_what_stopped_partway_is_unfinished() {
         let goal = |records: &[Record]| unfinished(records, 100 * HOUR).map(|u| u.goal);
@@ -635,6 +719,7 @@ mod tests {
         assert_eq!(goal(&moved_on), None);
     }
 
+    /// Commands get the right goal in words, and one that only looks gets none.
     #[test]
     fn a_goal_reads_like_one() {
         for (command, expected) in [
@@ -652,6 +737,8 @@ mod tests {
         assert_eq!(goal("grep x y"), None);
     }
 
+    /// Many ways to say "no more of that" and "tell me again" are read right,
+    /// and other short sentences are not taken for one.
     #[test]
     fn enough_of_that_in_many_words() {
         for text in [
@@ -684,3 +771,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

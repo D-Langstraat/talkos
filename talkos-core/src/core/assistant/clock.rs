@@ -1,10 +1,22 @@
-//! The time in the bar of the Smart Terminal: its color, or whether it is
-//! there at all. It says nothing about modes, so the color is only a taste.
-//!
-//! The clock on the desktop is another one, in `pieces`. Only that one can be
-//! hidden or moved as "the clock". This one is "the clock in the bar", unless
-//! the other is gone already, and only this one has a color. Its hours, the
-//! colon and the minutes can each have another one.
+// ============================================================================
+// File: talkos-core/src/core/assistant/clock.rs
+// Module: Clock in the Bar (assistant wish)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Changes the time in the bar of the Smart Terminal: its color, or whether
+// it is there at all.
+//
+//   - Only a taste: the color says nothing about modes.
+//   - Two clocks: the one on the desktop is another one, in `pieces`. Only
+//     that one can be hidden or moved as "the clock". This one is "the clock
+//     in the bar", unless the other is gone already. Then `pieces` hands
+//     "hide the clock" over to this file. Only this one has a color.
+//   - Pieces: the hours, the colon, the minutes and AM or PM can each have a
+//     color of their own.
+//   - How it fits in: `understand` reads the sentence, `set_clock` saves the
+//     new look in the theme and writes down how to take it back.
+// ============================================================================
 
 use super::again::CHATTER;
 use super::engine::Assistant;
@@ -16,9 +28,16 @@ use crate::core::theme::{Clock, Rgb, Theme, TimePart, TimeParts};
 use crate::core::undo::LOOK;
 use crate::t;
 
+// ============================================================================
+// Public API: What Can Be Asked
+// ============================================================================
+
+/// The sentence behind the button that hides it.
 pub(super) const HIDE: &str = "hide the clock in the bar";
+/// The sentence behind the button that brings it back.
 pub(super) const SHOW: &str = "show the clock in the bar";
 
+/// What someone wants with the clock in the bar.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Wish {
     /// A color by its name: some shade of it that can be read.
@@ -31,12 +50,17 @@ pub(super) enum Wish {
     Parts(Vec<(Vec<TimePart>, Shade)>),
 }
 
+/// The color that one piece of the time gets.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Shade {
     Named(String),
     Exactly(Rgb),
     Usual,
 }
+
+// ============================================================================
+// Internal Helpers: Reading the Sentence
+// ============================================================================
 
 /// What may stand around it. With any other word it's about something else,
 /// or about more than this.
@@ -49,6 +73,7 @@ const AROUND: &[&str] = &[
     "could", "would", "you", "like", "i'd", "see", "is", "but", "bright", "really", "super",
     "nice", "go", "with", "one",
 ];
+/// Words for the color that it has when nobody chose one.
 const USUAL: &[&str] = &["normal", "usual", "default", "original", "standard"];
 
 /// What the pieces are called.
@@ -66,8 +91,12 @@ const AROUND_A_PART: &[&str] = &[
 /// The pieces that weren't named.
 const REST: &[&str] = &["rest", "others", "other", "else", "everything"];
 
-/// "The hours blue and the minutes red". Each piece of the sentence names
-/// what it's about and a color, or it takes the color of the one behind it.
+/// Reads a sentence about pieces of the time: "the hours blue and the minutes
+/// red".
+///
+/// Each piece of the sentence names what it's about and a color, or it takes
+/// the color of the one behind it. Returns None if a word is left over, if a
+/// color is not known, or if no piece of the time is named.
 fn of_the_pieces(text: &str) -> Option<Wish> {
     let low = text
         .to_lowercase()
@@ -102,6 +131,7 @@ fn of_the_pieces(text: &str) -> Option<Wish> {
                 .filter(|p| !named.contains(p))
                 .collect();
         }
+        // The same piece said twice in a row counts once.
         these.dedup();
         let left: Vec<&str> = piece
             .iter()
@@ -129,6 +159,8 @@ fn of_the_pieces(text: &str) -> Option<Wish> {
         parts.push((these, shade));
     }
     // "The hours and the minutes red": both.
+    // Goes from the end to the beginning, so that a piece without a color gets
+    // the one that comes after it. `clone()?` gives up when there is none.
     let mut shade = None;
     let mut all = Vec::new();
     for (these, own) in parts.into_iter().rev() {
@@ -139,6 +171,11 @@ fn of_the_pieces(text: &str) -> Option<Wish> {
     (!all.is_empty()).then_some(Wish::Parts(all))
 }
 
+/// Reads what someone wants with the clock in the bar. Returns None if `text`
+/// is about something else, or about more than this.
+///
+/// Hiding and showing need the bar in the sentence. A color doesn't, because
+/// only this clock has one.
 pub(super) fn understand(text: &str) -> Option<Wish> {
     if let Some(wish) = of_the_pieces(text) {
         return Some(wish);
@@ -178,6 +215,8 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         || has(&["disappear", "vanish", "invisible"])
         || has(&["take"]) && has(&["off", "out", "away"]);
     let there = brings_back(&words) || has(&["put", "get", "have", "need"]) && has(&["back"]);
+    // What is left after the words for hiding and showing are gone has to be
+    // nothing, or the sentence is about more.
     left.retain(|w| !takes_away("", &[w]) && !brings_back(&[w]));
     left.retain(|w| !["disappear", "vanish", "invisible"].contains(w));
     match (left.is_empty() && bar, gone, there) {
@@ -187,8 +226,11 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     }
 }
 
-/// The same color, as light or as dark as it takes to be read on `under`.
-/// Black and white have no other shade.
+/// Returns the same color, as light or as dark as it takes to be read on
+/// `under`.
+///
+/// Black and white have no other shade and stay as they are. If no shade is
+/// clear enough, the color stays as it is too.
 fn readable(color: Rgb, under: Rgb) -> Rgb {
     let (black, white) = (Rgb(0, 0, 0), Rgb(255, 255, 255));
     if color == black || color == white {
@@ -198,13 +240,16 @@ fn readable(color: Rgb, under: Rgb) -> Rgb {
         true => white,
         false => black,
     };
+    // Goes toward white or black in small steps and takes the first shade with
+    // a contrast of 4.5, a common limit for text that is easy to read.
     (0..=6)
         .map(|step| color.mix(away, f64::from(step) * 0.1))
         .find(|shade| shade.contrast(under) >= 4.5)
         .unwrap_or(color)
 }
 
-/// "The minutes are red now."
+/// Returns the sentence that says what a piece is like now: "The minutes are
+/// red now."
 fn what_a_part_is_now(these: &[TimePart], shade: &Shade) -> String {
     let names: Vec<String> = these
         .iter()
@@ -232,7 +277,16 @@ fn what_a_part_is_now(these: &[TimePart], shade: &Shade) -> String {
     }
 }
 
+// ============================================================================
+// Integration Points: The Assistant
+// ============================================================================
+
 impl Assistant {
+    /// Carries out a wish about the clock in the bar and returns the answer.
+    ///
+    /// The new look is saved in the theme, and the way back is written down for
+    /// "undo that". A color that is hard to see is used all the same, and the
+    /// answer says so.
     pub(super) fn set_clock(&mut self, wish: Wish) -> Reply {
         let before = Theme::load();
         let mut look = before.clone();
@@ -327,14 +381,21 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Returns the wish for a color by its name, as short test data.
     fn named(color: &str) -> Option<Wish> {
         Some(Wish::Named(color.into()))
     }
 
+    /// Sentences about its color and about hiding it are understood, and those
+    /// about something else are left alone.
     #[test]
     fn its_color_and_whether_it_is_there() {
         for (said, wish) in [
@@ -381,6 +442,7 @@ mod tests {
         }
     }
 
+    /// Each piece of the time can get a color, also by "the rest".
     #[test]
     fn its_pieces_have_a_color_each() {
         use TimePart::*;
@@ -427,6 +489,8 @@ mod tests {
         }
     }
 
+    /// A color by its name is always made light enough to read on a dark bar,
+    /// except black.
     #[test]
     fn a_named_color_is_a_shade_that_can_be_read() {
         let dark = Rgb(0x16, 0x1a, 0x21);
@@ -438,3 +502,5 @@ mod tests {
         assert_eq!(readable(Rgb(0, 0, 0), dark), Rgb(0, 0, 0));
     }
 }
+
+// END OF FILE

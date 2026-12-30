@@ -1,45 +1,34 @@
 // ============================================================================
 // File: talkos-core/src/core/skills/builtin/echo.rs
-// Module: Built-in Skill - system.echo (v2 - TTS ENABLED)
+// Module: Built-in Skill: Echo
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
-// A simple debugging skill used throughout TalkOS development.
+// Gives back what it is given, as data and as spoken text. It is there for
+// testing: if an echo comes back right, then the router, the reading of the
+// arguments and the registry all work.
 //
-// This skill:
-//
-//   * Returns the arguments exactly as provided
-//   * Provides a deterministic, no-side-effects response
-//   * Helps validate that the router, argument extractor, and registry
-//     are all functioning correctly
-//   * NOW SPEAKS the echoed text via TTS
-//
-// It is intentionally minimal and always succeeds.
-//
-// TTS Support:
-//   * Extracts text from "text" or "raw" argument
-//   * Speaks the text back to the user
-//   * Example: /skill echo hello world -> speaks "hello world"
+//   - It always succeeds and changes nothing.
+//   - The text is read from the argument "text", or else from "raw", which is
+//     what the router and the shell send.
+//   - Example: /skill echo hello world speaks "hello world".
 // ============================================================================
 
 use crate::core::skills::skill::{SkillBackend, SkillResult};
 use serde_json::{json, Value};
 
-// ----------------------------------------------------------------------------
-// EchoSkill
-// ----------------------------------------------------------------------------
-// Behavior:
-//   Input:  any JSON payload
-//   Output: SkillResult containing the same payload + TTS output
-// ----------------------------------------------------------------------------
-
+/// The skill that repeats its input. It holds no data.
 pub struct EchoSkill;
 
 impl SkillBackend for EchoSkill {
+    /// Returns the fixed name of this skill. The shell registers it under the
+    /// shorter name "echo".
     fn id(&self) -> &'static str {
         "system.echo"
     }
 
+    /// Returns all arguments unchanged under "echo", and speaks the text in
+    /// them. Without a text it says so, and that is a success too.
     fn execute(&self, args: Value) -> SkillResult {
         // Extract text to echo from args.
         // Try "text" first (explicit), then "raw" (from router/shell)
@@ -73,6 +62,4 @@ impl SkillBackend for EchoSkill {
     }
 }
 
-// ============================================================================
 // END OF FILE
-// ============================================================================

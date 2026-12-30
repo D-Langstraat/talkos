@@ -1,5 +1,17 @@
-//! Names that mean two places. A small model answers for the one it hears of
-//! most, so it is told about the other when nobody said which.
+// ============================================================================
+// File: talkos-core/src/core/assistant/same_name.rs
+// Module: Same Name (names that mean two places)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Knows a few names that mean two places, like Georgia. A small model answers
+// for the one it hears of most, so it is told about the other when nobody
+// said which.
+//
+//   - How it fits: the engine adds the sentence from here to the facts that
+//     go to the model with the question.
+//   - Limit: a short list by hand, with questions in English.
+// ============================================================================
 
 use crate::core::lang;
 
@@ -29,6 +41,9 @@ const TWO: &[(&str, &[&str])] = &[
     ),
 ];
 
+/// Returns the sentence for the model, or None when no such name is in
+/// `question`, when it is clear which one is meant, or when it is not about a
+/// place.
 pub(super) fn for_prompt(question: &str) -> Option<String> {
     let low = question.to_lowercase();
     let words: Vec<&str> = low.split(|c: char| !c.is_alphanumeric()).collect();
@@ -66,6 +81,8 @@ pub(super) fn for_prompt(question: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// Proves that the sentence comes only when nobody said which place is
+    /// meant.
     #[test]
     fn only_when_nobody_said_which() {
         assert!(for_prompt("capital of georgia")
@@ -77,3 +94,5 @@ mod tests {
         assert!(for_prompt("write to georgia about lunch").is_none());
     }
 }
+
+// END OF FILE

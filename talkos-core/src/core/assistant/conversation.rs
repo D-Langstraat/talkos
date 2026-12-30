@@ -1,5 +1,22 @@
-//! The running conversation: what is kept, what is summed up, and the quiet
-//! work done between questions.
+// ============================================================================
+// File: talkos-core/src/core/assistant/conversation.rs
+// Module: Conversation (assistant)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Looks after the running conversation: what is kept, what is summed up, and
+// the quiet work done between questions.
+//
+//   - Quiet work: naming chats, summaries, search and the record of the
+//     system are done while nobody waits for an answer. The service calls
+//     for one small piece at a time, so a new question never waits long.
+//   - Privacy: names and summaries are always made by the model on this
+//     computer, never by the cloud, because they need a whole chat.
+//   - Marks: each message is kept with whether it goes along to the cloud,
+//     so that a restart doesn't change that.
+//   - Limits: without a model here, chats keep their first words as a name
+//     and get no summary.
+// ============================================================================
 
 use super::brain::{Carries, Question};
 use super::engine::{confirmation, is_housekeeping, tokens, Assistant, Turn};
@@ -26,6 +43,10 @@ const EMBED_AT_A_TIME: usize = 4;
 /// Vectors from an older version that are made shorter per quiet moment.
 const PACK_AT_A_TIME: usize = 200;
 
+// ============================================================================
+// Public API: Quiet Work Without the Assistant
+// ============================================================================
+
 /// What background work comes to next.
 pub enum Quiet {
     /// Read what was said for what it means, with this. It can take minutes on
@@ -35,6 +56,11 @@ pub enum Quiet {
     More(bool),
 }
 
+/// Reads a few more texts for what they mean, with `model`. Returns how many,
+/// where EMBED_AT_A_TIME means that there may be more to do.
+///
+/// It opens the database itself and doesn't need the assistant, so questions
+/// can be answered while it runs.
 pub fn read_meaning(model: &dyn Embedder) -> Result<usize, String> {
     let conn = database::open_database().map_err(|e| e.to_string())?;
     let smaller = database::pack_some(&conn, PACK_AT_A_TIME).unwrap_or(false);
@@ -51,11 +77,14 @@ pub fn read_meaning(model: &dyn Embedder) -> Result<usize, String> {
 /// Fewer messages than this keep the first guess as their name.
 const WORTH_A_NAME: i64 = 6;
 
+/// What the model is asked for a name. The chat itself follows in a message of
+/// its own.
 const NAME_REQUEST: &str = "\
 Below is what someone asked for in one chat, in order. Give the chat a name for a list, like a \
 label on a folder: two to five words that say what most of it was about, in their own words. \
 Answer with the name only.";
 
+/// What the model is asked for a summary.
 const SUMMARY_REQUEST: &str = "\
 Write a summary of this conversation for your own memory, so you can pick it up \
 later as a friend would. Keep names, dates, numbers and exact wording that matter. \
@@ -68,9 +97,16 @@ Technical details
 Unresolved
 Write only what was said. Do not add advice.";
 
+// ============================================================================
+// Integration Points: Keeping What Is Said
+// ============================================================================
+
 impl Assistant {
-    /// Keep one side of the conversation, in memory and on disk.
-    /// Says which message it became, when it was written down.
+    /// Keeps one side of the conversation, in memory and on disk.
+    ///
+    /// `role` is "user" or "assistant". `private` says that `text` holds something
+    /// read from the user's files, logs or chats. Returns which message it became,
+    /// or None if it was not written down.
     pub(super) fn remember(
         &mut self,
         role: &'static str,
@@ -121,7 +157,8 @@ impl Assistant {
         message
     }
 
-    /// What was shown with the last answer stays with it.
+    /// Keeps what was shown with the last answer together with it, such as pictures
+    /// and buttons. `message` is the answer on disk, if it was written down.
     pub(super) fn it_showed(&mut self, message: Option<i64>, reply: &Reply) {
         let goes = self.turns.last().is_some_and(|turn| turn.things.goes);
         let things = Things {
@@ -146,7 +183,8 @@ impl Assistant {
         }
     }
 
-    /// Which button of the last answer they took stays with it.
+    /// Keeps which button of an answer they took. `label` is what stood on it. If
+    /// no recent answer had that button, nothing happens.
     pub(super) fn they_took(&mut self, label: &str) {
         /// They may have asked how far it is in between.
         const BACK: usize = 6;
@@ -165,7 +203,8 @@ impl Assistant {
         }
     }
 
-    /// "How far is it?", asked while something ran, and what he said to that.
+    /// Keeps a question that was asked while something ran, like "how far is it?",
+    /// and what he said to that. Only if the request that runs is kept as well.
     pub fn said_aside(&mut self, asked: &str, reply: &Reply) {
         if !self.kept_request {
             return;
@@ -175,7 +214,10 @@ impl Assistant {
         self.it_showed(message, reply);
     }
 
-    /// The last answer is from the cloud, and stays marked as that.
+    /// Marks the last answer as one from the cloud, from the model called `model`.
+    ///
+    /// It also marks which messages the cloud has read by now, so that they don't
+    /// count as staying here any more.
     pub(super) fn it_was_the_cloud(&mut self, message: Option<i64>, model: &str) {
         let Some(turn) = self.turns.last_mut() else {
             return;
@@ -199,8 +241,8 @@ impl Assistant {
         }
     }
 
-    /// Pick up where the last run left off: the newest summary and everything
-    /// said after it.
+    /// Picks up where the last run left off: loads the newest summary and
+    /// everything said after it.
     pub(super) fn load_conversation(&mut self) {
         // What lay in one chat is none of the other's business.
         self.dropped = None;
@@ -236,6 +278,8 @@ impl Assistant {
             .collect();
     }
 
+    /// Closes this chat, starts a new one and returns the greeting. A chat in
+    /// which nothing was said is deleted.
     pub(super) fn new_chat(&mut self) -> Reply {
         // The old conversation is summed up in a quiet moment, so this is
         // instant even on a slow computer.
@@ -252,7 +296,11 @@ impl Assistant {
         }
     }
 
-    /// Do one piece of background work. Returns whether there may be more.
+    // ============================================================================
+    // Integration Points: Quiet Work
+    // ============================================================================
+
+    /// Does one piece of background work and returns whether there may be more.
     /// Called when nobody is waiting for an answer.
     pub fn quiet_work(&mut self) -> bool {
         match self.begin_quiet_work() {
@@ -264,8 +312,10 @@ impl Assistant {
         }
     }
 
-    /// The part of it that needs him. What takes long and doesn't is handed
-    /// back, so that whoever asks something meanwhile gets an answer.
+    /// Does the part of the quiet work that needs him.
+    ///
+    /// What takes long and doesn't need him is handed back as `Quiet::Meaning`, so
+    /// that whoever asks something meanwhile gets an answer.
     pub fn begin_quiet_work(&mut self) -> Quiet {
         use crate::core::exec::runner::gives_way;
         self.look_after_what_he_keeps();
@@ -286,12 +336,14 @@ impl Assistant {
         }
     }
 
-    /// What came of [`read_meaning`], and the rest.
+    /// Takes in what came of [`read_meaning`] and does the rest. Returns whether
+    /// there may be more to do.
     pub fn end_quiet_work(&mut self, read: Result<usize, String>) -> bool {
         use crate::core::exec::runner::gives_way;
         self.has_read(read) || gives_way() || self.sum_up_long_chat() || self.sum_up_old_chat()
     }
 
+    /// Brings the search, the record of the system and the settings up to date.
     /// Each of these takes a moment, and someone may come after any of them.
     fn look_after_what_he_keeps(&mut self) {
         use crate::core::exec::runner::gives_way;
@@ -320,6 +372,8 @@ impl Assistant {
         }
     }
 
+    /// Returns the model that reads texts for their meaning, or None if there
+    /// is none or it failed a few minutes ago.
     pub(super) fn reads_meaning(&self) -> Option<Arc<dyn Embedder>> {
         const TRY_AGAIN_AFTER: Duration = Duration::from_secs(300);
         let lately = |(at, _): &(Instant, String)| at.elapsed() < TRY_AGAIN_AFTER;
@@ -329,6 +383,8 @@ impl Assistant {
         self.parts.embedder.clone()
     }
 
+    /// Takes in how `read_meaning` went and returns whether there may be more.
+    /// After an error the model is left alone for a while.
     fn has_read(&mut self, done: Result<usize, String>) -> bool {
         match done {
             Ok(count) => {
@@ -347,9 +403,12 @@ impl Assistant {
         }
     }
 
+    /// Gives chats a better name that are called after a button.
+    ///
     /// Chats from before buttons stayed out of them are called "show my chats"
     /// or "window options", two or three at a time. They get the first thing
-    /// that was really said, and from there the model takes over.
+    /// that was really said, and from there the model takes over. This looks
+    /// through all chats, so it runs once after each start.
     fn no_button_for_a_name(&mut self) {
         const BEFORE: &str = "Only buttons";
         if std::mem::replace(&mut self.looked_for_buttons, true) {
@@ -373,6 +432,8 @@ impl Assistant {
         }
     }
 
+    /// Returns everything that the user said in a chat, in the order in which
+    /// it was said.
     fn said_in(&self, chat: i64) -> Vec<String> {
         let messages = self.parts.memory.load_conversation_messages(chat);
         let messages = messages.unwrap_or_default().into_iter();
@@ -382,8 +443,8 @@ impl Assistant {
             .collect()
     }
 
-    /// A chat in which nothing was asked and only the window was moved, is
-    /// nothing that anyone looks for later.
+    /// Deletes the current chat if nothing was asked and only the window was moved.
+    /// Nobody looks for that later. A chat with a name of its own stays.
     fn forget_if_nothing_was_said(&mut self) {
         let Some(chat) = self.conversation.filter(|_| !self.is_private()) else {
             return;
@@ -405,8 +466,8 @@ impl Assistant {
         }
     }
 
-    /// Let the model here call one chat after what it was about. Newest first,
-    /// because those are on top of the list.
+    /// Lets the model here call one chat after what it was about. Newest first,
+    /// because those are on top of the list. Returns whether it worked on one.
     fn name_a_chat(&mut self) -> bool {
         // Whole chats go nowhere by themselves. They get a name when he thinks
         // here again, and until then they have their first words.
@@ -452,7 +513,10 @@ impl Assistant {
         false
     }
 
-    /// Always on this computer, like a summary.
+    /// Asks the model on this computer for a name for a chat, never the cloud.
+    ///
+    /// `said` is what the user asked in it. Returns None if that is too little, if
+    /// no model answers, or if the name doesn't come from what was said.
     fn name_for(&mut self, said: &[String]) -> Option<String> {
         let lines: Vec<&str> = said.iter().take(30).map(String::as_str).collect();
         if lines.len() < 2 {
@@ -468,6 +532,8 @@ impl Assistant {
         };
         let name = chat_name::tidy(&self.brain.ask_here(&question)?)?;
         // Only from what was said, and nothing long.
+        // The first four letters of a word are enough to compare, so that
+        // "invoices" still fits "invoice".
         let all = lines.join(" ").to_lowercase();
         let theirs = name.to_lowercase().split_whitespace().any(|word| {
             let stem: String = word
@@ -480,9 +546,15 @@ impl Assistant {
         (theirs && name.split_whitespace().count() <= 7).then_some(name)
     }
 
-    /// Sum up the current conversation before it outgrows the model.
+    // ============================================================================
+    // Internal Helpers: Summaries
+    // ============================================================================
+
+    /// Sums up the current conversation before it outgrows the model.
+    ///
     /// The cloud never gets to see what the model here wrote, so there the
-    /// chat stays as it was said.
+    /// chat stays as it was said. Always returns false, because one summary is all
+    /// there is to do here.
     fn sum_up_long_chat(&mut self) -> bool {
         if self.brain.thinks_there() {
             return false;
@@ -508,6 +580,8 @@ impl Assistant {
                 tokens(&summary),
             );
         }
+        // The last few turns stay word for word. Everything before them is
+        // replaced by the summary.
         let mut kept = self.turns.split_off(self.turns.len() - KEEP_AFTER_SUMMARY);
         let at = self.turns.last().map_or(0, |turn| turn.at);
         self.turns = vec![Turn {
@@ -528,7 +602,8 @@ impl Assistant {
         false
     }
 
-    /// Sum up one finished conversation that has no summary yet.
+    /// Sums up one finished conversation that has no summary yet. Returns true if
+    /// it wrote one, because there may be another.
     fn sum_up_old_chat(&mut self) -> bool {
         if self.brain.thinks_there() {
             return false;
@@ -566,8 +641,12 @@ impl Assistant {
         false
     }
 
-    /// Always on this computer: a summary holds everything that was said.
+    /// Asks the model on this computer for a summary of `transcript`, or returns
+    /// None if there is none. Never the cloud: a summary holds everything that was
+    /// said. If the text is too long, its beginning is left out.
     fn sum_up(&mut self, transcript: &str) -> Option<String> {
+        // Four letters to a token, as `tokens` counts, and some room for the
+        // answer.
         let room = self.brain.prompt_budget().saturating_sub(400) * 4;
         let skipped = transcript.chars().count().saturating_sub(room);
         let recent: String = transcript.chars().skip(skipped).collect();
@@ -582,19 +661,24 @@ impl Assistant {
     }
 }
 
-/// When a stored message was said, in seconds since 1970.
+/// Returns when a stored message was said, in seconds since 1970, or None if
+/// the time can't be read.
 pub(super) fn seconds(time: &str) -> Option<i64> {
     chrono::DateTime::parse_from_rfc3339(time)
         .ok()
         .map(|time| time.timestamp())
 }
 
+/// Writes a conversation as plain text, one line for each turn, with who said
+/// it in front. The `'a` says that role and text are only borrowed.
 fn transcript<'a>(turns: impl Iterator<Item = (&'a str, &'a str)>) -> String {
     turns
         .map(|(role, text)| format!("{role}: {text}\n"))
         .collect()
 }
-/// "Move to the left, show my chats": what was pressed is what it was about.
+
+/// Returns a name for a chat in which only buttons were pressed: "Move to the
+/// left, show my chats". What was pressed is what it was about.
 fn named_by_its_buttons(said: &[String]) -> String {
     let mut pressed: Vec<&str> = Vec::new();
     for one in said {
@@ -618,3 +702,5 @@ fn named_by_its_buttons(said: &[String]) -> String {
         None => t!("conversation.only_looked_around").to_string(),
     }
 }
+
+// END OF FILE

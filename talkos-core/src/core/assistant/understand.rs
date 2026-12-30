@@ -1,13 +1,29 @@
-//! Plain words in, a request out.
-//!
-//! This is the fast path: common requests are recognised in microseconds, with
-//! no model, no network and the same result every time. Anything it does not
-//! recognise is left to the language model, so the rules aim to be right, not
-//! complete. `None` is always a safe answer.
-//!
-//! Matching runs on a lower-case copy of the words while names are taken from
-//! what was typed. When nothing fits, slips of the finger are repaired
-//! ("shutdwon the computre"), as in `slips.rs`, and it is tried again.
+// ============================================================================
+// File: talkos-core/src/core/assistant/understand.rs
+// Module: Understand (the rules for plain orders)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Plain words in, a request out.
+//
+//   - The rules are fast: common requests are recognised with no model, no
+//     network and the same result every time.
+//   - They aim to be right, not complete. `None` is always a safe answer: it
+//     means that this file does not know the sentence, and somebody else has
+//     to read it.
+//   - How it fits in: an AI with tools reads most sentences itself, see
+//     straight.rs. These rules are asked where no AI answers, for orders that
+//     run at a set time, and wherever a part of Paco has to know whether a
+//     sentence is an order at all.
+//   - Matching runs on a lower-case copy of the words, while names are taken
+//     from what was typed.
+//   - When nothing fits, slips of the finger are repaired ("shutdwon the
+//     computre"), as in slips.rs, and it is tried again.
+//
+// Each rule is one function from `Said`, the words of a sentence, to an
+// `Intent`. Their order in `one` matters, because the first that fits wins.
+// Only English is read.
+// ============================================================================
 
 use super::abilities;
 use std::collections::BTreeSet;
@@ -35,7 +51,13 @@ use crate::core::files::find::Kind;
 use crate::core::settings::{AiMode, Showing, Typos};
 use crate::core::undo::PutBack;
 
-/// Recognise a request, also with slips of the finger in it.
+// ============================================================================
+// Public API
+// ============================================================================
+
+/// Recognises a request, also with slips of the finger in it.
+///
+/// Returns what is wanted, or None if no rule fits.
 pub fn understand(text: &str) -> Option<Intent> {
     exactly(text).or_else(|| {
         let mended = slips::mended(text, |text| exactly(text).is_some())?;
@@ -43,7 +65,8 @@ pub fn understand(text: &str) -> Option<Intent> {
     })
 }
 
-/// Recognise a request that is spelled right.
+/// Recognises a request that is spelled right. Returns None for all else, also
+/// for a request with a slip in it.
 pub(super) fn exactly(text: &str) -> Option<Intent> {
     let text = text.trim();
     // `$ ls` and `!ls` mean "exactly this command".
@@ -61,6 +84,9 @@ pub(super) fn exactly(text: &str) -> Option<Intent> {
     recognise(&said)
 }
 
+/// Returns the request in these words, which are no command. Rules about asking
+/// come first, then sentences that forbid something, then several requests in
+/// one, then a single one.
 fn recognise(said: &Said) -> Option<Intent> {
     let said = said.without_politeness();
     // "don't shut down" asks for nothing.
@@ -84,6 +110,8 @@ fn recognise(said: &Said) -> Option<Intent> {
     one(&said)
 }
 
+/// Returns the one request that these words are. The rules are tried from top
+/// to bottom, and the first that fits wins.
 fn one(said: &Said) -> Option<Intent> {
     learning(said)
         .or_else(|| about_talkos(said))
@@ -105,8 +133,11 @@ fn one(said: &Said) -> Option<Intent> {
         .or_else(|| open(said))
 }
 
-/// "open firefox and turn the volume up": only when every part is a request
-/// by itself, so "pictures of cats and dogs" stays whole.
+/// Reads several requests in one sentence, such as "open firefox and turn the
+/// volume up".
+///
+/// Only when every part is a request by itself, so "pictures of cats and dogs"
+/// stays whole. Returns None then.
 fn several(said: &Said) -> Option<Intent> {
     let mut parts = Vec::new();
     let mut start = 0;
@@ -127,6 +158,7 @@ fn several(said: &Said) -> Option<Intent> {
     if parts.len() < 2 {
         return None;
     }
+    // Collecting into an `Option` gives None as soon as one part is no request.
     let requests: Option<Vec<Intent>> = parts
         .iter()
         .map(|part| {
@@ -146,6 +178,7 @@ fn several(said: &Said) -> Option<Intent> {
     requests.map(Intent::Several)
 }
 
+/// A part of a longer sentence has to begin with one of these.
 const VERBS: &[&str] = &[
     "open", "launch", "start", "run", "find", "show", "turn", "set", "mute", "unmute", "make",
     "take", "lock", "restart", "reboot", "shut", "shutdown", "pause", "play", "resume", "skip",
@@ -153,10 +186,12 @@ const VERBS: &[&str] = &[
     "switch", "go", "sleep", "lower", "raise", "increase", "decrease", "tell", "check", "list",
 ];
 
-// ---------------------------------------------------------------------------
-// TalkOS itself
-// ---------------------------------------------------------------------------
+// ============================================================================
+// Internal Helpers: TalkOS Itself
+// ============================================================================
 
+/// Reads what someone says about how often Paco asks before he does something,
+/// about what he may do without asking, and about typos.
 fn how_much_to_ask(said: &Said) -> Option<Intent> {
     if said.is_any(&[
         "ask me less",
@@ -191,8 +226,10 @@ fn how_much_to_ask(said: &Said) -> Option<Intent> {
     about_typos(said).map(Intent::Typos)
 }
 
-/// "Always approve deletes", "you can change files without asking", "ask
-/// before you delete".
+/// Reads what Paco may do without asking: "always approve deletes", "you can
+/// change files without asking", "ask before you delete".
+///
+/// Returns the kind of change, and true when it needs no question from now on.
 fn about_approval(said: &Said) -> Option<(Approval, bool)> {
     let has = |any: &[&str]| said.has_any(any);
     let asks = said
@@ -206,6 +243,7 @@ fn about_approval(said: &Said) -> Option<(Approval, bool)> {
         || said.has_phrase("be undone")
         || said.has_phrase("for good")
         || has(&["permanent", "permanently", "forever"]);
+    // What can not come back is looked at first, because it is the graver one.
     let kind = if for_good {
         Approval::ForGood
     } else if has(&[
@@ -242,6 +280,8 @@ fn about_approval(said: &Said) -> Option<(Approval, bool)> {
     if said.has_phrase("without asking") && stops {
         return Some((kind, false));
     }
+    // A permission needs its own clear words. With a "stop" or a "never" beside
+    // "approve", or when it says "ask before" as well, there is none.
     match (approves && always || no_question, asks) {
         (true, false) if approves && stops => Some((kind, false)),
         (true, false) => Some((kind, true)),
@@ -252,7 +292,8 @@ fn about_approval(said: &Said) -> Option<(Approval, bool)> {
     }
 }
 
-/// "Always ask before you fix a typo", "just fix my typos".
+/// Reads what to do about typos: "always ask before you fix a typo", "just fix
+/// my typos". Returns None if the sentence is about something else.
 fn about_typos(said: &Said) -> Option<Typos> {
     let has = |any: &[&str]| said.has_any(any);
     let slips = has(&[
@@ -281,7 +322,8 @@ fn about_typos(said: &Said) -> Option<Typos> {
     }
 }
 
-/// A chat, new, and besides that only a verb for beginning and small words.
+/// Whether the words ask for a new chat: a chat, new, and besides that only a
+/// verb for beginning and small words. `words` are in small letters.
 fn wants_a_new_chat<S: AsRef<str>>(words: &[S]) -> bool {
     const CHAT: &[&str] = &["chat", "conversation", "talk", "thread", "discussion"];
     const NEW: &[&str] = &[
@@ -341,7 +383,9 @@ fn wants_a_new_chat<S: AsRef<str>>(words: &[S]) -> bool {
     known && begins && has(CHAT) && words.len() <= 9
 }
 
-/// "When did I install this OS?", and not "when did I install Firefox".
+/// Whether someone asks when the system was installed: "when did I install this
+/// OS?", and not "when did I install Firefox". One unknown word is enough for
+/// a no.
 fn asks_when_installed(said: &Said) -> bool {
     let has = |any: &[&str]| said.low.iter().any(|w| any.contains(&w.as_str()));
     let system = has(&["os", "ubuntu", "linux", "system", "computer", "machine"]);
@@ -398,6 +442,8 @@ fn asks_when_installed(said: &Said) -> bool {
     asks && known && system && about
 }
 
+/// Reads requests about Paco himself: his skills, a new chat, his voice, the
+/// microphone, the cloud, his own code, and the folders that he reads.
 fn about_talkos(said: &Said) -> Option<Intent> {
     if said.is_any(&[
         "help",
@@ -800,7 +846,8 @@ fn about_talkos(said: &Said) -> Option<Intent> {
     None
 }
 
-/// Things the user wants kept in mind, said in their own words.
+/// Reads things the user wants kept in mind, said in their own words, and what
+/// they want to know or delete of it.
 fn learning(said: &Said) -> Option<Intent> {
     let learn = |lesson| Some(Intent::Learn(lesson));
     if let Some(name) = said.after_any(&["call me", "my name is", "my name's", "i go by"]) {
@@ -934,7 +981,8 @@ fn learning(said: &Said) -> Option<Intent> {
     Some(Intent::Forget(gone.without_article().text()))
 }
 
-/// Help with the command line: known jobs, and what a command does.
+/// Reads requests for help with the command line: known jobs, and what a
+/// command does.
 fn terminal(said: &Said) -> Option<Intent> {
     if let Some(plan) = recipe(&said.low, &said.raw) {
         return Some(Intent::Recipe {
@@ -945,6 +993,7 @@ fn terminal(said: &Said) -> Option<Intent> {
     let command = if let Some(rest) = said.after_any(&["what does", "what would"]) {
         let last = rest.low.last()?.as_str();
         let rest = rest
+            // "What does this command do: tar -x" has the command at the end.
             .after_any(&["the command", "this command do", "this command"])
             .unwrap_or(rest.clone());
         if matches!(last, "do" | "mean") && rest.ends(last) {
@@ -968,8 +1017,10 @@ fn terminal(said: &Said) -> Option<Intent> {
     known.then_some(Intent::DescribeCommand(text))
 }
 
-/// "explain 2", "explain that", "explain notes.txt", "what does run.sh do".
-/// "explain gravity" is a question for the model.
+/// Reads what someone wants explained: "explain 2", "explain that", "explain
+/// notes.txt", "what does run.sh do".
+///
+/// "Explain gravity" is a question for the model, so it gives None.
 fn explain(said: &Said) -> Option<Intent> {
     if said.is_any(&[
         "what does the terminal say",
@@ -1042,6 +1093,8 @@ fn explain(said: &Said) -> Option<Intent> {
     }
 }
 
+/// Reads questions about the last thing that went wrong, and the wish to have
+/// it fixed.
 fn failure(said: &Said) -> Option<Intent> {
     let fix = [
         "fix it",
@@ -1090,7 +1143,8 @@ fn failure(said: &Said) -> Option<Intent> {
     (said.is_any(&why) || last).then_some(Intent::ExplainFailure)
 }
 
-/// Windows that are open: minimize, maximize, close, side by side.
+/// Reads orders for windows that are open: minimize, maximize, close, force to
+/// quit, left or right, side by side.
 fn windows(said: &Said) -> Option<Intent> {
     let order = |action, which| Some(Intent::Windows(Order::Do(action, which)));
     if said.is_any(&[
@@ -1103,6 +1157,8 @@ fn windows(said: &Said) -> Option<Intent> {
     ]) {
         return order(Move::Minimize, Which::All);
     }
+    // "Side by side" has to be looked for before "to the left", because it
+    // names two windows.
     if said.ends("side") && said.has_phrase("side by side") {
         let both = said.after_any(&["put", "show", "open", "place", "tile"])?;
         let (left, right) = both.split_at_any(&["and", "next to", "with"])?;
@@ -1193,9 +1249,10 @@ fn windows(said: &Said) -> Option<Intent> {
     order(action, what.which_window())
 }
 
-/// "I want the screen bigger", "set the display to 125 percent"
-/// "Everything is tiny now", "it's all way too big": nothing in particular is
-/// meant, so it is the screen.
+/// Reads a wish about the size of everything: "everything is tiny now", "it's
+/// all way too big". Nothing in particular is meant, so it is the screen.
+///
+/// Returns None as soon as one word means something in particular.
 fn all_of_it(said: &Said) -> Option<Zoom> {
     let all = said.has("everything")
         || said.has("things") && said.has_any(&["are", "look", "make", "all"])
@@ -1234,6 +1291,9 @@ fn all_of_it(said: &Said) -> Option<Zoom> {
     }
 }
 
+/// Reads a wish about how big things on the screen are: "I want the screen
+/// bigger", "set the display to 125 percent". Text, brightness and the like
+/// have rules of their own.
 fn screen_size(said: &Said) -> Option<Zoom> {
     if let Some(zoom) = all_of_it(said) {
         return Some(zoom);
@@ -1255,6 +1315,7 @@ fn screen_size(said: &Said) -> Option<Zoom> {
     if !said.has_any(&["screen", "display", "monitor"]) || said.has_any(&other) {
         return None;
     }
+    // Only from 100 to 300 percent. Any other number is no size for a screen.
     let percent = said.low.iter().find_map(|w| {
         let number: u32 = w.trim_end_matches('%').parse().ok()?;
         (100..=300).contains(&number).then_some(number)
@@ -1278,6 +1339,8 @@ fn screen_size(said: &Said) -> Option<Zoom> {
     }
 }
 
+/// Reads questions about old chats. An empty text in the request means no
+/// topic, as in "what did we talk about?".
 fn chats(said: &Said) -> Option<Intent> {
     let topic = said.after_any(&[
         "what did we say about",
@@ -1326,10 +1389,11 @@ fn chats(said: &Said) -> Option<Intent> {
     .then(|| Intent::SearchChats(String::new()))
 }
 
-// ---------------------------------------------------------------------------
-// The computer
-// ---------------------------------------------------------------------------
+// ============================================================================
+// Internal Helpers: The Computer
+// ============================================================================
 
+/// What may stand for the whole computer in an order such as "restart it".
 const COMPUTER: &[&str] = &[
     "computer",
     "pc",
@@ -1341,6 +1405,10 @@ const COMPUTER: &[&str] = &[
     "device",
 ];
 
+/// Reads orders to shut down, restart, sleep, lock or log out.
+///
+/// A wrong guess would cost open work. So a question is never an order, and
+/// nothing else than the computer may be named: "restart nginx" gives None.
 fn power(said: &Said) -> Option<Intent> {
     if said.asks_for_an_explanation() {
         return None;
@@ -1369,6 +1437,7 @@ fn power(said: &Said) -> Option<Intent> {
         "switch off",
     ]);
     if let Some(rest) = rest {
+        // "Turn off" alone could be about anything, but "shut down" can not.
         let bare = rest.is_empty() && !said.starts_any(&["turn off", "switch off", "shut off"]);
         if bare || (!rest.is_empty() && rest.only(COMPUTER)) {
             return Some(Intent::Power(PowerAction::ShutDown));
@@ -1417,6 +1486,7 @@ fn power(said: &Said) -> Option<Intent> {
     Some(Intent::Power(action))
 }
 
+/// Reads settings, taking them back, and switching to another window.
 fn preference(said: &Said) -> Option<Intent> {
     if said.is_any(&[
         "undo",
@@ -1497,6 +1567,8 @@ fn preference(said: &Said) -> Option<Intent> {
     preferences::understand(&said.low).map(Intent::Change)
 }
 
+/// Reads switches and levels: sound, brightness, dark mode, notifications,
+/// Wi-Fi, Bluetooth, screenshots and the music that plays.
 fn switches(said: &Said) -> Option<Intent> {
     if said.asks_for_an_explanation() {
         return None;
@@ -1625,6 +1697,8 @@ fn switches(said: &Said) -> Option<Intent> {
     None
 }
 
+/// Reads questions about this computer: the time, the battery, the room on the
+/// disk, the memory, its health, the network and the system.
 fn facts(said: &Said) -> Option<Intent> {
     // "What is the difference between RAM and disk space" is about computers,
     // not about this one.
@@ -1670,6 +1744,8 @@ fn facts(said: &Said) -> Option<Intent> {
     ]) {
         return fact(Fact::Date);
     }
+    // The rules below look for single words, so only a sentence that begins
+    // like a question or names the thing first gets there.
     if what_runs(said) {
         return fact(Fact::Running);
     }
@@ -1826,6 +1902,7 @@ fn facts(said: &Said) -> Option<Intent> {
     None
 }
 
+/// Reads a sum, or a question about the weather.
 fn calculate(said: &Said) -> Option<Intent> {
     if let Some(ask) = weather::understand(&said.text()) {
         return Some(Intent::Weather(ask));
@@ -1843,7 +1920,8 @@ fn calculate(said: &Said) -> Option<Intent> {
     arithmetic(&rest.low.join(" ")).map(Intent::Calculate)
 }
 
-/// Turn spoken arithmetic into an expression, or `None` if it is anything else.
+/// Returns the sum for an average, or None if none is asked for.
+///
 /// "The average of 3, 8 and 22", "average, 6,14,90,30", "88 92 and 79 on
 /// average": all of it is figures, and what is wanted of them.
 fn average(text: &str) -> Option<String> {
@@ -1869,7 +1947,8 @@ fn average(text: &str) -> Option<String> {
     (wanted && figures.len() > 1).then(|| average_of(&figures))
 }
 
-/// The sum that gives the average of these.
+/// Returns the sum that gives the average of these, such as "(3+8+22)/3". A
+/// figure below zero gets brackets of its own.
 pub(super) fn average_of(figures: &[String]) -> String {
     let each = figures.iter().map(|figure| match figure.starts_with('-') {
         true => format!("({figure})"),
@@ -1879,6 +1958,8 @@ pub(super) fn average_of(figures: &[String]) -> String {
     format!("({all})/{}", figures.len())
 }
 
+/// Turns spoken arithmetic into an expression, or None if it is anything else.
+/// "12 times 7" gives "12*7".
 fn arithmetic(text: &str) -> Option<String> {
     if let Some(sum) = average(text) {
         return Some(sum);
@@ -1922,10 +2003,15 @@ fn arithmetic(text: &str) -> Option<String> {
     (only_math && has_digits && has_sign && !date).then_some(text)
 }
 
-// ---------------------------------------------------------------------------
-// Files
-// ---------------------------------------------------------------------------
+// ============================================================================
+// Internal Helpers: Files
+// ============================================================================
 
+/// Reads orders to copy, move, rename, delete or list files, and to make a
+/// folder.
+///
+/// A `?` in here gives up as soon as a part is missing, because half an order
+/// about files is no order.
 fn file_changes(said: &Said) -> Option<Intent> {
     let change = |change| Some(Intent::Files(change));
     let made = said.after_any(&[
@@ -1935,6 +2021,8 @@ fn file_changes(said: &Said) -> Option<Intent> {
         "duplicate",
         "copy",
     ]);
+    // `made` is what follows the verb for copying. A name at the end makes it a
+    // copy in the same folder.
     if let Some(rest) = &made {
         let named = rest.split_at_last_any(&["called", "named", "under the name"]);
         if let Some((what, name)) = named {
@@ -2131,6 +2219,8 @@ fn file_changes(said: &Said) -> Option<Intent> {
     None
 }
 
+/// Reads the wish to find files, by their name, kind, age or size, or by what
+/// is written in them.
 fn find_files(said: &Said) -> Option<Intent> {
     if let Some(rest) = said.after_any(&[
         "what are my",
@@ -2188,6 +2278,8 @@ fn find_files(said: &Said) -> Option<Intent> {
         said.after_any(&["print out", "print", "pull up"])
             .filter(many)
     });
+    // "Find" is mostly about files, so it counts without naming one. With "show
+    // me" or "where is", what follows has to be about files.
     let (rest, certain) = match (strong, weak) {
         (Some(rest), _) => (rest, true),
         (None, Some(rest)) => (rest, false),
@@ -2254,6 +2346,8 @@ const ACTIVITIES: &[(&str, &str)] = &[
     ("install a program", "app store"),
 ];
 
+/// Reads orders to open an app, a file, a folder or a page. What it is gets
+/// found out later: the request only has the name.
 fn open(said: &Said) -> Option<Intent> {
     if let Some((_, app)) = ACTIVITIES.iter().find(|(words, _)| said.is_any(&[words])) {
         return Some(Intent::Open(app.to_string()));
@@ -2298,9 +2392,9 @@ fn open(said: &Said) -> Option<Intent> {
     Some(Intent::Open(rest.text()))
 }
 
-// ---------------------------------------------------------------------------
-// Commands typed as commands
-// ---------------------------------------------------------------------------
+// ============================================================================
+// Internal Helpers: Commands Typed as Commands
+// ============================================================================
 
 /// Programs whose names are not everyday verbs, so typing one means running it.
 pub(super) const PROGRAMS: &[&str] = &[
@@ -2406,6 +2500,11 @@ pub(super) const BUILT_IN: &[&str] = &[
     "fc",
 ];
 
+/// Whether the text is a line of Bash that was copied or typed as it is. `here`
+/// has the names of all programs on this computer.
+///
+/// It needs signs that only Bash has, a beginning unlike a sentence, and
+/// programs that are really there.
 fn is_line_of_bash(text: &str, here: &BTreeSet<String>) -> bool {
     let line = text.trim();
     let signs = [
@@ -2473,6 +2572,8 @@ fn is_line_of_bash(text: &str, here: &BTreeSet<String>) -> bool {
     first && (known == names.len() || known * 2 > names.len() && line.contains("&&"))
 }
 
+/// Whether the text is meant as a command and not as a sentence. `here` has the
+/// names of all programs on this computer.
 pub(super) fn looks_like_a_command(text: &str, here: &BTreeSet<String>) -> bool {
     if is_line_of_bash(text, here) {
         return true;
@@ -2521,8 +2622,11 @@ pub(super) fn looks_like_a_command(text: &str, here: &BTreeSet<String>) -> bool 
     }
 }
 
-/// "127.0.0.1", "example.org", "localhost:8080", "sam@garden".
+/// Whether the word is an address on a network: "127.0.0.1", "example.org",
+/// "localhost:8080", "sam@garden".
 fn is_an_address(word: &str) -> bool {
+    // What stands before an "@" is the name of a person, and what follows a ":"
+    // a number.
     let host = word.rsplit('@').next().unwrap_or(word);
     let (name, port) = host.split_once(':').unwrap_or((host, ""));
     let parts: Vec<&str> = name.split('.').collect();
@@ -2535,15 +2639,16 @@ fn is_an_address(word: &str) -> bool {
         && (parts.len() > 1 || number || name == "localhost" || word.contains('@'))
 }
 
-// ---------------------------------------------------------------------------
-// Words
-// ---------------------------------------------------------------------------
+// ============================================================================
+// Internal Helpers: Words
+// ============================================================================
 
 /// Stands for all of them, where a folder has a name.
 pub(super) const EVERY_FOLDER: &str = "*";
 
-/// "What's running", "which programs are running in the background", "show me
-/// everything that runs on this computer", and nothing more than that.
+/// Whether someone asks what is running: "what's running", "which programs are
+/// running in the background", "show me everything that runs on this computer",
+/// and nothing more than that.
 fn what_runs(said: &Said) -> bool {
     const AROUND: &[&str] = &[
         "what",
@@ -2615,12 +2720,16 @@ fn what_runs(said: &Said) -> bool {
 }
 
 /// What was said, word by word: as typed, and in lower case for matching.
+///
+/// Both lists are always equally long, and the same place in them is the same
+/// word.
 #[derive(Debug, Clone, PartialEq)]
 struct Said {
     raw: Vec<String>,
     low: Vec<String>,
 }
 
+/// Folders that everyone has, by the names that people use.
 const PLACES: &[&str] = &[
     "home",
     "documents",
@@ -2637,6 +2746,8 @@ const PLACES: &[&str] = &[
 ];
 
 impl Said {
+    /// Splits a text into words and takes the signs around them away. "Whats"
+    /// becomes "what's", so the rules need only one form.
     fn new(text: &str) -> Self {
         let mut said = Said {
             raw: Vec::new(),
@@ -2667,14 +2778,17 @@ impl Said {
         said
     }
 
+    /// Whether no word is left.
     fn is_empty(&self) -> bool {
         self.low.is_empty()
     }
 
+    /// Returns the words as they were typed, with one space between them.
     fn text(&self) -> String {
         self.raw.join(" ")
     }
 
+    /// Returns the words from place `from` up to, but not with, place `to`.
     fn slice(&self, from: usize, to: usize) -> Said {
         Said {
             raw: self.raw[from..to].to_vec(),
@@ -2682,16 +2796,21 @@ impl Said {
         }
     }
 
+    /// Whether this word is in it.
     fn has(&self, word: &str) -> bool {
         self.low.iter().any(|w| w == word)
     }
 
+    /// Whether at least one of these words is in it.
     fn has_any(&self, words: &[&str]) -> bool {
         words.iter().any(|w| self.has(w))
     }
 
+    /// Returns where a phrase stands: the place of its first word, and the one
+    /// after its last. `None` if it is not there.
     fn position(&self, phrase: &str) -> Option<(usize, usize)> {
         let words: Vec<&str> = phrase.split_whitespace().collect();
+        // `checked_sub` gives None when the phrase is longer than the sentence.
         (0..=self.low.len().checked_sub(words.len())?)
             .find(|&i| {
                 self.low[i..i + words.len()]
@@ -2702,28 +2821,35 @@ impl Said {
             .map(|i| (i, i + words.len()))
     }
 
+    /// Whether these words stand in it in this order, with nothing between
+    /// them.
     fn has_phrase(&self, phrase: &str) -> bool {
         self.position(phrase).is_some()
     }
 
+    /// Whether it begins with this phrase.
     fn starts(&self, phrase: &str) -> bool {
         self.position(phrase).is_some_and(|(at, _)| at == 0)
     }
 
+    /// Whether it begins with one of these phrases.
     fn starts_any(&self, phrases: &[&str]) -> bool {
         phrases.iter().any(|p| self.starts(p))
     }
 
+    /// Whether this is the last word.
     fn ends(&self, word: &str) -> bool {
         self.low.last().is_some_and(|w| w == word)
     }
 
+    /// Whether the whole of it is one of these phrases, word for word.
     fn is_any(&self, phrases: &[&str]) -> bool {
         let text = self.low.join(" ");
         phrases.contains(&text.as_str())
     }
 
-    /// The rest, after the longest of `phrases` that starts the sentence.
+    /// Returns the rest after the longest of `phrases` that starts the sentence.
+    /// `None` if none of them does. The rest can be empty.
     fn after_any(&self, phrases: &[&str]) -> Option<Said> {
         phrases
             .iter()
@@ -2733,11 +2859,13 @@ impl Said {
             .map(|end| self.slice(end, self.low.len()))
     }
 
+    /// Returns what follows the last of these words, or None.
     fn after_last_any(&self, words: &[&str]) -> Option<Said> {
         self.split_at_last_any(words).map(|(_, after)| after)
     }
 
-    /// Split around the first of `phrases`, needing something on both sides.
+    /// Splits around the first of `phrases` that is in it, and returns what stands
+    /// before and after. `None` unless there is something on both sides.
     fn split_at_any(&self, phrases: &[&str]) -> Option<(Said, Said)> {
         phrases
             .iter()
@@ -2747,13 +2875,15 @@ impl Said {
             .map(|(from, to)| (self.slice(0, from), self.slice(to, self.low.len())))
     }
 
+    /// The same with the last of these single words.
     fn split_at_last_any(&self, words: &[&str]) -> Option<(Said, Said)> {
         let at = self.low.iter().rposition(|w| words.contains(&w.as_str()))?;
         (at > 0 && at + 1 < self.low.len())
             .then(|| (self.slice(0, at), self.slice(at + 1, self.low.len())))
     }
 
-    /// True when nothing is left besides `words` and small talk.
+    /// Whether nothing is left besides `words` and small talk. Also true when there
+    /// is no word at all.
     fn only(&self, words: &[&str]) -> bool {
         const FILLER: &[&str] = &[
             "the", "my", "this", "now", "right", "please", "down", "again", "whole",
@@ -2763,6 +2893,7 @@ impl Said {
             .all(|w| words.contains(&w.as_str()) || FILLER.contains(&w.as_str()))
     }
 
+    /// Returns it without a "the", "my" or the like in front.
     fn without_article(&self) -> Said {
         match self.low.first().map(String::as_str) {
             Some("the" | "my" | "a" | "an" | "that" | "this" | "our") => {
@@ -2772,7 +2903,8 @@ impl Said {
         }
     }
 
-    /// Drop greetings, "could you", "please" and the like from both ends.
+    /// Returns it without greetings, "could you", "please" and the like at both
+    /// ends. The last word that is left always stays.
     fn without_politeness(&self) -> Said {
         const BEFORE: &[&str] = &[
             "hey",
@@ -2848,6 +2980,8 @@ impl Said {
             "again",
         ];
         let mut said = self.clone();
+        // Again and again until nothing goes any more, because they come in
+        // rows: "hey paco, could you please".
         loop {
             let before = said.low.len();
             if let Some(rest) = said.after_any(BEFORE).filter(|rest| !rest.is_empty()) {
@@ -2867,7 +3001,8 @@ impl Said {
         }
     }
 
-    /// "how do I shut down", "why did it restart": a question, not an order.
+    /// Whether it is a question and not an order, such as "how do I shut down" or
+    /// "why did it restart".
     fn asks_for_an_explanation(&self) -> bool {
         self.starts_any(&[
             "how do",
@@ -2894,6 +3029,8 @@ impl Said {
         ])
     }
 
+    /// Returns true for on and false for off. `None` if neither is said. When
+    /// both are, off counts.
     fn on_or_off(&self) -> Option<bool> {
         let off = self.has_any(&[
             "off",
@@ -2914,6 +3051,8 @@ impl Said {
         }
     }
 
+    /// Returns how far to turn something: to a level from 0 to 100, up or down.
+    /// `None` if nothing about that is said.
     fn direction(&self) -> Option<Level> {
         let number = self
             .low
@@ -2944,7 +3083,8 @@ impl Said {
         None
     }
 
-    /// "the Firefox window" is "Firefox".
+    /// Returns the name of a window without the words around it: "the Firefox
+    /// window" is "Firefox".
     fn window_name(&self) -> String {
         let name = self.without_article();
         let small = ["window", "windows", "app", "program"];
@@ -2956,6 +3096,8 @@ impl Said {
         name.slice(0, keep).text()
     }
 
+    /// Returns which windows are meant: all, all but one, the one in use, or
+    /// one by its name.
     fn which_window(&self) -> Which {
         const ALL: &[&str] = &[
             "everything",
@@ -2996,7 +3138,8 @@ impl Said {
         Which::Named(self.window_name())
     }
 
-    /// "a month", "2 weeks", "90 days"
+    /// Returns a length of time in days, from "a month", "2 weeks" or "90 days". A
+    /// month counts as 30 days. `None` if it is no such thing.
     fn days(&self) -> Option<u64> {
         let [count, unit, ..] = self.low.as_slice() else {
             return None;
@@ -3018,6 +3161,8 @@ impl Said {
         count.checked_mul(days)
     }
 
+    /// Returns how far back a time such as "last week" goes, counted from now.
+    /// It is chosen a bit long, so nothing is missed.
     fn time_span(&self) -> Option<Duration> {
         const DAY: u64 = 86_400;
         let days = [
@@ -3040,16 +3185,20 @@ impl Said {
             .map(|(_, days)| Duration::from_secs(days * DAY))
     }
 
+    /// Returns the kind of file that the first fitting word names, or None.
     fn kind(&self) -> Option<Kind> {
         self.low.iter().find_map(|w| kind_of(w))
     }
 
+    /// Whether it is about files: a kind of file, the word itself, or a name
+    /// with an ending.
     fn names_files(&self) -> bool {
         self.kind().is_some()
             || self.has_any(&["file", "files", "download", "downloads"])
             || self.low.iter().any(|w| has_extension(w))
     }
 
+    /// Whether it names one of the usual folders or a path.
     fn names_a_place(&self) -> bool {
         self.has_any(PLACES)
             || self
@@ -3058,7 +3207,8 @@ impl Said {
                 .any(|w| w.starts_with("~/") || w.starts_with('/'))
     }
 
-    /// The folder someone means: "my documents folder" is "documents".
+    /// Returns the folder someone means: "my documents folder" is "documents".
+    /// `None` if no word is left.
     fn folder_name(&self) -> Option<String> {
         let said = self.without_article();
         let end = match said.low.last().map(String::as_str) {
@@ -3069,7 +3219,8 @@ impl Said {
         (!name.is_empty()).then_some(name)
     }
 
-    /// A file or folder someone means, keeping "all .log files" recognisable.
+    /// Returns the file or folder someone means, and keeps "all .log files"
+    /// recognisable. `None` if no word is left.
     fn file_name(&self) -> Option<String> {
         let said = self.without_article();
         let end = match said.low.last().map(String::as_str) {
@@ -3080,7 +3231,10 @@ impl Said {
         (!name.is_empty()).then_some(name)
     }
 
+    /// Turns the words into a search for files: the words of the name, the
+    /// kind, the age and the folder. `largest_first` puts the biggest on top.
     fn file_request(&self, largest_first: bool) -> FileRequest {
+        /// Words that say nothing about the name of a file.
         const SKIP: &[&str] = &[
             "the",
             "my",
@@ -3144,6 +3298,8 @@ impl Said {
             "we",
             "at",
         ];
+        // "In" only starts a folder when a place follows. "The year in
+        // pictures" may be a name.
         let (what, folder) = match self.split_at_last_any(&["in", "from", "inside"]) {
             Some((what, place)) if place.names_a_place() || place.has("folder") => {
                 (what, place.folder_name())
@@ -3175,7 +3331,8 @@ impl Said {
     }
 }
 
-/// "all my old videos": every file of a kind, and whether only old ones.
+/// Reads "all my old videos": every file of a kind, and whether only old ones.
+/// `None` when it could be the name of one file, as in "holiday videos".
 pub(super) fn all_of_a_kind(what: &str) -> Option<(Kind, bool)> {
     let said = Said::new(what);
     let (kinds, rest): (Vec<_>, Vec<_>) = said.low.iter().partition(|w| kind_of(w).is_some());
@@ -3195,6 +3352,7 @@ pub(super) fn all_of_a_kind(what: &str) -> Option<(Kind, bool)> {
     })
 }
 
+/// Returns the kind of file that one word in small letters names, or None.
 pub(super) fn kind_of(word: &str) -> Option<Kind> {
     Some(match word {
         "picture" | "pictures" | "photo" | "photos" | "image" | "images" | "pics"
@@ -3213,6 +3371,8 @@ pub(super) fn kind_of(word: &str) -> Option<Kind> {
     })
 }
 
+/// Whether the word looks like the name of a file: a point, and one to five
+/// letters or figures behind it with at least one letter.
 pub(super) fn has_extension(word: &str) -> bool {
     word.rsplit_once('.').is_some_and(|(stem, ext)| {
         (stem.is_empty() || stem.chars().any(char::is_alphanumeric))
@@ -3222,26 +3382,36 @@ pub(super) fn has_extension(word: &str) -> bool {
     })
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Short for `understand`.
     fn u(text: &str) -> Option<Intent> {
         understand(text)
     }
 
+    /// Checks that this text opens `target`.
     fn opens(text: &str, target: &str) {
         assert_eq!(u(text), Some(Intent::Open(target.into())), "{text}");
     }
 
+    /// Checks that this text does `action` to the computer.
     fn system(text: &str, action: SystemAction) {
         assert_eq!(u(text), Some(Intent::System(action)), "{text}");
     }
 
+    /// Checks that this text means `action`, such as shutting down.
     fn powers(text: &str, action: PowerAction) {
         assert_eq!(u(text), Some(Intent::Power(action)), "{text}");
     }
 
+    /// A "never ... without asking" does not give a permission, and a plain
+    /// "you can" does.
     #[test]
     fn never_without_asking_is_no_permission() {
         let read = |text: &str| understand(text);
@@ -3268,6 +3438,8 @@ mod tests {
         }
     }
 
+    /// Apps, folders, pages and files are opened by what they are called, also
+    /// in a polite sentence.
     #[test]
     fn opening_things() {
         opens("open firefox", "firefox");
@@ -3285,6 +3457,7 @@ mod tests {
         );
     }
 
+    /// Sound and brightness go up, down or to a level.
     #[test]
     fn volume_and_brightness() {
         use SystemAction::*;
@@ -3302,6 +3475,7 @@ mod tests {
         system("brightness 70", Brightness(Level::Set(70)));
     }
 
+    /// Switches and the music that plays are understood in several forms.
     #[test]
     fn switches_and_media() {
         use SystemAction::*;
@@ -3320,6 +3494,8 @@ mod tests {
         system("skip this song", NextTrack);
     }
 
+    /// Clear orders are followed. Questions, a no and other things to turn off
+    /// never switch the computer off.
     #[test]
     fn power_needs_a_clear_order() {
         powers("shut down", PowerAction::ShutDown);
@@ -3349,6 +3525,8 @@ mod tests {
         assert_eq!(u("restart talkos"), Some(Intent::RestartTalkos));
     }
 
+    /// A search keeps the words of the name and knows the kind, the time and
+    /// the folder.
     #[test]
     fn finding_files() {
         let find = |text: &str| match u(text) {
@@ -3379,6 +3557,8 @@ mod tests {
         );
     }
 
+    /// Questions and small talk are no requests. "Go to hell" is the one that
+    /// may be read as something to open.
     #[test]
     fn ordinary_talk_is_left_to_the_model() {
         for text in [
@@ -3408,6 +3588,8 @@ mod tests {
         }
     }
 
+    /// Questions about old chats, about failures and about Paco's own code are
+    /// told apart, and a new version is no change to his code.
     #[test]
     fn remembers_and_explains() {
         assert_eq!(
@@ -3454,6 +3636,8 @@ mod tests {
         assert_eq!(u("undo your last change"), Some(Intent::UndoSelfChange));
     }
 
+    /// Names, notes and favorite apps are learned, and sentences that only
+    /// sound like it are not.
     #[test]
     fn learns_what_it_is_told() {
         let learns = |text: &str, lesson: Lesson| {
@@ -3489,6 +3673,8 @@ mod tests {
         }
     }
 
+    /// A number, "that" and a file are explained here. A subject from the world
+    /// is not.
     #[test]
     fn explaining_is_about_something_at_hand() {
         assert_eq!(u("explain 2"), Some(Intent::Explain(What::Result(2))));
@@ -3505,6 +3691,8 @@ mod tests {
         assert_eq!(u("tell me about rust"), None);
     }
 
+    /// Wishes about the size of everything are found, and those about text or
+    /// brightness are left alone.
     #[test]
     fn a_bigger_screen() {
         for (text, zoom) in [
@@ -3534,6 +3722,8 @@ mod tests {
         }
     }
 
+    /// Windows are found by name, "it" and "everything", and a file is no
+    /// window.
     #[test]
     fn windows_by_name() {
         let order = |action, which| Some(Intent::Windows(Order::Do(action, which)));
@@ -3577,6 +3767,7 @@ mod tests {
         ));
     }
 
+    /// Each question about this computer gets its own kind of answer.
     #[test]
     fn facts_from_the_system() {
         for (text, fact) in [
@@ -3610,6 +3801,8 @@ mod tests {
         }
     }
 
+    /// Sums and averages are read. Dates, lone numbers and words with a sign in
+    /// them are no sums.
     #[test]
     fn arithmetic_only_when_it_is() {
         assert_eq!(
@@ -3638,6 +3831,8 @@ mod tests {
         }
     }
 
+    /// Deleting and copying are also understood without the words "delete" and
+    /// "copy".
     #[test]
     fn files_are_thrown_away_and_doubled_in_other_words() {
         let trash = |what: &str, folder: Option<&str>, days| {
@@ -3678,6 +3873,8 @@ mod tests {
         assert!(!matches!(u("copy that"), Some(Intent::Files(_))));
     }
 
+    /// Copying, deleting, making and listing are read with their places, names
+    /// and ages.
     #[test]
     fn changing_files() {
         assert_eq!(
@@ -3745,6 +3942,8 @@ mod tests {
         );
     }
 
+    /// Real commands are run as they are, and sentences with a dash or a money
+    /// sign are not taken for one.
     #[test]
     fn commands_can_still_be_typed() {
         assert!(!matches!(u("cat pictures"), Some(Intent::Command(_))));
@@ -3789,6 +3988,8 @@ mod tests {
         assert_eq!(u("!make test"), Some(Intent::Command("make test".into())));
     }
 
+    /// A known job becomes a command, and a command inside a question is
+    /// described.
     #[test]
     fn help_with_the_command_line() {
         assert!(
@@ -3808,6 +4009,8 @@ mod tests {
         assert_eq!(u("what does love mean"), None);
     }
 
+    /// Two orders joined by "and" are both done, and an "and" in a name does
+    /// not split it.
     #[test]
     fn several_requests_in_one_sentence() {
         assert_eq!(
@@ -3823,6 +4026,8 @@ mod tests {
         ));
     }
 
+    /// Small typing mistakes are repaired, but names keep the spelling that was
+    /// typed.
     #[test]
     fn slips_of_the_finger_are_forgiven() {
         powers("shutdwon the computre", PowerAction::ShutDown);
@@ -3834,6 +4039,8 @@ mod tests {
         opens("luanch Obsidain", "Obsidain");
     }
 
+    /// Where Paco thinks, his voice, the microphone and the folders that he
+    /// reads are set by words.
     #[test]
     fn modes_and_folders() {
         assert_eq!(u("use the cloud"), Some(Intent::SetMode(AiMode::Cloud)));
@@ -3858,6 +4065,8 @@ mod tests {
         );
     }
 
+    /// A new chat is asked for in many ways, and other orders about chats are
+    /// left alone.
     #[test]
     fn a_new_chat_in_many_words() {
         for text in [
@@ -3879,6 +4088,8 @@ mod tests {
         }
     }
 
+    /// What a model picks has to be a known request with a usable value.
+    /// Commands are not on the list.
     #[test]
     fn a_model_can_only_pick_from_the_list() {
         assert_eq!(
@@ -3892,3 +4103,5 @@ mod tests {
         assert_eq!(Intent::from_model("chat", "hello"), None);
     }
 }
+
+// END OF FILE

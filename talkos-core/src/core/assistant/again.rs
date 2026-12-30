@@ -1,9 +1,22 @@
-//! "Do that again", "remove it again lol", "ok put it back".
-//!
-//! "It" is what was done last, or taken back last. That is known here, so no
-//! model has to guess, and it goes the same quick way as the first time. What
-//! people say around it, like "lol" or "I regret everything", isn't part of
-//! the order.
+// ============================================================================
+// File: talkos-core/src/core/assistant/again.rs
+// Module: Again and Back (reading "it")
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Understands orders like "do that again", "remove it again lol" and "ok put
+// it back", and carries them out.
+//
+//   - What "it" is: what was done last, or taken back last. The assistant
+//     knows that (see Acted), so no model has to guess, and it goes the same
+//     quick way as the first time.
+//   - Small talk: what people say around it, like "lol" or "I regret
+//     everything", is not part of the order. The lists CHATTER and IT are used
+//     by many other readers in this folder too.
+//   - How it fits in: the engine calls understand() and then once_more().
+//     opposite.rs calls take_back() when an order has no opposite of its own.
+//   - Limit: the forms are English.
+// ============================================================================
 
 use super::engine::{Assistant, OnProgress, Session};
 use super::intent::Intent;
@@ -25,6 +38,7 @@ pub(super) struct Acted {
     pub when: Option<Instant>,
 }
 
+/// In which direction an order goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Way {
     /// Something goes, or goes off.
@@ -33,6 +47,7 @@ enum Way {
     Here,
 }
 
+/// What they want done with "it".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Order {
     /// The same once more.
@@ -44,6 +59,7 @@ enum Order {
     Close,
 }
 
+/// An order about "it", as understand() read it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Wish {
     order: Order,
@@ -67,6 +83,16 @@ const GOES_ON: &[&str] = &[
     "onto", "off", "up", "down", "out", "using", "except",
 ];
 
+// ============================================================================
+// Internal Helpers: Reading
+// ============================================================================
+
+/// Reads an order about "it" from a message, or returns None when the message
+/// is about something else.
+///
+/// Chatter in front is skipped, then the longest form in FORMS that fits wins.
+/// What comes after it decides: more talk is fine, but a word that goes on with
+/// the order ("remove it from the list") makes it a request for others to read.
 pub(super) fn understand(text: &str) -> Option<Wish> {
     let low = text.to_lowercase().replace(['\u{2019}', '\''], "");
     let all: Vec<&str> = low
@@ -80,6 +106,8 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     };
     let start = all.iter().position(|w| !CHATTER.contains(w))?;
     let words = &all[start..];
+    // "IT" in a form stands for any word of the list IT. The result is how many
+    // words the form took.
     let fits = |form: &str| {
         let form: Vec<&str> = form.split(' ').collect();
         let same = words.len() >= form.len()
@@ -191,8 +219,12 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         .iter()
         .flat_map(|(order, forms)| forms.iter().map(move |form| (*order, *form)))
         .filter_map(|(order, form)| Some((order, fits(form)?)))
+        // The longest form wins, so "turn it back on" is not read as "turn it
+        // back".
         .max_by_key(|(_, length)| *length)?;
     let mut rest = &words[length..];
+    // A slice pattern: `first` is the next word and `more` is the rest. Small
+    // words that add nothing are skipped one by one.
     while let [first, more @ ..] = rest {
         let small = ["again", "back", "now", "please", "too", "then"].contains(first);
         if !small || matches!(*first, "then") && !more.is_empty() {
@@ -216,6 +248,9 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
 }
 
 /// Whether a request took something away or brought it.
+///
+/// Returns None when neither can be told from its words. Words for taking away
+/// are looked for first, so "turn off" is Away.
 fn way_of(text: &str) -> Option<Way> {
     let low = format!(" {} ", text.to_lowercase());
     let has = |all: &[&str]| all.iter().any(|w| low.contains(&format!(" {w} ")));
@@ -258,8 +293,16 @@ fn way_of(text: &str) -> Option<Way> {
     .then_some(Way::Here)
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 impl Assistant {
     /// Do what "it" stands for, when that is known.
+    ///
+    /// `wish` is what understand() read. Returns None when nothing was done
+    /// lately, or when the order makes no sense for it; then the message goes
+    /// on to the other readers.
     pub(super) fn once_more(
         &mut self,
         session: &mut Session,
@@ -267,10 +310,13 @@ impl Assistant {
         progress: OnProgress,
     ) -> Option<Reply> {
         let acted = self.acted.clone().or_else(|| self.last_on_record())?;
+        // Runs the old request once more. stood_for keeps those words, so they
+        // are remembered as what was done, and not "do it again".
         let again = |this: &mut Self, session: &mut Session, progress: OnProgress| {
             this.stood_for = Some(acted.text.clone());
             this.answer(session, &acted.text, progress)
         };
+        // Whether the last request made something new, like a folder.
         let made = matches!(way_of(&acted.text), Some(Way::Here))
             && ["make", "create", "build", "new "]
                 .iter()
@@ -310,6 +356,8 @@ impl Assistant {
                 }
             }
         };
+        // Nothing was done when the answer says that it is so already, and then
+        // a remark about changing one's mind would not fit.
         let done = !reply.text.contains("already");
         if wish.chatter && done && reply.ok && !reply.asks {
             reply.text = format!("{} {}", reply.text, voice::it_happens());
@@ -317,6 +365,10 @@ impl Assistant {
         Some(reply)
     }
 
+    /// Undoes the last thing, for a request that has no opposite.
+    ///
+    /// Returns None when nothing on the undo list is still in place, or when
+    /// the newest change there came from another request than the last one.
     pub(super) fn take_back(
         &mut self,
         session: &mut Session,
@@ -338,6 +390,9 @@ impl Assistant {
     }
 
     /// After a restart, the undo list still knows what was done last.
+    ///
+    /// Only from the last 12 hours, and not when it was a change to TalkOS
+    /// itself.
     fn last_on_record(&self) -> Option<Acted> {
         let last = self.parts.undo.all().pop()?;
         let fresh = chrono::Local::now() - last.when < chrono::Duration::hours(12);
@@ -349,7 +404,14 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Internal Helpers: Small Talk
+// ============================================================================
+
 /// The order alone, without "lol" and the like around it.
+///
+/// Returns None when nothing had to come off. One word always stays, so "lol"
+/// alone is not emptied.
 pub(super) fn without_chatter(text: &str) -> Option<String> {
     const ENDS: &[&str] = &[
         "lol", "lmao", "haha", "hahaha", "pls", "plz", "man", "dude", "bro", "buddy", "jk",
@@ -374,14 +436,20 @@ pub(super) fn without_chatter(text: &str) -> Option<String> {
     (words.len() < before).then(|| words.join(" ").trim_end_matches(',').to_string())
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Returns only the order that was read, without the note about chatter.
     fn order(text: &str) -> Option<Order> {
         understand(text).map(|wish| wish.order)
     }
 
+    /// Checks that each kind of order is found with small talk around it.
     #[test]
     fn it_and_again_are_orders_whatever_is_said_around_them() {
         for text in [
@@ -419,6 +487,8 @@ mod tests {
         }
     }
 
+    /// Checks that sentences with a target of their own are not taken for one
+    /// about "it".
     #[test]
     fn other_requests_are_left_alone() {
         for text in [
@@ -439,6 +509,7 @@ mod tests {
         }
     }
 
+    /// Checks what without_chatter() takes off, and what it leaves.
     #[test]
     fn talk_around_an_order_comes_off() {
         for (said, left) in [
@@ -451,3 +522,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

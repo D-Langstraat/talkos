@@ -1,9 +1,25 @@
-//! What someone tells me about a person, a place, a band or a project.
-//!
-//! "That's not right, please remember slow harvey is a band the rain barrel is
-//! the album name, they are from cedar falls" holds an ask and three facts. The
-//! ask may stand anywhere, and "they" is whoever came first. Each fact is kept
-//! as a sentence of its own, so a question about it finds it in any chat.
+// ============================================================================
+// File: talkos-core/src/core/assistant/told.rs
+// Module: What Someone Tells (facts to remember)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Reads what someone tells about a person, a place, a band or a project, and
+// keeps it.
+//
+//   - Example: "That's not right, please remember slow harvey is a band the
+//     rain barrel is the album name, they are from cedar falls" holds an ask
+//     and three facts.
+//   - The ask may stand anywhere, and "they" is whoever came first.
+//   - Each fact is kept as a sentence of its own, with the name in it. So a
+//     question about it finds it in any chat.
+//   - The way: `without_the_ask` takes "remember" out, `bare` takes the talk
+//     off, `clauses` cuts the rest into pieces, and `facts_in` makes a
+//     sentence of each.
+//   - How it fits in: engine.rs calls `read` and `be_told`. learned.rs keeps
+//     the facts, and uses `name_asked` to find them again.
+//   - Limit: it goes by lists of English words and not by grammar.
+// ============================================================================
 
 use super::engine::{Assistant, Session};
 use super::learned::{Care, Lesson};
@@ -13,6 +29,7 @@ use super::voice;
 use crate::core::text::is_typo_of;
 use crate::t;
 
+/// What was found in a message that tells something.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Told {
     /// They said to remember it.
@@ -26,7 +43,11 @@ pub(super) struct Told {
     pub says: String,
 }
 
-/// Talk around a fact, before it or after it.
+// ============================================================================
+// Word Lists
+// ============================================================================
+
+/// Talk that can stand before a fact. It is taken off.
 const BEFORE: &[&str] = &[
     "please",
     "pls",
@@ -71,6 +92,7 @@ const BEFORE: &[&str] = &[
     "i said",
     "i told you",
 ];
+/// Talk that can stand after a fact. It is taken off too.
 const AFTER: &[&str] = &[
     "please",
     "pls",
@@ -96,6 +118,7 @@ const AFTER: &[&str] = &[
     "will you please",
     "now",
 ];
+/// Words that say that what Paco said before was wrong.
 const WRONG: &[&str] = &[
     "that's not correct",
     "that is not correct",
@@ -146,6 +169,8 @@ const KEEP: &[&str] = &[
     "write down that",
     "write that down",
 ];
+/// Words that stand for a name, and what the name gets in their place: "their
+/// album" becomes "Slow Harvey's album".
 const THEY: &[(&str, &str)] = &[
     ("they", ""),
     ("he", ""),
@@ -157,6 +182,7 @@ const THEY: &[(&str, &str)] = &[
     ("her", "'s"),
     ("its", "'s"),
 ];
+/// Forms of "to be" that can stand in a fact.
 const BE: &[&str] = &["is", "are", "was", "were"];
 /// What people, places and things do in a sentence worth keeping.
 const DOES: &[&str] = &[
@@ -167,7 +193,8 @@ const DOES: &[&str] = &[
     "costs", "studies", "manages", "leads", "leaves", "arrives", "speaks", "needs", "uses", "died",
     "retired",
 ];
-/// "Slow Harvey is band" misses its small word.
+/// Kinds of things. "Slow Harvey is band" misses its small word, and gets it
+/// back when one of these follows.
 const KINDS: &[&str] = &[
     "band",
     "singer",
@@ -210,11 +237,20 @@ const KINDS: &[&str] = &[
     "island",
 ];
 
+// ============================================================================
+// Internal Helpers: Taking the Talk Off
+// ============================================================================
+
+/// Returns the text in small letters, with the plain apostrophe.
 fn low(text: &str) -> String {
     text.to_lowercase().replace('\u{2019}', "'")
 }
 
-/// Take whole words off the front, whatever the size of their letters.
+/// Takes `start` off the front of the text and returns the rest, or None when
+/// the text begins with something else.
+///
+/// Only whole words count, and capitals don't matter. `'a` tells Rust that the
+/// result is a piece of `text` and no copy.
 fn cut<'a>(text: &'a str, start: &str) -> Option<&'a str> {
     let head = text.get(..start.len())?;
     let rest = &text[start.len()..];
@@ -226,6 +262,7 @@ fn cut<'a>(text: &'a str, start: &str) -> Option<&'a str> {
         .then(|| rest.trim_start_matches([' ', ',', ':', '.', '!', ';', '-']))
 }
 
+/// The same for the end of the text.
 fn cut_end<'a>(text: &'a str, end: &str) -> Option<&'a str> {
     let at = text.len().checked_sub(end.len())?;
     let tail = text.get(at..)?;
@@ -237,6 +274,8 @@ fn cut_end<'a>(text: &'a str, end: &str) -> Option<&'a str> {
         .then(|| text[..at].trim_end_matches([' ', ',', ':', '.', '!', ';', '-']))
 }
 
+/// Takes the first of `all` that fits off the text, by `cut` or `cut_end`. The
+/// longest is tried first, so that "that's not right" goes as a whole.
 fn cut_any<'a>(
     text: &'a str,
     all: &[&str],
@@ -247,7 +286,7 @@ fn cut_any<'a>(
     all.into_iter().find_map(|w| cut(text, w))
 }
 
-/// The word that asks for it, also with a slip in it.
+/// Returns true if this is the word "remember", also with a slip in it.
 fn is_remember(word: &str) -> bool {
     let word = word
         .trim_matches(|c: char| !c.is_alphanumeric())
@@ -255,8 +294,10 @@ fn is_remember(word: &str) -> bool {
     word == "remember" || word.starts_with("re") && word.len() >= 7 && is_typo_of(&word, "remember")
 }
 
-/// Splits the ask off, when there is one. `None` when "remember" is about
-/// something else: "do you remember", "remember to buy milk".
+/// Returns the text without the ask to remember, and whether there was one.
+///
+/// When "remember" is about something else, as in "do you remember" or
+/// "remember to buy milk", the text comes back whole and the answer is false.
 fn without_the_ask(text: &str) -> (String, bool) {
     let words: Vec<&str> = text.split_whitespace().collect();
     if let Some(at) = words.iter().position(|w| is_remember(w)) {
@@ -291,6 +332,9 @@ fn without_the_ask(text: &str) -> (String, bool) {
         let other = [
             "when", "what", "how", "me", "to", "where", "who", "why", "if", "our", "us",
         ];
+        // The word before tells who remembers. "I remember" is no ask, but "can
+        // you remember" is one, and the word after can still make it a question
+        // or a reminder.
         if mine.contains(&last.as_str()) && !polite || other.contains(&next) {
             return (text.to_string(), false);
         }
@@ -316,7 +360,8 @@ fn without_the_ask(text: &str) -> (String, bool) {
     (text.to_string(), false)
 }
 
-/// Without the talk around it, and whether that said something was wrong.
+/// Returns the text without the talk around it, and whether that talk said
+/// that something was wrong.
 fn bare(text: &str) -> (&str, bool) {
     let mut text = text.trim_matches([' ', ',', '.', '!', ':', ';', '-']);
     let mut corrects = false;
@@ -336,18 +381,26 @@ fn bare(text: &str) -> (&str, bool) {
     }
 }
 
-/// "It is a cat" begins with a word that is also just talk.
+/// Returns true if `whole` begins with "it", "that" or "this" as the start of
+/// a fact, like "it is a cat". The same words are also just talk. `rest` is
+/// the text without that word.
 fn starts_a_clause(whole: &str, rest: &str) -> bool {
     let first = low(whole.split_whitespace().next().unwrap_or(""));
     let next = low(rest.split_whitespace().next().unwrap_or(""));
     ["it", "that", "this"].contains(&first.as_str()) && is_verb(&next)
 }
 
+// ============================================================================
+// Internal Helpers: Finding the Facts
+// ============================================================================
+
+/// Returns true if the word is a verb that is known here, in small letters.
 fn is_verb(word: &str) -> bool {
     BE.contains(&word) || DOES.contains(&word)
 }
 
-/// "they're" is "they are", and "it's" is "it is".
+/// Returns the text with short forms written out: "they're" is "they are", and
+/// "it's" is "it is".
 fn in_full(text: &str) -> String {
     text.split_whitespace()
         .map(|word| {
@@ -365,13 +418,15 @@ fn in_full(text: &str) -> String {
         .join(" ")
 }
 
-/// Where the first verb stands, after at least one word.
+/// Returns where the first known verb stands, looking from place `from` on. It
+/// has at least one word before it and one after it.
 fn verb_at(words: &[&str], from: usize) -> Option<usize> {
     let from = from.max(1);
     (from..words.len()).find(|&i| is_verb(&low(words[i])) && i + 1 < words.len())
 }
 
-/// One clause after the other, also where nobody put a comma.
+/// Returns the clauses of a text one after the other, also where nobody put a
+/// comma. A piece without a verb of its own is added to the one before.
 fn clauses(text: &str) -> Vec<String> {
     let mut all: Vec<String> = Vec::new();
     for part in text.split(['.', ';', ',', '!', '\n']) {
@@ -394,7 +449,8 @@ fn clauses(text: &str) -> Vec<String> {
     all.iter().flat_map(|clause| run_on(clause)).collect()
 }
 
-/// "slow harvey is band the rain barrel is the album name" is two.
+/// Cuts a clause that holds two: "slow harvey is band the rain barrel is the
+/// album name". Returns it whole when there is only one.
 fn run_on(clause: &str) -> Vec<String> {
     let words: Vec<&str> = clause.split_whitespace().collect();
     let Some(first) = verb_at(&words, 0) else {
@@ -422,7 +478,8 @@ fn run_on(clause: &str) -> Vec<String> {
     }
 }
 
-/// "cedar falls" is Cedar Falls. Someone who writes capitals chose them.
+/// Returns a name with capitals: "cedar falls" gives "Cedar Falls". When the
+/// text has a capital already, the writer chose them and it stays as it is.
 fn as_a_name(text: &str) -> String {
     if text.chars().any(char::is_uppercase) {
         return text.to_string();
@@ -444,6 +501,7 @@ fn as_a_name(text: &str) -> String {
         .join(" ")
 }
 
+/// Returns the word with its first letter big.
 fn first_up(word: &str) -> String {
     let mut letters = word.chars();
     letters.next().map_or(String::new(), |first| {
@@ -451,9 +509,15 @@ fn first_up(word: &str) -> String {
     })
 }
 
-/// The facts in a text that tells something, one sentence for each.
-/// `about` is who was spoken of before.
+/// Returns the facts in a text, each in two forms: as a sentence with the name
+/// in it, to be kept, and the way one says it to the user ("They're from Cedar
+/// Falls").
+///
+/// `about` is who was spoken of before. It is what "they" means until the text
+/// names someone itself.
 fn facts_in(text: &str, about: Option<&str>) -> Vec<(String, String)> {
+    // `main` is who the text is about, and the form of "to be" that goes with
+    // that name.
     let mut main: Option<(String, String)> = about.map(|a| (as_a_name(a), "is".to_string()));
     let mut all = Vec::new();
     for clause in clauses(&in_full(text)) {
@@ -538,7 +602,15 @@ fn facts_in(text: &str, about: Option<&str>) -> Vec<(String, String)> {
     all
 }
 
-/// Something to keep: they asked for it, or put an answer of mine right.
+// ============================================================================
+// Public API
+// ============================================================================
+
+/// Reads what a message tells, or returns None when there is nothing to keep.
+///
+/// There is something when they asked for it to be remembered, or when they put
+/// an answer of Paco's right. `about` is who was spoken of before, for a
+/// "they".
 pub(super) fn read(text: &str, about: Option<&str>) -> Option<Told> {
     if text.trim_end().ends_with('?') && !text.to_lowercase().contains("remember")
         || text.len() > 400
@@ -589,7 +661,8 @@ pub(super) fn read(text: &str, about: Option<&str>) -> Option<Told> {
     })
 }
 
-/// Who or what a question is about, by name: "where is slow harvey from".
+/// Returns who or what a question is about, by name: "where is slow harvey
+/// from" gives "slow harvey". None when it names nobody.
 pub(super) fn name_asked(text: &str) -> Option<String> {
     let bare = text.trim().trim_end_matches(['?', '!', '.', ' ']);
     let whole = in_full(bare);
@@ -653,8 +726,15 @@ pub(super) fn name_asked(text: &str) -> Option<String> {
         .then(|| name.to_string())
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 impl Assistant {
-    /// Keep each fact, and read them back in one line.
+    /// Keeps each fact, and reads them back in one line.
+    ///
+    /// A fact that needs a question first, or may not be kept, is handed on by
+    /// itself. In a private chat it is asked first whether to write at all.
     pub(super) fn be_told(&mut self, session: &mut Session, told: Told) -> Reply {
         // What I said before was wrong, and shouldn't be said again.
         if told.corrects {
@@ -686,6 +766,8 @@ impl Assistant {
         self.keep_all(plain, &told.says)
     }
 
+    /// Keeps all of these and reads them back with `says`. The first one that
+    /// can't be kept ends it, and its reply says why.
     pub(super) fn keep_all(&mut self, lessons: Vec<Lesson>, says: &str) -> Reply {
         for lesson in lessons {
             let reply = self.keep_lesson(lesson, false);
@@ -696,7 +778,8 @@ impl Assistant {
         Reply::say(format!("{says} {}", voice::will_remember()))
     }
 
-    /// Who was spoken of last, for a "they".
+    /// Returns who was spoken of in the message before this one, for a "they".
+    /// None when that message asked about nobody by name.
     pub(super) fn spoken_of(&self) -> Option<String> {
         let mut said = self.turns.iter().rev().filter(|turn| turn.role == "user");
         said.next();
@@ -704,10 +787,17 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The ask is found in any place of the sentence, and each fact becomes a
+    /// sentence with the name. Sentences that only have such words in them give
+    /// nothing.
     #[test]
     fn an_ask_to_remember_is_heard_anywhere() {
         for (text, notes) in [
@@ -746,6 +836,7 @@ mod tests {
         }
     }
 
+    /// "They" becomes the name that was spoken of before.
     #[test]
     fn they_is_whoever_was_spoken_of() {
         let told = read("no, they are from Duluth", Some("copper lantern")).unwrap();
@@ -753,6 +844,8 @@ mod tests {
         assert_eq!(told.says, "They are from Duluth.");
     }
 
+    /// The name is found in questions about someone, and other questions give
+    /// none.
     #[test]
     fn a_question_about_a_name() {
         for (text, name) in [
@@ -771,3 +864,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

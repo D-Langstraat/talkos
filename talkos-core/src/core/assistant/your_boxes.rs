@@ -1,8 +1,19 @@
-//! "Delete my data", "export my data": the page with ten boxes to tick.
-//!
-//! Nothing goes from here. What is ticked becomes a command, `talkos delete
-//! chats lists`, and it runs in Bash where everybody can see it and where it
-//! asks for their password itself. So he can open the page and that's all.
+// ============================================================================
+// File: talkos-core/src/core/assistant/your_boxes.rs
+// Module: Your Data (assistant)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// "Delete my data", "export my data": the page with a box to tick for each kind
+// of data that TalkOS keeps.
+//
+//   - Nothing is deleted from here. What is ticked becomes a command, `talkos
+//     delete chats lists`, and it runs in Bash, where everybody can see it and
+//     where it asks for their password itself.
+//   - So Paco can open the page, and that's all.
+//   - The boxes themselves are listed in core/boxes.rs. The page to export
+//     leaves out the one that never leaves this computer.
+// ============================================================================
 
 use super::menu::{self, Kind, Row, Section};
 use super::{Assistant, Reply};
@@ -10,6 +21,7 @@ use crate::core::boxes::{self, Bin};
 use crate::core::{paths, stores};
 use crate::t;
 
+/// The two pages, one to delete data and one to export it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Page {
     Delete,
@@ -20,13 +32,18 @@ pub enum Page {
 pub const EVERYTHING: &str = "everything";
 /// One file with a passphrase, for `talkos export`.
 pub const LOCKED: &str = "--locked";
-/// Where the window puts what is ticked, and how many that are.
+/// Stands in the command of the button, and the window puts the words of the
+/// ticked boxes there.
 pub const TICKED: &str = "{ticked}";
+/// Stands in the label of the button, and the window puts the number of ticked
+/// boxes there.
 pub const HOW_MANY: &str = "{many}";
 
 impl Page {
+    /// Both pages, for code that goes through all of them.
     pub(super) const ALL: [Self; 2] = [Self::Delete, Self::Export];
 
+    /// Returns the name of the page inside the menu.
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Delete => "delete-your-data",
@@ -34,6 +51,7 @@ impl Page {
         }
     }
 
+    /// Returns the start of the command that the page runs.
     fn command(self) -> &'static str {
         match self {
             Self::Delete => "talkos delete",
@@ -41,7 +59,7 @@ impl Page {
         }
     }
 
-    /// What somebody says for it.
+    /// Returns what somebody says to get to this page.
     fn say(self) -> &'static str {
         match self {
             Self::Delete => "delete my data",
@@ -49,6 +67,7 @@ impl Page {
         }
     }
 
+    /// Returns the title of the page, in the language of the person.
     pub(super) fn title(self) -> &'static str {
         match self {
             Self::Delete => t!("your_boxes.delete"),
@@ -56,6 +75,8 @@ impl Page {
         }
     }
 
+    /// Returns the sentence that explains the page, in the language of the
+    /// person.
     pub(super) fn note(self) -> &'static str {
         match self {
             Self::Delete => t!("your_boxes.delete_note"),
@@ -63,12 +84,13 @@ impl Page {
         }
     }
 
-    /// The line behind which the page is.
+    /// Returns the menu row that opens this page.
     pub(super) fn leads_there(self) -> Row {
         let open = [(t!("menu.open_it"), self.name())];
         menu::row(self.title(), Kind::Opens, &open, None)
     }
 
+    /// Returns the whole page as a tab that lies inside the privacy tab.
     pub(super) fn tab(self) -> menu::Tab {
         menu::Tab {
             inside: Some("privacy".to_string()),
@@ -78,6 +100,8 @@ impl Page {
         }
     }
 
+    /// Builds the rows of the page: one box for everything, one for each kind
+    /// of data, for an export also one for the passphrase, and the button.
     fn sections(self) -> Vec<Section> {
         // Nothing is ticked where it goes for good, and all of it where it's
         // only copied.
@@ -117,7 +141,7 @@ impl Page {
         }
         let line = ["$", self.command(), TICKED].join(" ");
         let button = |label: &str| (label.to_string(), line.clone());
-        // For one, for more, and for none.
+        // The window picks one: for one ticked box, for more, and for none.
         let labels = match self {
             Self::Delete => [
                 button(t!("your_boxes.delete_one")),
@@ -137,7 +161,8 @@ impl Page {
     }
 }
 
-/// At the end of its line: "41 chats".
+/// Returns what stands at the end of the line of a box, like "41 chats". Empty
+/// if it can't be counted or a number would say nothing.
 fn how_much(bin: &Bin) -> String {
     use boxes::Kind as Of;
     let Ok(inside) = boxes::counted(bin.kind) else {
@@ -161,9 +186,12 @@ fn how_much(bin: &Bin) -> String {
     }
 }
 
-/// Behind the small "i". Nothing is kept anywhere that isn't named there.
+/// Returns the text behind the small "i" of a box: what it holds, and every
+/// file that it is kept in. Nothing is kept anywhere that isn't named there.
 fn what_and_where(bin: &Bin) -> String {
     let mut places: Vec<String> = Vec::new();
+    // The database is named for a box with tables or keys in it, and also for
+    // one that names no file, because then it can be nowhere else.
     if !bin.tables.is_empty() || !bin.keys.is_empty() || bin.files.is_empty() {
         places.push(paths::friendly(&stores::at("memory.db")));
     }
@@ -179,6 +207,8 @@ fn what_and_where(bin: &Bin) -> String {
 }
 
 impl Assistant {
+    /// Answers "delete my data" or "export my data": a short reply that opens
+    /// the page.
     pub(super) fn open_the_boxes(&self, page: Page) -> Reply {
         let mut reply = Reply::say(match page {
             Page::Delete => t!("your_boxes.tick_to_delete"),
@@ -188,6 +218,10 @@ impl Assistant {
         reply
     }
 }
+
+// ============================================================================
+// Testing
+// ============================================================================
 
 #[cfg(test)]
 mod tests {
@@ -213,6 +247,8 @@ mod tests {
         }
     }
 
+    /// The page to delete starts with no box ticked, and the page to export
+    /// with all of them.
     #[test]
     fn nothing_is_ticked_before_it_goes_for_good() {
         let is = |page: Page| -> Vec<Option<usize>> {
@@ -226,3 +262,5 @@ mod tests {
         assert!(is(Page::Export).iter().all(|now| *now == Some(1)));
     }
 }
+
+// END OF FILE

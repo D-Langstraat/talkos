@@ -1,5 +1,12 @@
-//! What stands under "how is my computer doing": one line for each part, with
-//! when somebody last looked. What was never done says so.
+// ============================================================================
+// File: talkos-core/src/core/assistant/health.rs
+// Module: Health (assistant)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// What stands under "how is my computer doing": one line for each part, and at
+// the end when Paco looked. What was never done, like a backup, says so.
+// ============================================================================
 
 use super::engine::{Assistant, Checked};
 use super::said_at;
@@ -8,7 +15,8 @@ use crate::core::files::find::human_size;
 use crate::t;
 
 impl Assistant {
-    /// Room, heat, memory, services, updates and the backup, one a line.
+    /// Returns the lines about drives, room, heat, memory, services, updates and
+    /// the backup, one a line. `checked` holds what was found out before.
     pub(super) fn each_part(&mut self, checked: &Checked) -> String {
         let mut lines = vec![match checked.drives {
             0 => t!("health.drives_fine").to_string(),
@@ -16,7 +24,8 @@ impl Assistant {
         }];
         let numbers = reads::numbers(self.parts.system.places().0);
         let home = self.parts.home.to_string_lossy().into_owned();
-        // The one with their files, and otherwise the one with everything.
+        // The place with the longest path is the closest one to their files: the
+        // home drive if there is one, and otherwise the one with everything.
         let room = numbers
             .iter()
             .filter_map(|(name, value)| Some((name.strip_prefix("full ")?, *value)))
@@ -62,3 +71,5 @@ impl Assistant {
         lines.join("\n")
     }
 }
+
+// END OF FILE

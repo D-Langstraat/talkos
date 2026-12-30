@@ -1,9 +1,19 @@
-//! No AI is here now, or only one that can talk and has no tools.
-//!
-//! Then nobody understands a sentence, and nothing pretends to. What is an
-//! order of his own from the first to the last word is known: a look is shown,
-//! and what changes something waits on a button. The rest is talk for the
-//! model there is, or one honest sentence.
+// ============================================================================
+// File: talkos-core/src/core/assistant/without_an_ai.rs
+// Module: Without an AI (assistant)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Answers when no AI is here now, or only one that can talk and has no tools.
+//
+//   - Why so careful: then nobody understands a sentence, and nothing
+//     pretends to.
+//   - Orders: what is an order of Paco's own from the first to the last word
+//     is known. A look is shown at once, and what changes something waits on
+//     a button.
+//   - The rest is talk for the model there is, or one honest sentence with
+//     buttons for what comes nearest.
+// ============================================================================
 
 use super::brain::{Carries, Question};
 use super::engine::{comes_from, Assistant, OnProgress, Pending, Session};
@@ -17,15 +27,23 @@ use crate::core::ai_router::LlmChatMessage;
 use crate::core::desktop::preferences;
 use crate::t;
 
+/// At most this many buttons stand under an answer that didn't work out.
 const MOST_BUTTONS: usize = 3;
 
 impl Assistant {
+    /// Answers `text` without a model that could call tools.
+    ///
+    /// Tried in this order: a whole order, a command for a program that isn't
+    /// here, a question about a picture, what is known about the person or
+    /// TalkOS, and then plain talk if there is a model.
     pub(super) fn without_an_ai(
         &mut self,
         session: &mut Session,
         text: &str,
         progress: OnProgress,
     ) -> Reply {
+        // Taken out now, because each way below may ask a question of its own.
+        // It is put back at the end when nothing came of the talk.
         let open = session.pending.take();
         if let Some(looks) = self.whole_order(text) {
             if looks {
@@ -66,6 +84,9 @@ impl Assistant {
 
     /// Whether this is an order of his own with no word left over, and then
     /// whether it only shows something.
+    ///
+    /// None means that it is no such order. Some(true) means that it only shows
+    /// something, Some(false) that it changes something.
     fn whole_order(&self, text: &str) -> Option<bool> {
         if preferences::word_for_word(text).is_some() {
             return Some(false);
@@ -78,7 +99,8 @@ impl Assistant {
         Some(reading.looks || shows)
     }
 
-    /// What a row of the menu says, letter by letter.
+    /// Returns whether `text` is exactly what a row of the menu says, letter by
+    /// letter.
     pub(super) fn is_in_the_menu(&self, text: &str) -> bool {
         let rows = self.menu().tabs.into_iter().flat_map(|tab| tab.sections);
         let rows = rows.flat_map(|part| part.rows);
@@ -88,6 +110,8 @@ impl Assistant {
 
     /// How many words of an order nothing in it makes use of. "Painting
     /// shouldn't mute anything" has one in it, and is none.
+    ///
+    /// Also returns 0 for a text that isn't read as an order at all.
     pub(super) fn left_of_it(&self, text: &str) -> usize {
         let one_of_his = abilities::requests().any(|own| own.eq_ignore_ascii_case(text.trim()));
         if one_of_his || preferences::word_for_word(text).is_some() {
@@ -96,6 +120,9 @@ impl Assistant {
         reading::of(text).map_or(0, |read| reading::left_anywhere(text, &read).len())
     }
 
+    /// Puts buttons for the orders that come nearest to `text` in front of the
+    /// buttons of `reply`. If there are none at all, it offers help and a model
+    /// instead.
     pub(super) fn with_the_nearest(&self, text: &str, mut reply: Reply) -> Reply {
         let near = abilities::about(text).into_iter().map(|can| can.say);
         let near = near.filter(|say| self.knows(say)).take(MOST_BUTTONS);
@@ -112,6 +139,10 @@ impl Assistant {
 
     /// Talk with a model that has no tools. It can do nothing and look nothing
     /// up, and it is told so.
+    ///
+    /// An answer that claims to have done or looked up something is asked for
+    /// once more. If the second one claims it too, the person is told that this
+    /// model only talks.
     fn plain_talk(&mut self, session: &mut Session, text: &str, progress: OnProgress) -> Reply {
         progress(Progress::Doing(t!("tools.thinking").into()));
         let system = self.how_to_talk();
@@ -131,12 +162,16 @@ impl Assistant {
         // The cloud gets none of what is theirs.
         let out = (!self.brain.keeps_it_here())
             .then(|| self.with_what_was_said(&system, &extra, text, false));
+        // The question is kept as it was really sent, in the list of what was
+        // said.
         let put = messages.last().map(|last| last.content.clone());
         if let Some(turn) = self.turns.last_mut().filter(|turn| turn.role == "user") {
             turn.sent = put;
         }
         let mut out = out;
         let mut reply = self.ask_plainly(session, &messages, &out, progress);
+        // The model hears why its answer can't stand, in both versions of the
+        // talk.
         if let Some(doubt) = doubts(&reply.text, &[]).filter(|_| reply.ok) {
             for all in std::iter::once(&mut messages).chain(&mut out) {
                 all.push(LlmChatMessage::new("assistant", reply.text.clone()));
@@ -151,6 +186,9 @@ impl Assistant {
         reply
     }
 
+    /// Asks the model once and returns its answer. `messages` is the talk for a
+    /// model on this computer, `out` the version for the cloud, without what is
+    /// known about the person.
     fn ask_plainly(
         &mut self,
         session: &mut Session,
@@ -166,7 +204,8 @@ impl Assistant {
         self.finish_answer(session, question, false, false, progress)
     }
 
-    /// Who he is, for a model that only talks.
+    /// Returns the instructions for a model that only talks: who Paco is, that it
+    /// has no tools, and how the person likes to be talked to.
     pub(super) fn how_to_talk(&self) -> String {
         let temper = self.parts.memory.load_character_settings();
         let brief = match self.learned.brief() {
@@ -184,3 +223,5 @@ impl Assistant {
         .join("\n")
     }
 }
+
+// END OF FILE

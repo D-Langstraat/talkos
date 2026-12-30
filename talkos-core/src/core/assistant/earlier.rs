@@ -1,7 +1,17 @@
-//! Ctrl+R: the commands that ran before, narrowed down with every letter.
-//!
-//! A few letters of the command are enough, and what somebody remembers about
-//! it counts too: "ffmpeg videos october", "ssh failed".
+// ============================================================================
+// File: talkos-core/src/core/assistant/earlier.rs
+// Module: Earlier Commands (assistant)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Ctrl+R: the commands that ran before, narrowed down with every letter. The
+// service calls this while somebody types in that search.
+//
+//   - Few letters are enough, and what somebody remembers about a command
+//     counts too: "ffmpeg videos october", "ssh failed".
+//   - What is listed: commands that were typed by hand or ran in a terminal,
+//     and not those that Paco ran on his own way to something.
+// ============================================================================
 
 use chrono::{DateTime, Local, TimeZone};
 use std::collections::BTreeSet;
@@ -14,11 +24,18 @@ use crate::core::paths;
 use crate::core::text::shorten;
 use crate::t;
 
-/// As many as anybody looks through.
+/// So many are shown at most, because nobody looks through more.
 const MOST: usize = 50;
+/// A longer command is cut to so many letters in the list. What is run stays
+/// whole.
 const LONGEST: usize = 160;
 
-/// The newest first, each command once, with the last time it ran.
+/// Finds the commands that fit what was typed, the newest first. Each command
+/// comes once, with the last time it ran.
+///
+/// `ran` is the journal, oldest first. `counts_to_24` says how times are
+/// written. Every word of `typed` has to stand somewhere in the command, in
+/// its folder, in how it ended or in its date.
 pub fn find(typed: &str, ran: &[Record], now: DateTime<Local>, counts_to_24: bool) -> Matches {
     let wanted: Vec<String> = typed.split_whitespace().map(str::to_lowercase).collect();
     let mut seen = BTreeSet::new();
@@ -55,7 +72,7 @@ pub fn find(typed: &str, ran: &[Record], now: DateTime<Local>, counts_to_24: boo
     }
 }
 
-/// "failed, in ~/Videos, Oct 3, 9:06 AM"
+/// Returns the line under a command: "failed, in ~/Videos, Oct 3, 9:06 AM".
 fn about(record: &Record, now: DateTime<Local>, counts_to_24: bool) -> String {
     let when = said_at::beside(record.time_utc_ms / 1000, now, counts_to_24);
     let folder = paths::friendly(Path::new(&record.cwd));
@@ -65,10 +82,15 @@ fn about(record: &Record, now: DateTime<Local>, counts_to_24: bool) -> String {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Makes the record of a command that was typed by hand in October 2026.
     fn ran(command: &str, folder: &str, day: u32, code: i32) -> Record {
         let at = Local.with_ymd_and_hms(2026, 10, day, 21, 6, 0).unwrap();
         Record {
@@ -86,6 +108,8 @@ mod tests {
         }
     }
 
+    /// Proves that letters, folder, month and outcome find a command, that each
+    /// one comes once, and that Paco's own commands stay out.
     #[test]
     fn a_few_letters_or_what_is_remembered_finds_it() {
         let all = [
@@ -115,3 +139,5 @@ mod tests {
         assert_eq!(kind, "failed, in /srv, Oct 2, 21:06");
     }
 }
+
+// END OF FILE
