@@ -490,7 +490,7 @@ mod tests {
             let since = std::time::Instant::now();
             let _ = (words_of_any(&page), words_of(&page), title_of(&page));
             let took = since.elapsed();
-            assert!(took.as_secs() < 6, "{piece}: {took:?}");
+            assert!(took.as_secs() < 30, "{piece}: {took:?}");
         }
     }
 

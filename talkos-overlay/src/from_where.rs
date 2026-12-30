@@ -65,3 +65,40 @@ fn tag(says: &str, name: String, pressed: Message) -> Element<'static, Message> 
         })
         .into()
 }
+
+/// While an answer comes in, the numbers of its pages stand in it, like "[2]".
+/// They become the line under it, so nobody has to see them.
+pub fn take_out_numbers(words: &mut String) {
+    let mut from = 0;
+    while let Some(start) = words[from..].find('[').map(|at| from + at) {
+        from = start + 1;
+        let Some(length) = words[from..].find(']') else {
+            return;
+        };
+        let inside = &words[from..from + length];
+        let is_number = (1..=2).contains(&length) && inside.bytes().all(|b| b.is_ascii_digit());
+        if is_number && words[..start].ends_with([' ', '.', '"']) {
+            words.replace_range(start..=from + length, "");
+            from = start;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::take_out_numbers;
+
+    #[test]
+    fn the_numbers_of_pages_arent_seen() {
+        for (comes, seen) in [
+            ("It was in 1908 [1][12].", "It was in 1908 ."),
+            ("In 1908. [1]", "In 1908. "),
+            ("Still coming [1", "Still coming [1"),
+            ("a[1] stays, [see] too", "a[1] stays, [see] too"),
+        ] {
+            let mut words = comes.to_string();
+            take_out_numbers(&mut words);
+            assert_eq!(words, seen);
+        }
+    }
+}

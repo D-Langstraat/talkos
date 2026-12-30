@@ -1709,8 +1709,10 @@ impl Assistant {
         progress: OnProgress,
     ) -> Reply {
         self.by_menu = true;
+        self.was_picked = true;
         let reply = self.handle(session, say, progress);
         self.by_menu = false;
+        self.was_picked = false;
         reply
     }
 }

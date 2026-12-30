@@ -14,6 +14,7 @@
 //! skills and facts now. The ones that guessed have no use here.
 
 use super::bash_or_talk::{self, Read};
+use super::browser;
 use super::engine::{pick, Assistant, OnProgress, Pending, Session};
 use super::front::{is_a_plain_sum, only_asks_all_along, takes_from_before, whether_he_can};
 use super::intent::Intent;
@@ -22,6 +23,7 @@ use super::reply::{Choice, Reply};
 use super::understand::exactly;
 use super::with_tools::does_something;
 use super::yes_or_no::{confirmation, heard, Heard};
+use crate::core::paths;
 use crate::core::settings::CARE;
 
 /// "What's the secret of a good talk" is about no chat.
@@ -35,8 +37,31 @@ impl Assistant {
         if known {
             session.pending = None;
             session.choices = vec![Choice::new(order, order)];
+            session.in_exact_words = true;
         }
         known
+    }
+
+    /// The file or the page on a button of his. Somebody else chose that name,
+    /// so nobody reads it for what it says: it is opened, and that is all.
+    pub(super) fn what_the_button_opens(&mut self, session: &Session, text: &str) -> Option<Reply> {
+        let order = self.on_a_button.clone()?;
+        if order != text.trim() || session.pending.is_some() {
+            return None;
+        }
+        let target = order.strip_prefix("open ")?;
+        let path = self.parts.home.join(paths::expand_home(target));
+        if target.starts_with(['/', '~']) && path.exists() {
+            return Some(self.launch_target(target, &path.to_string_lossy()));
+        }
+        let is_a_page = target.starts_with("https://") || target.starts_with("http://");
+        if !is_a_page || target.contains(char::is_whitespace) {
+            return None;
+        }
+        Some(match browser::understand(&order) {
+            Some(to) => self.browse(&to),
+            None => self.launch_target(target, target),
+        })
     }
 
     /// Nobody is there who could make something of it, and it isn't one of

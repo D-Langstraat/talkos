@@ -516,6 +516,9 @@ struct App {
     news: bool,
     /// The answer as it arrives.
     streaming: String,
+    /// Busy with a press beside the talk, like the page that an answer is
+    /// from. What stands there stays.
+    picks: bool,
     doing: Option<String>,
     reply: Option<Reply>,
     busy: bool,
@@ -1541,6 +1544,7 @@ impl App {
             Message::Progress(Progress::Text(piece)) => {
                 self.doing = None;
                 self.streaming.push_str(&piece);
+                from_where::take_out_numbers(&mut self.streaming);
                 Task::none()
             }
             Message::Answered(answer) => {
@@ -2012,6 +2016,7 @@ impl App {
             }
             Message::Picked(Ok((reply, status, menu))) => {
                 self.busy = false;
+                self.picks = false;
                 self.not_yet = None;
                 self.waiting.store(false, Ordering::Relaxed);
                 no_crash_report(status.private);
@@ -2030,6 +2035,10 @@ impl App {
                     return self.hide_the_menu();
                 }
                 let types = reply.secret.is_some();
+                if self.settings.is_none() && !types && (reply.asks || !reply.ok) {
+                    self.say_apart(*reply);
+                    return Task::none();
+                }
                 if let Some(open) = &mut self.settings {
                     open.take(menu);
                     open.answered();
@@ -2062,6 +2071,7 @@ impl App {
             }
             Message::Picked(Err(e)) => {
                 self.busy = false;
+                self.picks = false;
                 self.waiting.store(false, Ordering::Relaxed);
                 self.client = None;
                 let find = self.find_him();
@@ -2781,6 +2791,7 @@ impl App {
             return Task::none();
         };
         self.busy = true;
+        self.picks = true;
         self.shows = shows;
         self.waiting.store(true, Ordering::Relaxed);
         in_background(move |send| {
@@ -3026,6 +3037,11 @@ impl App {
     }
 
     /// A command runs, whether this window asked for it or one before it.
+    /// The newest answer is a whole one, also while something beside it goes on.
+    fn stays_as_it_is(&self) -> bool {
+        self.picks && self.question.is_none() || !self.is_working()
+    }
+
     fn is_working(&self) -> bool {
         self.busy || self.client.is_none() && self.now.job.is_some() || self.question.is_some()
     }
@@ -4462,7 +4478,7 @@ impl App {
     fn newest(&self) -> Element<'_, Message> {
         let place = self.place(self.number);
         let mut body = column![].spacing(12).width(Fill);
-        let Some(reply) = self.reply.as_ref().filter(|_| !self.is_working()) else {
+        let Some(reply) = self.reply.as_ref().filter(|_| self.stays_as_it_is()) else {
             body = body.push(in_sight::beside_their_words(&self.brought, &self.pictures));
             if !self.asked.is_empty() {
                 body = body.push(self.bubble(&self.asked, place, false, self.asked_is_a_file));
@@ -5707,6 +5723,21 @@ mod tests {
             said: vec![words.to_string()],
             ..App::default()
         }
+    }
+
+    /// The page that an answer is from opens beside it. The answer stays.
+    #[test]
+    fn a_press_beside_the_talk_leaves_the_answer_alone() {
+        let mut app = App {
+            busy: true,
+            picks: true,
+            reply: Some(Reply::say("It was in 1908.")),
+            streaming: "It was in 1908 [1].".into(),
+            ..App::default()
+        };
+        assert!(app.stays_as_it_is());
+        app.picks = false;
+        assert!(!app.stays_as_it_is());
     }
 
     /// Nothing is done once more by itself, and nothing they typed is gone.

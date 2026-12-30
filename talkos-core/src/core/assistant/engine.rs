@@ -398,6 +398,9 @@ pub struct Session {
     heard: String,
     /// The lines of the question that just got a yes.
     said_yes_to: Vec<String>,
+    /// An order in the words that he knows, and no name of a file is in it that
+    /// somebody else chose. It may be several in one.
+    pub(super) in_exact_words: bool,
 }
 
 impl Session {
@@ -695,6 +698,10 @@ pub struct Assistant {
     pub(super) no_meaning: Option<(Instant, String)>,
     pub(super) away_since: Option<chrono::DateTime<chrono::Local>>,
     pub(super) by_menu: bool,
+    /// By a press in the window, and not by a plan whose time has come.
+    pub(super) was_picked: bool,
+    /// What stands on a button is one order, whatever name is in it.
+    pub(super) on_a_button: Option<String>,
     /// Typed in the line of the settings menu.
     pub(super) in_the_menu: bool,
     /// A button was pressed, and what it does is known word for word. Then
@@ -917,6 +924,8 @@ impl Assistant {
             counts_to_24: false,
             kept_request: true,
             by_menu: false,
+            was_picked: false,
+            on_a_button: None,
             in_the_menu: false,
             pressed: false,
             spoke_already: false,
@@ -1592,7 +1601,11 @@ impl Assistant {
             None => text.to_string(),
         };
         self.asked_for.clone_from(&theirs);
-        let a_button = self.by_menu || session.choices.iter().any(|c| c.say == text);
+        let offered = session.choices.iter().any(|c| c.say == text);
+        let in_exact_words = std::mem::take(&mut session.in_exact_words);
+        let by_a_press = session.choices.iter().any(|c| c.say == theirs) && !in_exact_words;
+        self.on_a_button = (self.was_picked || by_a_press).then(|| theirs.trim().to_string());
+        let a_button = self.by_menu || offered;
         self.pressed = a_button && session.pending.is_none() && is_known_exactly(text);
         // What is written on a button of mine needs no reading, and neither
         // does what they just said yes to.
@@ -1983,6 +1996,9 @@ impl Assistant {
         text: &str,
         progress: OnProgress,
     ) -> Reply {
+        if let Some(reply) = self.what_the_button_opens(session, text) {
+            return reply;
+        }
         if let Some(reply) = self.by_shortcut(session, text, progress) {
             return reply;
         }
@@ -2046,7 +2062,8 @@ impl Assistant {
             return self.answer(session, text, progress);
         }
         // "Swap desktop 1 and desktop 2" is one thing.
-        if !self.is_about_desktops(text) {
+        let is_one = self.on_a_button.as_deref() == Some(text.trim());
+        if !is_one && !self.is_about_desktops(text) {
             if let Some(asks) = asks::split(text, &(self.parts.apps)()) {
                 return self.one_by_one(session, asks, progress);
             }

@@ -1968,6 +1968,26 @@ fn a_question_in_the_middle_of_a_talk_is_part_of_it() {
     assert!(reply.text.contains("Documents"), "{reply:?}");
 }
 
+/// Whatever somebody called a file: its button opens it and does nothing else.
+#[test]
+fn a_name_on_a_button_is_only_a_name() {
+    let mut s = setup(&[]);
+    s.write("Documents/then and now, kite.txt", "x");
+    let before = s.assistant.settings.clone();
+    let reply = s.order("where is kite.txt");
+    let says = |c: &&talkos_core::core::assistant::Choice| c.say.contains("kite.txt");
+    let button = reply
+        .choices
+        .iter()
+        .find(says)
+        .expect("a button")
+        .say
+        .clone();
+    let reply = s.say(&button);
+    let now = &s.assistant.settings;
+    assert_eq!(now.commands, before.commands, "{button}: {reply:?}");
+}
+
 #[test]
 fn paco_knows_himself_without_a_model() {
     let mut s = setup(&[]);
