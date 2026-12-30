@@ -5,19 +5,20 @@ use super::*;
 use serde_json::json;
 
 const DARK: &str = "org.gnome.desktop.interface color-scheme";
+const MOVES: &str = "org.gnome.desktop.interface enable-animations";
 
 #[test]
 fn a_change_in_exact_words_waits_for_a_yes() {
     let mut s = setup(&[]);
-    s.setting(DARK, "'default'");
-    let reply = s.say("turn on dark mode");
+    s.setting(MOVES, "true");
+    let reply = s.say("turn off animations");
     assert!(reply.asks && reply.text.contains("Should I"), "{reply:?}");
-    assert_eq!(s.now(DARK), "'default'");
+    assert_eq!(s.now(MOVES), "true");
     s.say("no");
-    assert_eq!(s.now(DARK), "'default'");
-    s.say("turn on dark mode");
+    assert_eq!(s.now(MOVES), "true");
+    s.say("turn off animations");
     s.say("yes");
-    assert_eq!(s.now(DARK), "'prefer-dark'");
+    assert_eq!(s.now(MOVES), "false");
 }
 
 #[test]

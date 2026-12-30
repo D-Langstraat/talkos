@@ -156,8 +156,10 @@ pub(super) fn is_enough(lasts: PasswordLasts, reply: &mut Reply) {
         }
         PasswordLasts::UntilLocked => t!("one_password.is_enough_until_locked").to_string(),
     };
+    // On a line of its own: it's about the password, and not about what was
+    // done with it.
     if !reply.text.is_empty() {
-        reply.text.push(' ');
+        reply.text.push_str("\n\n");
     }
     reply.text.push_str(&says);
 }

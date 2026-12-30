@@ -1,7 +1,7 @@
 //! Pictures that are said something with: they stand above the typing line,
 //! and stay in the chat beside the words.
 
-use super::dropped::place_of;
+use super::dropped::{self, place_of};
 use super::engine::{looks_secret, Assistant, OnProgress, Session};
 use super::pictures;
 use super::reply::{InSight, Reply};
@@ -22,15 +22,23 @@ impl Assistant {
         text: &str,
         progress: OnProgress,
     ) -> Reply {
+        let is_a_picture = |path: &PathBuf| pictures::is_one(path) && path.is_file();
         let found = brought.iter().filter_map(|one| place_of(one));
-        let found: Vec<PathBuf> = found
-            .filter(|path| pictures::is_one(path) && path.is_file())
-            .take(AT_MOST)
-            .collect();
+        let mut found: Vec<PathBuf> = found.filter(|path| path.exists()).collect();
+        // Other files come along from the taco, and those are only named.
+        found.truncate(match found.iter().all(is_a_picture) {
+            true => AT_MOST,
+            false => dropped::AT_MOST,
+        });
         if found.is_empty() {
             return self.handle(session, text, progress);
         }
-        self.brought = self.to_stay_in_the_chat(&found);
+        let pictures: Vec<PathBuf> = found
+            .iter()
+            .filter(|one| is_a_picture(one))
+            .cloned()
+            .collect();
+        self.brought = self.to_stay_in_the_chat(&pictures[..pictures.len().min(AT_MOST)]);
         if text.trim().is_empty() {
             let all = found.iter().map(|one| one.to_string_lossy().into_owned());
             let reply = self.is_here(session, &all.collect::<Vec<_>>());

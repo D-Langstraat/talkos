@@ -29,7 +29,7 @@ const IN_VIEW: Duration = Duration::from_secs(10 * 60);
 /// Requests about something else, after which "this" could be anything again.
 const FADES_AFTER: usize = 3;
 /// More than this is a mistake of the mouse, or a job for a folder.
-const AT_MOST: usize = 500;
+pub(super) const AT_MOST: usize = 500;
 /// How many of them are read for one question.
 const READ_AT_ONCE: usize = 5;
 
@@ -772,7 +772,12 @@ impl Assistant {
             return String::new();
         };
         let all: Vec<String> = files.iter().map(|one| paths::friendly(one)).collect();
-        t!("tools.lies_here", files = all.join(", "))
+        let files_are = all.join(", ");
+        // Whoever sees the picture is asked about what is on it.
+        match self.brain.can_see() && files.iter().all(|one| is_a_picture(one)) {
+            true => t!("tools.lies_here_and_is_seen", files = files_are),
+            false => t!("tools.lies_here", files = files_are),
+        }
     }
 
     fn say_it_is_here(&self, found: &[PathBuf]) -> Reply {

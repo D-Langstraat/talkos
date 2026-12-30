@@ -16,15 +16,17 @@ use super::old_talk;
 use super::permissions;
 use super::reads_at_once;
 use super::reply::Reply;
+use super::thinking;
 use super::update_rows::{Part, There, UPDATES};
 use super::your_boxes::Page;
 use crate::core::desktop::pieces::{self, Side};
 use crate::core::exec::lock;
 use crate::core::exec::runner::Outcome;
 use crate::core::lang;
-use crate::core::settings::{AiMode, BringsUp, Housekeeping, Keep, May, Showing, Typos};
+use crate::core::settings::{AiMode, BringsUp, Housekeeping, Keep, May, Showing, Thinking, Typos};
 use crate::core::stores;
 use crate::core::theme::{self, Beside, Clock, Corner, Theme};
+use crate::core::ways::Ways;
 use crate::t;
 use serde::{Deserialize, Serialize};
 
@@ -230,6 +232,16 @@ pub(super) struct Wanted {
     tab: Option<&'static str>,
     /// What else was said, which may be the name of a setting.
     about: Vec<String>,
+}
+
+/// A phrase for one of his own pages, said while something else is at work.
+/// It is looked up where all their phrases are, and nobody has to think.
+pub fn opens_meanwhile(text: &str) -> Option<Reply> {
+    let ways = Ways::at(&stores::at("memory.db")).ok()?;
+    let wanted = understand(&ways.exactly(text)?.meant)?;
+    let mut reply = Reply::say(t!("menu.its_behind_the_time"));
+    reply.menu = Some(wanted.tab.unwrap_or_default().to_string());
+    wanted.about.is_empty().then_some(reply)
 }
 
 const TABS: &[(&str, &[&str])] = &[
@@ -513,7 +525,6 @@ struct Window {
     way_look: Option<usize>,
     /// Whether a click on the time opens the calendar, and two the other one.
     time_opens: Option<bool>,
-    twice: bool,
 }
 
 const SIDES: &[(&str, &str, &str)] = &[
@@ -593,7 +604,6 @@ impl Window {
             spare: value("spare-desktop").as_deref() == Some("true"),
             ways: value("way-buttons").as_deref() != Some("false"),
             time_opens: value("time-opens").map(|what| what == "calendar"),
-            twice: value("time-twice").as_deref() == Some("true"),
             way_look: value("way-look")
                 .map(|look| WAY_LOOKS.iter().position(|w| w.0 == look).unwrap_or(0)),
         }
@@ -687,19 +697,10 @@ impl Window {
                     &opens,
                     Some(usize::from(calendar)),
                 );
-                let twice = switch(
-                    t!("own_desktop.twice"),
-                    "turn off double click on the time",
-                    "turn on double click on the time",
-                    self.twice,
-                );
-                [
-                    opens.more(t!("menu_more.time_opens")),
-                    twice.more(t!("menu_more.twice")),
-                ]
+                opens.more(t!("menu_more.time_opens"))
             });
             let rows = own.into_iter().chain([web, along, ways]).chain(look);
-            let rows = rows.chain(time.into_iter().flatten());
+            let rows = rows.chain(time);
             let rows = rows.chain(bar).chain([spare]);
             return section(t!("menu.where_things_sit"), rows.collect());
         }
@@ -1019,6 +1020,18 @@ impl Assistant {
                 }),
             )
             .more(t!("menu_more.thinks")),
+            pick(
+                t!("menu.thinking"),
+                &[
+                    (t!("menu.low"), thinking::LOW),
+                    (t!("menu.high"), thinking::HIGH),
+                ],
+                Some(match set.ai.thinking {
+                    Thinking::Low => 0,
+                    Thinking::High => 1,
+                }),
+            )
+            .more(t!("menu_more.thinking")),
             switch(
                 t!("menu.asks_before_the_cloud"),
                 goes_along::DONT_ASK,
@@ -1261,6 +1274,15 @@ impl Assistant {
                 ],
                 Some(usize::from(set.window.newest_at_bottom)),
             ),
+            pick(
+                t!("menu.player_line"),
+                &[
+                    (t!("menu.show_it"), super::players::SHOW_IT),
+                    (t!("menu.hide_it"), super::players::HIDE_IT),
+                ],
+                Some(usize::from(set.window.hides_player)),
+            )
+            .more(t!("menu_more.player_line")),
             pick(
                 t!("menu.when_i_mistype"),
                 &[

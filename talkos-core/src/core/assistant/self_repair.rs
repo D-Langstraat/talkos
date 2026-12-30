@@ -561,6 +561,7 @@ impl Assistant {
                     about: format!("a change to my own code, {}", proposal.why),
                     set: Vec::new(),
                     undo: Vec::new(),
+                    part_of: None,
                     own_code: true,
                     undone: false,
                     unwritten: false,

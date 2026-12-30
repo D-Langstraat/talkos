@@ -338,7 +338,7 @@ fn his_character_is_only_a_tone_and_theirs_to_turn_off() {
     let off = call("do_it", json!({ "order": "turn your character off" }));
     let reply = does(
         &mut s,
-        "turn your character off",
+        "be a plain machine from now on pls",
         &[off, "It's off.".into()],
     );
     assert_eq!(reply.text, "It's off.", "{reply:?}");
@@ -541,11 +541,11 @@ fn what_stands_under_an_answer_is_known_to_who_gives_it() {
     assert!(!first.is_empty() && it_got(&s).contains(first), "{lines}");
 
     let all = &[order("show my chats"), "Two of them.".to_string()];
-    does(&mut s, "show my chats", all);
+    does(&mut s, "wich chats have we got by now", all);
     does(&mut s, "is the second one long", &["Not at all.".into()]);
     let got = it_got(&s);
     assert!(
-        got.contains("show my chats") && got.contains("Two of them."),
+        got.contains("wich chats have we got") && got.contains("Two of them."),
         "{got}"
     );
     // A new chat begins with nothing of it.

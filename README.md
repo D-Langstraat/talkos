@@ -114,6 +114,10 @@ Tap **Super**, or type `talkos` in any terminal:
 | `remove the clock`, `bring it back`, `move it to the right` | "It" is what you were just talking about: a piece of the desktop, a window, a file, the music or a setting. |
 | `remember Low Tide is a band from Cork` | Kept, and known in every chat after this one. A name he can't place gets "I don't know", not a story. |
 | `stay out of my letters folder`, `only read in my documents` | Each folder is Never, Read only or Read and change. The folder Private is always closed to Paco, and Ubuntu itself sees to that. |
+| `when I say reboot, just lock the screen` | Your word, your meaning. Everyday phrases work from the start, and each of them is yours to change, take out or put back. |
+| `play some music` | A line stands over the chat with pause, next, mute, hide and close. `hide the player` and `bring the player back` work too. |
+| `think harder about this` | One answer with more thought from the model on your computer. `set thinking to high` keeps it that way, `low` is quicker. |
+| A click on the taco, `Paste and prompt` | A slim line opens over what you are doing, with what you copied in it. You stay where you are, and the taco shows whether he is working, done or needs you. |
 | `private chat` | A chat that is never written down, and gone when you end it. |
 | `how long do you keep my chats?` | Until you delete them. |
 | `what do you store?` | Every place, with sizes. |

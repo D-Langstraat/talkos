@@ -201,6 +201,15 @@ fn all() -> [(&'static str, Vec<&'static str>); 19] {
         t!("news.where_its_from"),
         t!("news.no_guess"),
         t!("news.tests_the_web"),
+        t!("news.known_from_the_start"),
+        t!("news.over_your_screen"),
+        t!("news.comes_back"),
+        t!("news.is_really_done"),
+        t!("news.play_plays"),
+        t!("news.the_player_line"),
+        t!("news.louder"),
+        t!("news.left_and_right"),
+        t!("news.settings_meanwhile"),
     ];
     [
         ("0.5.26", looks_up),

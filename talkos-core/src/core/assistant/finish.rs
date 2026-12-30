@@ -58,7 +58,7 @@ pub(super) fn understand(text: &str) -> Option<PowerAction> {
 }
 
 /// Editors put a sign before the name of what isn't saved.
-fn seems_unsaved(title: &str) -> bool {
+pub(super) fn seems_unsaved(title: &str) -> bool {
     let title = title.trim();
     title.starts_with(['*', '•', '●']) || title.to_lowercase().contains("(modified)")
 }

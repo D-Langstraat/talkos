@@ -282,18 +282,62 @@ fn what_was_said_outlives_what_was_looked_up() {
 #[test]
 fn what_they_said_once_goes_at_once_the_next_time() {
     let mut s = with_the_one_here();
-    let sets = call("change_setting", json!({ "setting": "volume", "to": "30" }));
-    does(
-        &mut s,
-        "hush the baby sleeps",
-        &[sets, "It's at 30.".into()],
-    );
+    let hush = call("do_it", json!({ "order": "mute the sound" }));
+    let quiet = "It's quiet now.".to_string();
+    does(&mut s, "hush the baby sleeps", &[hush, quiet]);
     let reply = does(&mut s, "hush the baby sleeps", &[]);
     assert!(reply.ok && it_got(&s).is_empty(), "{reply:?}");
     let ran = s.pretended();
     assert_eq!(
-        ran.iter().filter(|one| one.contains("30%")).count(),
+        ran.iter().filter(|one| one.contains("mute")).count(),
         2,
         "{ran:?}"
     );
+}
+
+/// Low or high, for good or for one question. Whoever answers hears of it with
+/// each request, and nobody else has to know.
+#[test]
+fn how_long_he_thinks_is_theirs_to_say() {
+    let mut s = with_the_one_here();
+    let thought = |s: &mut Setup, say: &str, all: &[String]| -> Vec<bool> {
+        s.model.thought.lock().unwrap().clear();
+        let reply = does(s, say, all);
+        assert!(reply.ok, "{reply:?}");
+        s.model.thought.lock().unwrap().clone()
+    };
+    let says = "The second one.".to_string();
+    assert_eq!(
+        thought(&mut s, "which one is better", std::slice::from_ref(&says)),
+        [false]
+    );
+    // For one question, and only from there on.
+    let all = [call("think_longer", json!({})), says.clone()];
+    assert_eq!(
+        thought(&mut s, "think harder about this", &all),
+        [false, true]
+    );
+    assert_eq!(
+        thought(&mut s, "and the other", std::slice::from_ref(&says)),
+        [false]
+    );
+    // For good, with a word that he understands himself.
+    let reply = s.order("set thinking to high");
+    assert!(reply.ok && reply.text.contains("High"), "{reply:?}");
+    assert_eq!(
+        thought(
+            &mut s,
+            "which one is better now",
+            std::slice::from_ref(&says)
+        ),
+        [true]
+    );
+    s.restart();
+    s.model.calls.store(true, Relaxed);
+    assert_eq!(
+        thought(&mut s, "which one was it", std::slice::from_ref(&says)),
+        [true]
+    );
+    s.order("set thinking to low");
+    assert_eq!(thought(&mut s, "which one was it again", &[says]), [false]);
 }

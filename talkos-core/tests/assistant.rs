@@ -5,11 +5,13 @@
 //! so that errors and their explanations are genuine.
 
 mod asks;
+mod borne_out;
 mod doors;
 mod keys;
 mod people;
 mod playing;
 mod spaces;
+mod starts;
 mod steps;
 mod web;
 
@@ -159,6 +161,14 @@ impl CarefulRunner {
             }),
             c if c.starts_with("playerctl -a metadata") => read(".now-playing"),
             c if c.starts_with("playerctl -l ") => read(".players"),
+            c if c.starts_with("playerctl -p rhythmbox") => read(".stands-still"),
+            // Where a test says so there is nothing to go on with.
+            "playerctl play" if read(".no-player").is_some() => {
+                return Some(Outcome {
+                    exit_code: Some(1),
+                    ..Outcome::default()
+                });
+            }
             c if c.contains("gstreamer1.0-libav 2>") => read(".codecs"),
             c if c.contains("CanRebootToFirmwareSetup") => read(".setup-screen"),
             c if c.contains("vmware-hgfsclient") => read(".shares"),
@@ -397,7 +407,9 @@ impl Runner for CarefulRunner {
         let network = command.contains("resolvectl");
         let python = first == "python3" && self.home.join(".has-python").exists();
         // Everything, in a home where a test needs what programs really do.
-        let all = self.home.join(".all-is-real").exists();
+        // The desktop itself never is.
+        let desktop = command.contains("org.talkos.Desktop");
+        let all = self.home.join(".all-is-real").exists() && !desktop;
         let real = REAL.contains(&first) && !network || python || all;
         if real && cwd.starts_with(&self.home) {
             // Folders really get made, and the test can still see it asked.
@@ -600,6 +612,8 @@ struct Model {
     readings: std::sync::atomic::AtomicUsize,
     answers: Mutex<Vec<String>>,
     asked: Mutex<Vec<String>>,
+    /// Whether it was to think first, for each request.
+    thought: Mutex<Vec<bool>>,
     /// Whether it can look at pictures.
     sees: std::sync::atomic::AtomicBool,
     /// Whether it can call tools.
@@ -650,6 +664,7 @@ impl LlmClient for Model {
             }
             return Err(LlmError::Transport("not running".into()));
         }
+        self.thought.lock().unwrap().push(request.thinks);
         let messages = request.messages.unwrap_or_default();
         let with_pictures = messages.iter().flat_map(|m| {
             let seen = m.pictures.iter().map(|_| "[with a picture]".to_string());
@@ -917,6 +932,7 @@ fn setup(answers: &[&str]) -> Setup {
         readings: 0.into(),
         answers: Mutex::new(answers.iter().map(|a| a.to_string()).collect()),
         asked: Mutex::default(),
+        thought: Mutex::default(),
         sees: false.into(),
         calls: false.into(),
     });
@@ -3146,7 +3162,9 @@ fn several_requests_at_once() {
     let mut s = setup(&[]);
     let reply = s.order("open firefox and turn the volume down");
     assert_eq!(reply.text, "Opening Firefox.\nQuieter.");
-    assert_eq!(s.pretended().len(), 2);
+    let mut did = s.pretended();
+    did.retain(|command| !command.contains("get-volume"));
+    assert_eq!(did.len(), 2, "{did:?}");
 }
 
 #[test]
@@ -5079,18 +5097,13 @@ fn an_exit_code_is_no_proof() {
     assert!(asked[1].contains("so it did not work"), "{}", asked[1]);
     assert!(asked[2].contains("no tool did anything"), "{}", asked[2]);
     // One that stays with it is not believed.
-    let reply = s.by_tools(wish, &[copies(), claims(), claims()]);
-    assert!(
-        !reply.ok && reply.text.contains("Nothing has changed"),
-        "{reply:?}"
-    );
+    let reply = s.by_tools(wish, &[copies(), claims(), claims(), claims()]);
+    assert!(!reply.ok && reply.text.contains("cannot stat"), "{reply:?}");
     // The same for a step that failed.
     let fails = bash("cp Pictures/none.jpg Documents/");
-    let reply = s.by_tools("and that one", &[fails, claims(), claims()]);
-    assert!(
-        !reply.ok && reply.text.contains("Nothing has changed"),
-        "{reply:?}"
-    );
+    let reply = s.by_tools("and that one", &[fails, claims(), claims(), claims()]);
+    let why = "There is no Pictures/none.jpg";
+    assert!(!reply.ok && reply.text.contains(why), "{reply:?}");
 }
 
 #[test]
@@ -6843,7 +6856,9 @@ fn every_choice_in_the_menu_does_what_it_says() {
                     if reply.asks {
                         reply = s.say("yes");
                     }
-                    let now = s.assistant.menu().tabs[t].sections[i].rows[j].now;
+                    // A phrase that was thrown out has no row any more.
+                    let menu = s.assistant.menu();
+                    let now = menu.tabs[t].sections[i].rows.get(j).and_then(|r| r.now);
                     let set = row.now.is_none() || reply.ok && now == Some(k);
                     if !set {
                         missed.push((row.label.clone(), choice.clone(), now, reply.text));
@@ -9992,6 +10007,47 @@ fn a_song_without_a_name_is_picked_from_what_is_there() {
         reply.text.contains("river band") && !reply.asks,
         "{reply:?}"
     );
+}
+
+/// A player that only just started forgets what it was told, so it is told
+/// once more. One that isn't there isn't asked again.
+#[test]
+fn a_player_that_stands_still_is_told_twice() {
+    let mut s = setup(&[]);
+    a_small_shelf(&mut s);
+    s.write(
+        ".apps/rhythmbox.desktop",
+        "[Desktop Entry]\nName=Rhythmbox\nExec=rhythmbox %U\n",
+    );
+    s.write(".apps.tsv", "Rhythmbox=AudioVideo\n");
+    s.write(".player", "rhythmbox");
+    s.restart();
+    for (state, times) in [("", 1), ("Stopped\n", 2)] {
+        s.write(".stands-still", state);
+        let before = s.pretended().len();
+        let reply = s.order("play my music");
+        let ran = &s.pretended()[before..];
+        let told = ran.iter().filter(|c| c.contains("--play-uri")).count();
+        assert_eq!(told, times, "{state:?}: {reply:?}\n{ran:?}");
+    }
+}
+
+/// An order to play is an order for music: what was paused goes on, and with
+/// nothing there it is theirs that begins.
+#[test]
+fn play_plays_with_or_without_something_that_waits() {
+    let mut s = setup(&[]);
+    a_small_shelf(&mut s);
+    let reply = s.say("play music");
+    assert!(reply.ok, "{reply:?}");
+    assert!(!s.pretended().join("\n").contains(".mp3"), "it goes on");
+    s.write(".no-player", "");
+    for ask in ["play music", "play the music", "play some music", "play"] {
+        let before = s.pretended().len();
+        let reply = s.say(ask);
+        let ran = s.pretended()[before..].join("\n");
+        assert!(reply.ok && ran.contains(".mp3"), "{ask}: {reply:?}\n{ran}");
+    }
 }
 
 /// Everything of theirs, as it is now: files, chats, what he knows and may.

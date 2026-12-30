@@ -11,7 +11,7 @@ Everything TalkOS can do lives in one type, `Assistant`, in `talkos-core/src/cor
 ## The path of a request
 
 1. **What leaves nothing to guess** (`straight.rs`). A command typed as Bash, a plain sum, a button, the menu, a key, the answer to a question that is open, a private chat, and the wish to be asked before the cloud.
-2. **Their own words** (`ways/`, `shortcuts.rs`). A phrase that they taught, or that led somewhere before, word for word, does the same again and no model is asked. TalkOS starts with none of these.
+2. **Their own words** (`ways/`, `shortcuts.rs`). A phrase that they taught, or that led somewhere before, word for word, does the same again and no model is asked. A practical list for everyday things (`lang/starting.en.tsv`, "reboot" restarts the computer) lies in the same table from the start. It fits whole phrases only, theirs wins over it, and each one can be seen, changed, taken out and put back. Only what somebody types can teach or change a phrase, never a page, a file or an AI.
 3. **The AI** gets everything else as it was typed, with the whole chat and the tools (`with_tools.rs`). It can be the model on this computer or the one in the cloud. The way is the same.
 4. **The tools.** `do_it` takes one exact order in the words that TalkOS knows, the same words that stand on a button. An order that isn't known comes back with the ones that lie near. The other tools look something up, read, calculate, write a file or run a command.
 5. **The checks** stand behind all of it, whoever asked: what a command would do, what can be undone, what leaves the computer, what is secret, which folders are closed. What an answer claims to have done is held against what ran.

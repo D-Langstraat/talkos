@@ -68,7 +68,7 @@ use talkos_core::core::theme::{next_size, Corner, Notches, TimePart};
 use talkos_service::client::{Client, NeverHeard, Now, PrivateOver, Updated, Welcome};
 use talkos_service::off_disk::no_crash_report;
 use talkos_service::protocol::{OnPlayer, OnTimer};
-use toggle::{Press, Then};
+use toggle::{Asked, Press, Then};
 use words::{words, Piece, Words};
 
 /// How big it is the first time. After that it is as big as it was left.
@@ -297,6 +297,8 @@ enum Message {
     Paste,
     /// What was copied, from the menu of the taco in the dock.
     FromTheTaco(Option<String>, Then),
+    /// Typed over another desktop, for him to do meanwhile.
+    AskedElsewhere(Asked),
     /// What the line would hold with what was just pasted.
     PastedInto(String),
     /// What the keys and the mouse do in the box for messages.
@@ -551,6 +553,8 @@ struct App {
     landed: Option<Vec<String>>,
     /// Pictures above the typing line, which go along with the next words.
     with_it: Vec<InSight>,
+    /// What was asked from other desktops and waits for its turn.
+    to_do: std::collections::VecDeque<Asked>,
     /// Those that went along with what was asked last.
     brought: Vec<InSight>,
     /// Held over the window right now.
@@ -939,6 +943,7 @@ impl App {
                 Press::Over(files) => Message::Over(files),
                 Press::Say(words) => Message::Say(words),
                 Press::Paste(text, then) => Message::FromTheTaco(text, then),
+                Press::Ask(asked) => Message::AskedElsewhere(asked),
                 Press::Nothing => Message::Opened,
             })
         });
@@ -963,6 +968,7 @@ impl App {
             settings_first: *press == Press::Settings,
             picked_next: None,
             with_it: Vec::new(),
+            to_do: Default::default(),
             brought: Vec::new(),
             landed: match press {
                 Press::Here(files) => Some(files.clone()),
@@ -1309,6 +1315,8 @@ impl App {
                     match what {
                         OnPlayer::Pause => on.plays = false,
                         OnPlayer::GoOn => on.plays = true,
+                        OnPlayer::Mute => on.muted = true,
+                        OnPlayer::Unmute => on.muted = false,
                         OnPlayer::Next => {}
                         OnPlayer::Quit => self.now.on_air = None,
                     }
@@ -1621,13 +1629,27 @@ impl App {
                     }
                     None => Task::none(),
                 };
+                // Opened while he worked: how things are now, and what was
+                // pressed there.
+                let pressed = self.picked_next.take().filter(|_| goes);
+                let there = match (&self.settings, pressed) {
+                    (Some(open), Some((say, shows))) if !open.asks() => self.pick(say, shows),
+                    (Some(_), _) => Task::done(Message::LookAgain),
+                    (None, _) => Task::none(),
+                };
                 let look = Task::batch([
                     self.look_at_pictures(&reply.pictures),
                     self.look_at_the_past(),
+                    there,
                 ]);
                 self.reply = Some(put_behind(reply));
                 self.news = self.away > NEAR;
                 let landed = self.take_what_landed();
+                if !self.busy {
+                    let reply = self.reply.as_ref();
+                    let asks = reply.is_some_and(|reply| reply.asks || reply.secret.is_some());
+                    the_taco_says(if asks { "asks" } else { "done" });
+                }
                 // The menu was asked for, or a part of it.
                 if let Some(tab) = menu.filter(|_| self.settings.is_none()) {
                     if [HELP, ABOUT].contains(&tab.as_str()) {
@@ -1661,6 +1683,13 @@ impl App {
                 self.suggestions = then;
                 self.unseen = true;
                 self.show_the_news()
+            }
+            // One of his own pages, which needs nobody who thinks.
+            Message::Aside(_, Some(reply)) if reply.menu.is_some() => {
+                if let Some(tab) = reply.menu.filter(|tab| !tab.is_empty()) {
+                    self.last_tab = tab;
+                }
+                self.read_the_settings()
             }
             Message::Aside(words, Some(reply)) => {
                 self.asides.push((words, *reply));
@@ -1770,6 +1799,11 @@ impl App {
             Message::Paste => {
                 self.menu = None;
                 clipboard::read().map(|clip| Message::Clip(clip, None))
+            }
+            Message::AskedElsewhere(asked) => {
+                self.to_do.push_back(asked);
+                the_taco_says("works");
+                self.take_what_landed()
             }
             Message::FromTheTaco(None, then) => {
                 self.not_yet = Some(match then {
@@ -2592,10 +2626,17 @@ impl App {
     fn read_the_settings(&mut self) -> Task<Message> {
         self.leave_the_buttons();
         self.menu = None;
-        if self.busy && self.settings.is_none() {
-            self.not_yet = Some(t!("window.opens_after_this"));
+        // They open while he works, as they were a moment ago. What is pressed
+        // there waits its turn.
+        if self.busy {
+            let Some(menu) = self.last_menu.clone() else {
+                self.not_yet = Some(t!("window.opens_after_this"));
+                return Task::none();
+            };
+            self.settings = Some(menu::Open::new(menu, &self.last_tab));
+            return Task::batch([operation::focus(NOWHERE), self.show_the_menu()]);
         }
-        let Some(client) = self.client.clone().filter(|_| !self.busy) else {
+        let Some(client) = self.client.clone() else {
             return Task::none();
         };
         self.menu_comes = true;
@@ -2844,10 +2885,14 @@ impl App {
             .into(),
         };
         let time = said_at::now().format(clock).to_string();
-        button(shows)
+        let (left, right) = match self.around.time_opens_calendar {
+            true => (Message::Calendar, Message::Settings),
+            false => (Message::Settings, Message::Calendar),
+        };
+        let time = button(shows)
             .named(t!("window_aloud.time", time = time))
             .padding(Padding::from([2, 14]))
-            .on_press(Message::Settings)
+            .on_press(left)
             .style(move |_, status| {
                 let lit =
                     open || matches!(status, button::Status::Hovered | button::Status::Pressed);
@@ -2861,8 +2906,8 @@ impl App {
                     }),
                     ..button::Style::default()
                 }
-            })
-            .into()
+            });
+        mouse_area(time).on_right_press(right).into()
     }
 
     fn height(&self) -> f32 {
@@ -3669,7 +3714,7 @@ impl App {
             return Task::none();
         }
         let Some(files) = self.landed.take() else {
-            return Task::none();
+            return self.take_what_was_asked_elsewhere();
         };
         let shown = dropped::shown(&files);
         let sent = self.send(shown, None, move |client, progress| {
@@ -3677,6 +3722,40 @@ impl App {
         });
         self.asked_is_a_file = true;
         sent
+    }
+
+    /// One after the other, and none of them is an answer to what he asks
+    /// right now. What is half typed here stays as it is.
+    fn take_what_was_asked_elsewhere(&mut self) -> Task<Message> {
+        let hidden = self.question.is_some() || self.after_a_secret || self.is_secure();
+        let asks = self.reply.as_ref().is_some_and(|reply| reply.asks);
+        if self.to_do.is_empty() || self.busy || hidden || asks {
+            return Task::none();
+        }
+        if self.client.is_none() {
+            return self.find_him();
+        }
+        let Some(asked) = self.to_do.pop_front() else {
+            return Task::none();
+        };
+        let words = asked.says();
+        self.said.push(words.clone());
+        let pictures = dropped::all_pictures(&asked.files).unwrap_or_default();
+        let shown = match pictures.is_empty() && !asked.files.is_empty() {
+            true => [dropped::shown(&asked.files), words.clone()].join("\n"),
+            false => words.clone(),
+        };
+        let typed = std::mem::take(&mut self.input);
+        let sent = self.send(shown, None, move |client, progress| {
+            match asked.files.is_empty() {
+                true => client.say(&words, progress),
+                false => client.say_with(asked.files, &words, progress),
+            }
+        });
+        self.input = typed;
+        let look = self.look_at_pictures(&pictures);
+        self.brought = pictures;
+        Task::batch([look, sent])
     }
 
     /// Small ones above the typing line, side by side, the newest last.
@@ -3712,6 +3791,7 @@ impl App {
         self.picked = None;
         self.streaming.clear();
         self.busy = true;
+        the_taco_says("works");
         self.waiting.store(true, Ordering::Relaxed);
         // After a restart nobody remembers what a "yes" was for.
         let again = again.filter(|_| !answers_something);
@@ -3970,7 +4050,10 @@ impl App {
                     let [left, right] = ends;
                     column![row![left, line, going]
                         .push(open_now::short(self.open_now()))
-                        .push(on_air::short(self.now.on_air.as_ref()))
+                        .push(on_air::short(
+                            self.now.on_air.as_ref(),
+                            self.status.hides_player
+                        ))
                         .push(timers::first(&self.now.timers))
                         .push(row![self.time(), right].align_y(iced::Center))
                         .spacing(16)
@@ -3985,7 +4068,10 @@ impl App {
             column![self.strip(ends), self.middle()]
                 .push(self.waits_its_turn())
                 .push(timers::lines(&self.now.timers))
-                .push(on_air::line(self.now.on_air.as_ref()))
+                .push(on_air::line(
+                    self.now.on_air.as_ref(),
+                    self.status.hides_player,
+                ))
                 .push(open_now::line(self.open_now()))
                 .push(line)
                 .spacing(4)
@@ -3993,7 +4079,10 @@ impl App {
             column![self.strip(ends), line]
                 .push(self.waits_its_turn())
                 .push(timers::lines(&self.now.timers))
-                .push(on_air::line(self.now.on_air.as_ref()))
+                .push(on_air::line(
+                    self.now.on_air.as_ref(),
+                    self.status.hides_player,
+                ))
                 .push(open_now::line(self.now.open_for))
                 .push(self.middle())
                 .spacing(4)
@@ -4557,7 +4646,6 @@ impl App {
             .as_ref()
             .map(|details| self.as_it_is(details, &reply.all_details, (place, DETAILS)))
             .or_else(|| self.put_away(&reply.all_details, (place, DETAILS), folds.is_some()));
-        let mut later = None;
         let alone = self.asked.is_empty() && self.brought.is_empty();
         // Beside their words there is only room for the time.
         let whose_alone = match alone {
@@ -4589,8 +4677,9 @@ impl App {
         if together {
             body = body.push(answer).push(sources).push(pictures);
             match details {
-                // The first lines of it above the buttons, and all below.
+                // It stands there once: the first lines, until they want all.
                 Some(all) if long && !self.status.newest_at_bottom => {
+                    let open = self.all_shown == Some(place);
                     let first: Vec<&str> = reply
                         .details
                         .as_deref()
@@ -4598,17 +4687,19 @@ impl App {
                         .lines()
                         .take(4)
                         .collect();
-                    body = body.push(
-                        container(
-                            text(format!("{}\n…", first.join("\n")))
-                                .size(13)
-                                .font(look::code()),
-                        )
-                        .padding(12)
-                        .width(Fill)
-                        .style(inset),
-                    );
-                    later = Some(all);
+                    let few = container(
+                        text(format!("{}\n…", first.join("\n")))
+                            .size(13)
+                            .font(look::code()),
+                    )
+                    .padding(12)
+                    .width(Fill)
+                    .style(inset);
+                    let shown: Element<'_, Message> = match open {
+                        true => all,
+                        false => few.into(),
+                    };
+                    body = body.push(shown).push(behind(open, place));
                 }
                 Some(all) => body = body.push(all),
                 None => {}
@@ -4631,9 +4722,6 @@ impl App {
         };
         if let Some(buttons) = buttons {
             body = body.push(buttons);
-        }
-        if let Some(later) = later {
-            body = body.push(later);
         }
         if let Some(line) = source_line(reply) {
             body = body.push(line);
@@ -5494,6 +5582,26 @@ fn place(how: &str) {
     is_placed(how);
 }
 
+/// A mark on it for whoever is on another desktop. One after the other, and
+/// only the newest of them.
+fn the_taco_says(how: &'static str) {
+    static TELLS: std::sync::OnceLock<std::sync::mpsc::Sender<&'static str>> =
+        std::sync::OnceLock::new();
+    let tells = TELLS.get_or_init(|| {
+        let (tells, hears) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            while let Ok(how) = hears.recv() {
+                let newest = hears.try_iter().last().unwrap_or(how);
+                if windows::extension_runs() {
+                    place(&["taco-", newest].concat());
+                }
+            }
+        });
+        tells
+    });
+    let _ = tells.send(how);
+}
+
 /// Whether it was done.
 fn is_placed(how: &str) -> bool {
     let done = std::process::Command::new("sh")
@@ -5515,6 +5623,9 @@ struct Around {
     one_bar: bool,
     /// He has a desktop to himself, and is no window among others.
     has_his_own: bool,
+    /// The left button of the mouse opens the calendar on a time, and the
+    /// right one the settings. Or the other way round.
+    time_opens_calendar: bool,
 }
 
 impl Around {
@@ -5543,6 +5654,7 @@ impl Around {
             beside_him: two_names(says("beside-him").unwrap_or_default()),
             one_bar: says("one-bar") == Some("true"),
             has_his_own: says("own-desktop") == Some("'own'"),
+            time_opens_calendar: says("time-opens") == Some("'calendar'"),
         }
     }
 }
@@ -5796,6 +5908,7 @@ mod tests {
                    org.talkos.desktop desktop-arrow true\n\
                    org.talkos.desktop desktop-arrow-side 'left'\n\
                    org.talkos.desktop one-bar true\n\
+                   org.talkos.desktop time-opens 'calendar'\n\
                    org.talkos.desktop own-desktop 'own'\n";
         let around = Around::read(all, true);
         assert_eq!(around.beside_him, ["Web", "Bob's"]);
@@ -5803,6 +5916,7 @@ mod tests {
         assert!(around.one_bar && !Around::read("", true).one_bar);
         // Esc goes by this, also where the bar has the names.
         assert!(around.has_his_own && !Around::read("", true).has_his_own);
+        assert!(around.time_opens_calendar && !Around::read("", true).time_opens_calendar);
         assert_eq!(Around::read(all, false).arrow_at_the_right, None);
     }
 

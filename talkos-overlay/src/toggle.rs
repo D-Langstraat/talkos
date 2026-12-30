@@ -37,6 +37,38 @@ pub enum Press {
     /// From the menu on the taco: what was copied, and whether it goes right
     /// away. `None` when there was nothing, or only a picture.
     Paste(Option<String>, Then),
+    /// Typed in the line that the taco opens over any desktop. Whoever typed
+    /// it stays there.
+    Ask(Asked),
+}
+
+/// What was handed over, and what is to be done with it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Asked {
+    pub files: Vec<String>,
+    /// Empty when it was text that was copied, and nothing was typed.
+    pub words: String,
+    pub text: String,
+}
+
+impl Asked {
+    /// As one message, the words before what they are about.
+    pub fn says(&self) -> String {
+        let both = [self.words.trim(), self.text.trim()];
+        let both: Vec<&str> = both.into_iter().filter(|one| !one.is_empty()).collect();
+        both.join("\n\n")
+    }
+
+    /// How many files there are, their names, the words in a line of their
+    /// own, and the text.
+    fn read<'a>(mut lines: impl Iterator<Item = &'a str>) -> Option<Self> {
+        let count = lines.next()?.parse().ok()?;
+        let files: Vec<String> = lines.by_ref().take(count).map(str::to_string).collect();
+        let words = lines.next()?.to_string();
+        let text = lines.collect::<Vec<_>>().join("\n");
+        let asked = Self { files, words, text };
+        (!asked.says().is_empty()).then_some(asked)
+    }
 }
 
 /// What happens with what was pasted.
@@ -61,7 +93,7 @@ pub fn first_or_tell(press: &Press) -> Option<mpsc::UnboundedReceiver<Press>> {
         Press::Here(files) => Some(format!("{HERE}\n{}", files.join("\n"))),
         Press::Say(words) => Some(format!("{SAY}\n{words}")),
         // Only the desktop says these, and to a window that is there.
-        Press::Over(_) | Press::Paste(..) => None,
+        Press::Over(_) | Press::Paste(..) | Press::Ask(_) => None,
     };
     if let Some(tells) = tells {
         if let Ok(mut open) = UnixStream::connect(&path) {
@@ -208,6 +240,7 @@ const PASTE: &str = "paste";
 const RUN: &str = "run";
 const PICTURE: &str = "a picture";
 const NOTHING: &str = "nothing";
+const ASK: &str = "ask";
 /// Names of files, and no more of them than anyone drops.
 const MOST: u64 = 2_000_000;
 
@@ -241,6 +274,8 @@ fn wanted(caller: std::io::Result<UnixStream>) -> Press {
             let go = what == RUN && is_the_desktop;
             Press::Paste(Some(text), if go { Then::Go } else { Then::Wait })
         }
+        Some(ASK) if is_the_desktop => Asked::read(lines).map_or(Press::Nothing, Press::Ask),
+        Some(ASK) => Press::Nothing,
         Some(PICTURE) => Press::Paste(None, Then::IsAPicture),
         Some(NOTHING) => Press::Paste(None, Then::Wait),
         Some(SAY) => Press::Say(lines.collect::<Vec<_>>().join(" ")),
@@ -251,6 +286,23 @@ fn wanted(caller: std::io::Result<UnixStream>) -> Press {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_typed_over_any_desktop_comes_with_what_was_copied() {
+        let read = |said: &str| Asked::read(said.lines());
+        let two = read("2\nfile:///a/b.pdf\nfile:///a/c.png\nwhat are these\n").unwrap();
+        assert_eq!(two.files, ["file:///a/b.pdf", "file:///a/c.png"]);
+        assert_eq!(two.says(), "what are these");
+        let text = read("0\nmake this shorter\nFirst line.\n\nSecond line.").unwrap();
+        assert_eq!(
+            text.says(),
+            "make this shorter\n\nFirst line.\n\nSecond line."
+        );
+        // Only what was copied is enough for a text, and nothing is nothing.
+        assert_eq!(read("0\n\nls -l").unwrap().says(), "ls -l");
+        assert_eq!(read("0\n\n"), None);
+        assert_eq!(read("many\nwhat"), None);
+    }
 
     #[test]
     fn the_window_hears_of_a_drag_and_never_waits_for_more() {
