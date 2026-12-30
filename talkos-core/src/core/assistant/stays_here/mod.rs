@@ -10,6 +10,7 @@ mod blank;
 mod find;
 mod values;
 
+pub(super) use self::find::may_hold_one;
 use self::find::Finder;
 pub(super) use self::values::is_written_small as is_an_ordinary_word;
 use crate::core::ai_router::{LlmChatMessage, LlmRequest};

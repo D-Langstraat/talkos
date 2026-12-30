@@ -154,7 +154,11 @@ impl Assistant {
             SearchWish::Most(most) => self.at_most(most),
             SearchWish::Remove => {
                 let Some((site, _)) = keys::search_key() else {
-                    return Reply::say(t!("web_search.none_yet"));
+                    // One that can't be read, or only half of one, goes too.
+                    return match keys::remove_for_searches() {
+                        Ok(()) => Reply::say(t!("web_search.none_yet")),
+                        Err(e) => Reply::sorry(e),
+                    };
                 };
                 match keys::remove_for_searches() {
                     Ok(()) => Reply::say(t!("web_search.removed", site = site.name())),
@@ -165,6 +169,9 @@ impl Assistant {
     }
 
     fn how_it_stands(&self) -> Reply {
+        if let Some(why) = keys::cant_read_the_one_for_searches() {
+            return Reply::sorry(why);
+        }
         let Some((site, _)) = keys::search_key() else {
             return Reply::say(t!("web_search.none_yet"))
                 .choice(t!("web_search.add_it"), "add a web search key");

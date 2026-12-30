@@ -502,7 +502,10 @@ impl Assistant {
                 Some(_) => Reply::say(t!("cloud_voice.yes_theres_a_key_for_openai"))
                     .choice(t!("cloud_voice.replace_it"), "change my openai key")
                     .choice(t!("cloud_voice.remove_it"), "remove my openai key"),
-                None => Reply::say(t!("cloud_voice.no_i_have_no_key_for")),
+                None => match keys::cant_read_it() {
+                    Some(why) => Reply::sorry(why),
+                    None => Reply::say(t!("cloud_voice.no_i_have_no_key_for")),
+                },
             },
             KeyWish::Remove => {
                 if let Err(e) = keys::remove() {
@@ -514,6 +517,9 @@ impl Assistant {
                 self.brain.mode = AiMode::Local;
                 self.brain.cloud = None;
                 match self.settings.save() {
+                    Ok(()) if keys::from_outside().is_some() => {
+                        Reply::say(t!("engine.the_key_is_set_outside"))
+                    }
                     Ok(()) => Reply::say(t!("cloud_voice.your_key_is_gone_from_this")),
                     Err(e) => Reply::sorry(t!("cloud_voice.the_key_is_gone", e = e)),
                 }

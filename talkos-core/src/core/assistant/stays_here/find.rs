@@ -105,6 +105,8 @@ const END_OF_LINES: u64 = 256 * 1024;
 const MOST_OF_A_NOTE: u64 = 64 * 1024;
 const MOST_OF_SETTINGS: u64 = 256 * 1024;
 const MOST_OF_A_DOCUMENT: u64 = 5 * 1024 * 1024;
+/// For the program that reads a document, as `prlimit` wants it.
+const MEMORY_FOR_READING: &str = "--as=1500000000";
 /// What stands above what a command printed.
 pub(super) const OUTPUT: &str = "--- output ---";
 /// A date this fresh can hide a second change with the same date.
@@ -402,7 +404,7 @@ fn is_public(name: &str) -> bool {
 
 /// More names than the ones that are never read: what is blanked by mistake
 /// costs a word, and what isn't is out in the world.
-fn may_hold_one(path: &Path) -> bool {
+pub(in super::super) fn may_hold_one(path: &Path) -> bool {
     const MORE: &[&str] = &[
         "passcode",
         "passphrase",
@@ -491,8 +493,11 @@ fn text_of(path: &Path, kind: Kind) -> Option<String> {
 /// them. One that can't be opened has nothing to give to anybody else either.
 fn words_of(path: &Path) -> Option<String> {
     let end = path.extension()?.to_string_lossy().to_lowercase();
+    // A document can be made to blow up while it's read, or to use a slip in
+    // the program that reads it. So there is an end to the time, the memory and
+    // the text, and the rest of the computer is closed to it.
     let mut command = Command::new("timeout");
-    command.arg("5");
+    command.args(["5", "prlimit", MEMORY_FOR_READING]);
     match end.as_str() {
         "pdf" => command.args(["pdftotext", "-layout"]).arg(path).arg("-"),
         "xlsx" | "ods" => command
@@ -504,12 +509,19 @@ fn words_of(path: &Path) -> Option<String> {
             .arg(path)
             .arg("all"),
     };
-    let ran = command
+    crate::core::exec::lock::only_a_look(&mut command);
+    let mut ran = command
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .output()
+        .spawn()
         .ok()?;
-    ran.status
-        .success()
-        .then(|| String::from_utf8_lossy(&ran.stdout).into_owned())
+    let mut text = Vec::new();
+    let out = ran.stdout.take()?;
+    let read = out.take(MOST_OF_A_DOCUMENT + 1).read_to_end(&mut text);
+    // Whoever has more to say hears that nobody reads it, and ends.
+    let whole = read.is_ok() && text.len() as u64 <= MOST_OF_A_DOCUMENT;
+    let went_well = ran.wait().ok()?.success();
+    let text = String::from_utf8_lossy(&text).into_owned();
+    (went_well || !whole).then_some(text)
 }

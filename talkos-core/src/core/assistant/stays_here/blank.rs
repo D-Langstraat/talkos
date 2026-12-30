@@ -61,13 +61,17 @@ impl Known {
     /// changes nothing.
     pub(super) fn learn(&mut self, value: &str, how: How) {
         let mut words = words_in(value);
-        words.truncate(MOST_WORDS);
+        // A whole key file is compared to its last letter, however long it is.
+        if how != How::Exactly {
+            words.truncate(MOST_WORDS);
+        }
         let (Some(first), Some(last)) = (words.first(), words.last()) else {
             return;
         };
         let (before, after) = (first.start, value.len() - last.end);
         // The value goes on after what is compared.
-        let after = if words.len() == MOST_WORDS { 0 } else { after };
+        let goes_on = how != How::Exactly && words.len() == MOST_WORDS;
+        let after = if goes_on { 0 } else { after };
         let entry = Entry {
             words: words.len(),
             sum: match how {
@@ -260,6 +264,17 @@ mod tests {
 
     /// Values go in many surroundings, words that only look alike stay, and an
     /// ordinary word goes only where it has the line to itself.
+    #[test]
+    fn a_long_key_goes_to_its_last_letter() {
+        for many in [63, 64, 65, 400] {
+            let words: Vec<String> = (0..many).map(|n| format!("k{n}x+")).collect();
+            let key = [&words.join("/"), "=="].concat();
+            let all = known(&[(&key, How::Exactly)]);
+            let text = ["key: ", &key, " end"].concat();
+            assert_eq!(left(&all, &text), "key: # end", "{many}");
+        }
+    }
+
     #[test]
     fn a_value_goes_and_the_rest_stays() {
         let all = known(&[

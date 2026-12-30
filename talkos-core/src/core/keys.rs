@@ -68,13 +68,38 @@ pub const IN_THE_ENVIRONMENT: &str = "TALKOS_CLOUD_KEY";
 
 /// The user's key, if they gave one.
 pub fn cloud_key() -> Option<String> {
-    let read = |path: PathBuf| std::fs::read_to_string(path).ok();
-    std::env::var(IN_THE_ENVIRONMENT)
-        .ok()
+    let read = |path: PathBuf| in_there(std::fs::read_to_string(path).ok());
+    from_outside()
         .or_else(|| read(stores::at(FILE)))
         .or_else(|| read(old_place()))
-        .map(|key| key.trim().to_string())
-        .filter(|key| !key.is_empty())
+}
+
+/// One that somebody set for their whole session. It isn't kept here, and
+/// can't be removed here.
+pub fn from_outside() -> Option<String> {
+    in_there(std::env::var(IN_THE_ENVIRONMENT).ok())
+}
+
+fn in_there(text: Option<String>) -> Option<String> {
+    let key = text?.trim().to_string();
+    (!key.is_empty()).then_some(key)
+}
+
+/// Why a key that is kept here can't be read. That is another thing than none.
+pub fn cant_read_it() -> Option<String> {
+    why_not(&[stores::at(FILE), old_place()])
+}
+
+pub fn cant_read_the_one_for_searches() -> Option<String> {
+    why_not(&[stores::at(FOR_SEARCHES)])
+}
+
+fn why_not(places: &[PathBuf]) -> Option<String> {
+    places.iter().find_map(|path| {
+        let e = std::fs::read_to_string(path).err()?;
+        (e.kind() != std::io::ErrorKind::NotFound)
+            .then(|| t!("keys.cant_read", path = paths::friendly(path), e = e))
+    })
 }
 
 /// The user's key to search the web, and who searches with it.
@@ -95,6 +120,10 @@ pub fn remove_for_searches() -> Result<(), String> {
 
 /// Keep a key, in place of the one before.
 pub fn keep(key: &Secret) -> Result<(), String> {
+    // What somebody set outside of here is only used, and never written down.
+    if from_outside().as_deref() == Some(key.reveal().trim()) {
+        return Ok(());
+    }
     keep_in(FILE, key)?;
     let _ = std::fs::remove_file(old_place());
     Ok(())
@@ -102,9 +131,9 @@ pub fn keep(key: &Secret) -> Result<(), String> {
 
 fn keep_in(file: &str, key: &Secret) -> Result<(), String> {
     let path = stores::at(file);
+    let new = half_written(&path);
     let save = || -> std::io::Result<()> {
         paths::create_private_dir(&paths::data_dir())?;
-        let new = path.with_extension("key.new");
         let _ = std::fs::remove_file(&new);
         let mut options = std::fs::OpenOptions::new();
         options.create_new(true).write(true);
@@ -116,7 +145,16 @@ fn keep_in(file: &str, key: &Secret) -> Result<(), String> {
         writeln!(options.open(&new)?, "{}", key.reveal().trim())?;
         std::fs::rename(&new, &path)
     };
-    save().map_err(|e| t!("keys.i_couldnt_keep_the_key", e = e))
+    save().map_err(|e| {
+        let _ = std::fs::remove_file(&new);
+        t!("keys.i_couldnt_keep_the_key", e = e)
+    })
+}
+
+/// Where a key stands until all of it is written. A computer that goes off
+/// just then leaves it there.
+fn half_written(path: &std::path::Path) -> PathBuf {
+    path.with_extension("key.new")
 }
 
 /// Remove the key, wherever it is.
@@ -125,8 +163,9 @@ pub fn remove() -> Result<(), String> {
 }
 
 fn remove_from(places: &[PathBuf]) -> Result<(), String> {
-    for path in places {
-        match std::fs::remove_file(path) {
+    let new = places.iter().map(|path| half_written(path));
+    for path in places.iter().cloned().chain(new) {
+        match std::fs::remove_file(&path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 return Err(t!("keys.i_couldnt_remove", path = path.display(), e = e));
             }
@@ -179,10 +218,21 @@ pub fn how_it_looks(typed: &str) -> Option<String> {
 
 /// A key somewhere in what was said, like "my key is sk-...".
 pub fn in_text(text: &str) -> Option<Secret> {
-    text.split_whitespace()
-        .map(|word| word.trim_matches(|c| "\"'.,;:()".contains(c)))
-        .find(|word| is_a_key(word))
-        .map(Secret::new)
+    // Whatever stands around it: quotes of any kind, "KEY=", brackets.
+    let belongs = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    let mut pieces = text.split(|c: char| !belongs(c));
+    pieces.find_map(|piece| {
+        if is_a_key(piece) {
+            return Some(Secret::new(piece));
+        }
+        // Glued to a word, "key_sk-...". Then it has to look like one.
+        let starts = piece.char_indices().skip(1).filter(|(at, _)| {
+            let before = piece[..*at].ends_with(['-', '_']);
+            before && piece[*at..].chars().any(|c| c.is_ascii_digit())
+        });
+        let mut glued = starts.map(|(at, _)| &piece[at..]);
+        glued.find(|rest| is_a_key(rest)).map(Secret::new)
+    })
 }
 
 #[cfg(test)]
@@ -208,6 +258,46 @@ mod tests {
     fn a_secret_doesnt_show_in_a_log() {
         let secret = Secret::new("sk-not-a-real-key-at-all");
         assert_eq!(format!("{secret:?}"), "Secret");
+    }
+
+    /// However it came along with other words, it's found, and only it.
+    #[test]
+    fn a_key_in_the_middle_of_anything_is_found() {
+        for key in [
+            "sk-proj-abcDEF123_456-789xyz",
+            "tvly-dev-0123456789abcdef0123",
+        ] {
+            for said in [
+                "here is my key KEY",
+                "OPENAI_API_KEY=KEY",
+                "export OPENAI_API_KEY=\"KEY\"",
+                "key:KEY",
+                "`KEY`",
+                "\u{201c}KEY\u{201d}",
+                "\u{2018}KEY\u{2019} is it",
+                "[KEY]",
+                "{\"key\": \"KEY\"}",
+                "<KEY>",
+                "is this right? KEY?",
+                "use KEY!",
+                "it's KEY...",
+                "KEY,\nand the other thing",
+                "my_KEY",
+                "my key\u{2026}KEY\u{2026}",
+            ] {
+                let found = in_text(&said.replace("KEY", key).replace("OPENAI_API_", "OPENAI_"));
+                let found = found.unwrap_or_else(|| panic!("missed in {said}"));
+                assert_eq!(found.reveal(), key, "{said}");
+            }
+        }
+        for said in [
+            "sk-learn is a python library for machines",
+            "what does the api key for openai look like",
+            "a task-oriented-list-of-things-2-do",
+            "ls ~/risk-assessment-2026-december-final.txt",
+        ] {
+            assert!(in_text(said).is_none(), "{said}");
+        }
     }
 
     #[test]

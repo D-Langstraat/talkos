@@ -58,7 +58,11 @@ pub(super) fn for_this_chat(session: &mut Session, text: &str) -> Option<String>
 
 /// An order that takes the question away. Only a person gives it.
 pub(super) fn only_they_can(order: &str) -> bool {
-    super::old_talk::may_it_go(order) == Some(true) || understand(order) == Some(false)
+    let takes_it_away = |order: &str| {
+        super::old_talk::may_it_go(order) == Some(true) || understand(order) == Some(false)
+    };
+    let parts = super::asks::split(order, &[]).unwrap_or_default();
+    takes_it_away(order) || parts.iter().any(|part| takes_it_away(part))
 }
 
 impl Assistant {
@@ -93,6 +97,7 @@ impl Assistant {
         self.brain.here_this_time = true;
         let reply = self.answer(session, asked, progress);
         self.brain.here_this_time = false;
+        self.said_no_to_the_cloud = true;
         match reply.ok || reply.asks {
             true => reply,
             false => Reply::say(super::voice::left_alone()),
