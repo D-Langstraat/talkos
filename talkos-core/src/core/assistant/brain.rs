@@ -11,7 +11,7 @@ use crate::core::ai_router::{
 };
 use crate::core::characters::prompt_guardrails::equals;
 use crate::core::exec::runner::stopping;
-use crate::core::settings::{AiMode, LocalSettings, Settings};
+use crate::core::settings::{AiMode, LocalSettings, Settings, Thinking};
 use crate::t;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -117,6 +117,8 @@ pub struct Question {
     pub one_line: bool,
     /// Skills that may be called before it answers.
     pub tools: Vec<Tool>,
+    /// Words alone aren't taken this time.
+    pub must_call: bool,
 }
 
 impl Question {
@@ -131,6 +133,7 @@ impl Question {
             pictures: Vec::new(),
             one_line: false,
             tools: Vec::new(),
+            must_call: false,
         }
     }
 
@@ -277,6 +280,10 @@ pub struct Brain {
     /// What went wrong in the words of whoever said it, for the log.
     pub(super) said_wrong: Mutex<Option<String>>,
     pub(super) share_personal: bool,
+    /// How long the model here thinks, and whether it does so for this one
+    /// question because they asked for it.
+    pub(super) thinking: Thinking,
+    pub(super) thinks_this_time: bool,
     /// They chose the cloud, and want a question each time all the same.
     pub(super) asks_first: bool,
     /// And to that question they said yes, for this answer.
@@ -311,6 +318,8 @@ impl Brain {
             beyond: Mutex::default(),
             said_wrong: Mutex::default(),
             share_personal: settings.cloud.share_personal_context,
+            thinking: settings.ai.thinking,
+            thinks_this_time: false,
             asks_first: settings.cloud.ask_first,
             said_yes: false,
             here_this_time: false,
@@ -497,8 +506,10 @@ impl Brain {
             response_schema: question.schema.clone(),
             context_tokens: Some(self.context_tokens),
             quick: question.task == Task::Understand,
+            thinks: self.thinking == Thinking::High || self.thinks_this_time,
             pictures: question.pictures.clone(),
             tools: question.tools.clone(),
+            must_call: question.must_call,
             ..LlmRequest::default()
         };
 

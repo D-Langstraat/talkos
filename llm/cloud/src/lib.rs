@@ -179,6 +179,9 @@ impl CloudClient {
                 }})
             });
             body["tools"] = each.collect();
+            if request.must_call {
+                body["tool_choice"] = json!("required");
+            }
         }
         body
     }
@@ -206,6 +209,9 @@ impl CloudClient {
             // results, in a form that only they can read.
             "include": ["reasoning.encrypted_content"],
         });
+        if request.must_call && !request.tools.is_empty() {
+            body["tool_choice"] = json!("required");
+        }
         if let Some(room) = self.room(request) {
             body["max_output_tokens"] = json!(room);
         }
@@ -615,7 +621,14 @@ mod tests {
         // While it is at it, its own words go back as they came.
         request.messages.as_mut().unwrap()[2].as_it_came = vec![json!({ "type": "reasoning" })];
         assert_eq!(client.newer_body(&request)["input"][2]["type"], "reasoning");
+        // Words alone aren't enough any more.
+        assert!(client.newer_body(&request).get("tool_choice").is_none());
+        assert!(client.body(&request).get("tool_choice").is_none());
+        request.must_call = true;
+        assert_eq!(client.newer_body(&request)["tool_choice"], "required");
+        assert_eq!(client.body(&request)["tool_choice"], "required");
         request.tools.clear();
+        assert!(client.body(&request).get("tool_choice").is_none());
         assert!(!client.is_newer(&request));
     }
 

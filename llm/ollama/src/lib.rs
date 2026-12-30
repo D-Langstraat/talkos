@@ -22,7 +22,7 @@ use talkos_core::core::settings::LocalSettings;
 
 mod written;
 
-use written::{written, Coming, ANSWER, END};
+use written::{written, Coming, ANSWER, A_CALL, END, THINKS, THOUGHT};
 
 /// Keep the model in memory between questions; loading it is the slow part.
 const KEEP_ALIVE: &str = "30m";
@@ -122,10 +122,17 @@ impl OllamaClient {
         let mut options = json!({
             "temperature": request.temperature.unwrap_or(self.default_temperature),
             "num_predict": request.max_tokens.unwrap_or(self.default_max_tokens),
+            "top_p": request.top_p.unwrap_or(0.9),
+            "top_k": 40,
+            "min_p": 0.0,
+            // A model brings settings of its own along, and what isn't said
+            // here comes from there. Qwen's are made for its thoughts: they
+            // hold a word back once it was written. In an answer that turns
+            // figures and the names of files into other ones.
+            "presence_penalty": 0.0,
+            "frequency_penalty": 0.0,
+            "repeat_penalty": 1.0,
         });
-        if let Some(top_p) = request.top_p {
-            options["top_p"] = json!(top_p);
-        }
         if !request.stop_sequences.is_empty() {
             options["stop"] = json!(request.stop_sequences);
         }
@@ -139,9 +146,8 @@ impl OllamaClient {
             "model": self.model_for(request),
             "messages": messages,
             "stream": true,
-            // Some models think out loud first. On a processor alone that is
-            // a minute of silence, so it is off; other models ignore this.
-            "think": false,
+            // Models that can't think ignore this.
+            "think": thinks(request),
             "keep_alive": KEEP_ALIVE,
             "options": options,
         });
@@ -176,10 +182,24 @@ impl OllamaClient {
         }
         let mut body = self.chat_body(request)?;
         let (beginning, prompt) = written(messages, &request.tools);
-        body["prompt"] = json!(format!("{prompt}{ANSWER}"));
-        body["raw"] = json!(true);
+        let begins = begins_with(request);
         body["options"]["stop"] =
             json!([request.stop_sequences.clone(), vec![END.into()]].concat());
+        body["prompt"] = match thinks(request) {
+            true => {
+                let room = room_to_think(&prompt, &body["options"]);
+                body["options"]["num_predict"] = json!(room);
+                // What the makers of the model recommend for its thoughts.
+                body["options"]["temperature"] = json!(1.0);
+                body["options"]["top_p"] = json!(0.95);
+                body["options"]["top_k"] = json!(20);
+                body["options"]["presence_penalty"] = json!(1.5);
+                body["options"]["stop"] = json!([THOUGHT, END]);
+                json!(format!("{prompt}{THINKS}"))
+            }
+            false => json!(format!("{prompt}{ANSWER}{begins}")),
+        };
+        body["raw"] = json!(true);
         if let Some(body) = body.as_object_mut() {
             for one in ["messages", "think", "tools"] {
                 body.remove(one);
@@ -456,55 +476,84 @@ impl LlmClient for OllamaClient {
             }
             None => ("/api/chat", self.chat_body(&request)?),
         };
-        let mut coming = Coming::default();
-        let mut calls: Vec<ToolCall> = Vec::new();
         let wrote_it_out = path == "/api/generate" && !request.tools.is_empty();
+        let mut coming = Coming::default();
+        if wrote_it_out {
+            coming.thinks = thinks(&request);
+            if !coming.thinks {
+                coming.raw.push_str(begins_with(&request));
+            }
+        }
+        let did_think = coming.thinks;
+        let mut calls: Vec<ToolCall> = Vec::new();
         let mut went_round = false;
         let mut end = None;
-        self.lines(path, &body, &mut |line| {
-            let piece: Piece = serde_json::from_str(line)
-                .map_err(|e| LlmError::Protocol(format!("unreadable answer from Ollama: {e}")))?;
-            if let Some(error) = piece.error {
-                return Err(LlmError::Model(error));
-            }
-            for call in &piece.message.tool_calls {
-                calls.push(ToolCall {
-                    id: format!("call_{}", calls.len()),
-                    name: call["function"]["name"].as_str().unwrap_or_default().into(),
-                    input: call["function"]["arguments"].clone(),
-                });
-            }
-            let part = piece.message.content + &piece.response;
-            let ends_a_line = part.contains('\n');
-            let part = match wrote_it_out {
-                true => coming.add(&part),
-                false => {
-                    coming.raw.push_str(&part);
-                    &part
+        let mut body = body;
+        loop {
+            self.lines(path, &body, &mut |line| {
+                let piece: Piece = serde_json::from_str(line).map_err(|e| {
+                    LlmError::Protocol(format!("unreadable answer from Ollama: {e}"))
+                })?;
+                if let Some(error) = piece.error {
+                    return Err(LlmError::Model(error));
                 }
-            };
-            if !part.is_empty() {
-                on_text(part);
+                for call in &piece.message.tool_calls {
+                    calls.push(ToolCall {
+                        id: format!("call_{}", calls.len()),
+                        name: call["function"]["name"].as_str().unwrap_or_default().into(),
+                        input: call["function"]["arguments"].clone(),
+                    });
+                }
+                let part = piece.message.content + &piece.response;
+                let ends_a_line = part.contains('\n');
+                let part = match wrote_it_out {
+                    true => coming.add(&part),
+                    false => {
+                        coming.raw.push_str(&part);
+                        &part
+                    }
+                };
+                if !part.is_empty() {
+                    on_text(part);
+                }
+                went_round = wrote_it_out && ends_a_line && coming.goes_round();
+                if went_round {
+                    end = Some((None, [None; 3], None));
+                    return Ok(true);
+                }
+                let done = piece.done;
+                if done {
+                    end = Some((
+                        piece.model,
+                        [
+                            piece.total_duration,
+                            piece.load_duration,
+                            piece.eval_duration,
+                        ],
+                        piece.eval_count,
+                    ));
+                }
+                Ok(done)
+            })?;
+            if !coming.thinks {
+                break;
             }
-            went_round = wrote_it_out && ends_a_line && coming.goes_round();
-            if went_round {
-                end = Some((None, [None; 3], None));
-                return Ok(true);
-            }
-            let done = piece.done;
-            if done {
-                end = Some((
-                    piece.model,
-                    [
-                        piece.total_duration,
-                        piece.load_duration,
-                        piece.eval_duration,
-                    ],
-                    piece.eval_count,
-                ));
-            }
-            Ok(done)
-        })?;
+            // Now the answer, with the thoughts before it, and written the way
+            // answers are.
+            let so_far = body["prompt"].as_str().unwrap_or_default().to_string();
+            let begins = begins_with(&request);
+            let close = format!("\n{THOUGHT}\n\n{begins}");
+            let thoughts = coming.thoughts.trim_end().to_string();
+            coming.thoughts = thoughts;
+            let answers = json!([so_far.as_str(), &coming.thoughts, &close].concat());
+            let as_ever = self.chat_body(&request)?;
+            body["options"] = as_ever["options"].clone();
+            body["options"]["stop"] =
+                json!([request.stop_sequences.clone(), vec![END.into()]].concat());
+            body["prompt"] = answers;
+            coming.raw.push_str(begins);
+            coming.thinks = false;
+        }
         let Some((model, times, eval_count)) = end else {
             return Err(LlmError::Protocol("the answer ended early".to_string()));
         };
@@ -516,7 +565,13 @@ impl LlmClient for OllamaClient {
             }
             calls = coming.calls(&request.tools);
             if !went_round {
-                as_it_came.push(json!(coming.raw));
+                as_it_came.push(match did_think {
+                    true => json!(format!(
+                        "<think>\n{}\n{THOUGHT}\n\n{}",
+                        coming.thoughts, coming.raw
+                    )),
+                    false => json!(coming.raw),
+                });
             }
         }
         let text = match calls.is_empty() {
@@ -621,6 +676,36 @@ impl Embedder for OllamaEmbedder {
         } else {
             Err("the model returned a different number of embeddings".to_string())
         }
+    }
+}
+
+/// Whoever has to call a skill finds the first words of a call written there.
+/// Whether the model takes its time first. Not where the answer has a set form,
+/// which leaves no place for thoughts.
+fn thinks(request: &LlmRequest) -> bool {
+    request.thinks
+        && !request.quick
+        && !request.tools.is_empty()
+        && request.response_schema.is_none()
+}
+
+/// How many tokens it may think. Far more than it needs, and only there to end
+/// thoughts that go round in circles. Never so many that the answer has no room.
+fn room_to_think(prompt: &str, options: &Value) -> u64 {
+    const FAR: u64 = 4_000;
+    const LEAST: u64 = 256;
+    /// Letters to a token, a little less than usual to be on the safe side.
+    const LETTERS: f64 = 3.5;
+    let window = options["num_ctx"].as_u64().unwrap_or(4_096);
+    let answer = options["num_predict"].as_u64().unwrap_or(512);
+    let read = (prompt.len() as f64 / LETTERS) as u64;
+    window.saturating_sub(read + answer).clamp(LEAST, FAR)
+}
+
+fn begins_with(request: &LlmRequest) -> &'static str {
+    match request.must_call && !request.tools.is_empty() {
+        true => A_CALL,
+        false => "",
     }
 }
 
@@ -800,6 +885,108 @@ mod tests {
         let read = format!("{}{raw}<|im_end|>\n", prompt(1));
         assert!(prompt(2).starts_with(&read), "{}", prompt(2));
         assert!(sent[1].get("tools").is_none());
+    }
+
+    /// It thinks in a request of its own. Nobody sees that, the answer comes
+    /// after it, and with the next question the thoughts are gone.
+    #[test]
+    fn thoughts_come_first_and_are_seen_by_nobody() {
+        let raw = "<tool_call>\n<function=open>\n<parameter=what>\nfirefox\n\
+                   </parameter>\n</function>\n</tool_call>";
+        let done = |text: &str| format!("{}\n", json!({ "response": text, "done": true }));
+        let texts = [
+            "",
+            "They want the browser.\n",
+            raw,
+            "It is there now.\n",
+            "It's open.",
+        ];
+        let next = ["Same again.\n", "Yes."];
+        let answers: Vec<String> = texts.iter().chain(&next).map(|t| done(t)).collect();
+        let server = FakeServer::start(answers.iter().map(|a| (200, a.as_str())).collect());
+        let client = OllamaClient::from_settings(&LocalSettings {
+            endpoint: server.url(),
+            model: "qwen3.5:4b".into(),
+            context_tokens: 2048,
+            ..LocalSettings::small()
+        });
+        let ask = |talk: &[LlmChatMessage]| {
+            let request = LlmRequest {
+                messages: Some(talk.to_vec()),
+                tools: vec![a_tool()],
+                temperature: Some(0.1),
+                thinks: true,
+                ..LlmRequest::default()
+            };
+            let mut seen = String::new();
+            let answer = client.stream(request, &mut |t| seen.push_str(t)).unwrap();
+            (answer, seen)
+        };
+        let mut talk = vec![LlmChatMessage::new("user", "open firefox")];
+        let (answer, seen) = ask(&talk);
+        assert_eq!((answer.text.as_str(), seen.as_str()), ("", ""));
+        assert_eq!(answer.calls[0].input, json!({ "what": "firefox" }));
+        talk.push(LlmChatMessage {
+            calls: answer.calls.clone(),
+            as_it_came: answer.as_it_came,
+            ..LlmChatMessage::new("assistant", answer.text)
+        });
+        talk.push(LlmChatMessage::result(answer.calls[0].clone(), "Done."));
+        let (answer, seen) = ask(&talk);
+        assert_eq!(
+            (answer.text.as_str(), seen.as_str()),
+            ("It's open.", "It's open.")
+        );
+        talk.push(LlmChatMessage {
+            as_it_came: answer.as_it_came,
+            ..LlmChatMessage::new("assistant", answer.text)
+        });
+        talk.push(LlmChatMessage::new("user", "is it"));
+        assert_eq!(ask(&talk).0.text, "Yes.");
+        let sent = sent(&server);
+        let prompt = |i: usize| sent[i]["prompt"].as_str().unwrap().to_string();
+        // Each request goes on where the last one stopped.
+        assert!(prompt(1).ends_with("assistant\n<think>\n"), "{}", prompt(1));
+        let thought = "They want the browser.\n</think>\n\n";
+        assert_eq!(prompt(2), [prompt(1).as_str(), thought].concat());
+        let read = format!("{}{raw}<|im_end|>\n", prompt(2));
+        assert!(prompt(3).starts_with(&read), "{}", prompt(3));
+        assert!(!prompt(5).contains("the browser") && !prompt(5).contains("there now"));
+        // The thoughts have room, and an end. The answer is written as ever.
+        let options = |i: usize| sent[i]["options"].clone();
+        assert_eq!(options(1)["stop"], json!(["</think>", "<|im_end|>"]));
+        assert_eq!(options(1)["temperature"], json!(1.0));
+        assert!((256..2048).contains(&options(1)["num_predict"].as_u64().unwrap()));
+        assert_eq!(options(2)["stop"], json!(["<|im_end|>"]));
+        assert!(options(2)["temperature"].as_f64().unwrap() < 0.2);
+        assert_eq!(options(2)["presence_penalty"], json!(0.0));
+    }
+
+    /// One that only talks finds the beginning of a call already there.
+    #[test]
+    fn whoever_has_to_call_can_only_go_on_with_a_call() {
+        let rest = "open>\n<parameter=what>\nfirefox\n</parameter>\n</function>\n</tool_call>";
+        let line = json!({ "response": rest, "done": true }).to_string();
+        let ready = "{\"done\":true}\n";
+        let server = FakeServer::start(vec![(200, ready), (200, line.as_str())]);
+        let client = OllamaClient::from_settings(&LocalSettings {
+            endpoint: server.url(),
+            model: "qwen3.5:4b".into(),
+            ..LocalSettings::small()
+        });
+        let answer = client.generate(LlmRequest {
+            messages: Some(vec![LlmChatMessage::new("user", "open firefox")]),
+            tools: vec![a_tool()],
+            must_call: true,
+            ..LlmRequest::default()
+        });
+        let answer = answer.unwrap();
+        assert_eq!(answer.calls[0].name, "open");
+        assert_eq!(answer.calls[0].input, json!({ "what": "firefox" }));
+        assert!(answer.text.is_empty(), "{answer:?}");
+        let sent = sent(&server);
+        let prompt = sent.last().unwrap()["prompt"].as_str().unwrap();
+        assert!(prompt.ends_with(A_CALL), "{prompt}");
     }
 
     #[test]

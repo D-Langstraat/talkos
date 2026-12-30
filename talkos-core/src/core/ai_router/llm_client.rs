@@ -97,9 +97,16 @@ pub struct LlmRequest {
     /// Small sorting work that needs no long thought first.
     pub quick: bool,
 
+    /// A model on this computer thinks before it answers. That takes longer
+    /// and nobody sees the thoughts. One in the cloud decides for itself.
+    pub thinks: bool,
+
     /// What the model may call before it answers. Each works something out or
     /// looks something up and hands that back. The words are the model's.
     pub tools: Vec<Tool>,
+
+    /// It has to call one of them. An answer in words isn't taken.
+    pub must_call: bool,
 }
 
 /// Something of ours that a model may call: a calculator, a look at a picture.

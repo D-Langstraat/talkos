@@ -18,6 +18,11 @@ pub(crate) const END: &str = "<|im_end|>";
 /// How an answer begins when the model is not to think out loud first.
 pub(crate) const ANSWER: &str = "<|im_start|>assistant\n<think>\n\n</think>\n\n";
 
+/// How it begins when the model thinks first, and where the thoughts end.
+pub(crate) const THINKS: &str = "<|im_start|>assistant\n<think>\n";
+const OPENS: &str = "<think>\n";
+pub(crate) const THOUGHT: &str = "</think>";
+
 /// What it was taught with, word for word. It isn't read by any person.
 const BEFORE: &str = "# Tools\n\nYou have access to the following functions:\n\n<tools>";
 const AFTER: &str = "\n</tools>\n\nIf you choose to call a function ONLY reply in the following \
@@ -34,6 +39,8 @@ function call, but NOT after\n\
 knowledge and do not tell the user about function calls\n</IMPORTANT>";
 
 const CALL: &str = "<tool_call>";
+/// How every call begins, up to the name of the skill.
+pub(crate) const A_CALL: &str = "<tool_call>\n<function=";
 const FUNCTION: &str = "<function=";
 const PARAMETER: &str = "<parameter=";
 
@@ -55,7 +62,21 @@ pub(crate) fn written(messages: &[LlmChatMessage], tools: &[Tool]) -> (String, S
     while let Some(message) = rest.get(at) {
         at += 1;
         match message.role.as_str() {
-            "assistant" => all.push_str(&format!("{ANSWER}{}{END}\n", said(message))),
+            "assistant" => {
+                let says = said(message);
+                // Thoughts are only for the answer that they led to.
+                let is_old = rest[at..].iter().any(|m| m.role == "user");
+                let own = says
+                    .strip_prefix(OPENS)
+                    .and_then(|own| own.split_once(THOUGHT));
+                match own {
+                    Some((_, after)) if is_old => {
+                        all.push_str(&format!("{ANSWER}{}{END}\n", after.trim_start()))
+                    }
+                    Some(_) => all.push_str(&format!("<|im_start|>assistant\n{says}{END}\n")),
+                    None => all.push_str(&format!("{ANSWER}{says}{END}\n")),
+                }
+            }
             // All that came of one round stands together.
             "tool" => {
                 let more = rest[at..].iter().take_while(|m| m.role == "tool");
@@ -162,11 +183,18 @@ fn spaced(value: &Value) -> String {
 pub(crate) struct Coming {
     pub(crate) raw: String,
     shown: usize,
+    /// Still thinking, and what it thought.
+    pub(crate) thinks: bool,
+    pub(crate) thoughts: String,
 }
 
 impl Coming {
     /// The next words that are there to be read.
     pub(crate) fn add(&mut self, piece: &str) -> &str {
+        if self.thinks {
+            self.thoughts.push_str(piece);
+            return "";
+        }
         self.raw.push_str(piece);
         let until = match call_at(&self.raw) {
             Some(at) => at,

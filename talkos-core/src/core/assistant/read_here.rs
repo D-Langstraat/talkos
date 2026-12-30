@@ -9,9 +9,10 @@
 
 use super::brain::weighs;
 use super::engine::{tokens, Assistant, Turn};
-use super::with_tools::{more_before_this, Used};
-use crate::core::ai_router::{LlmChatMessage, LlmRequest, Tool};
+use super::with_tools::{does_something, more_before_this, Used};
+use crate::core::ai_router::{LlmChatMessage, LlmRequest, Tool, ToolCall};
 use crate::core::calc::typed;
+use crate::core::text::shorten;
 use crate::t;
 use serde_json::{json, Value};
 
@@ -285,6 +286,42 @@ impl Turn {
             role => LlmChatMessage::new(role, self.text.clone()),
         }
     }
+
+    /// Its words, and before them in short what was called to do it. Without
+    /// that a model learns from the chat that saying "Created it" is all there
+    /// is to it.
+    fn in_few_words(&self) -> Vec<LlmChatMessage> {
+        let did = self.things.used.iter().enumerate();
+        let did = did.filter(|(_, one)| one.went_well && does_something(&one.name));
+        let calls = did.flat_map(|(nth, one)| {
+            let call = ToolCall {
+                id: format!("call_{}_{nth}", self.at),
+                name: one.name.clone(),
+                input: in_short(&one.input),
+            };
+            [
+                LlmChatMessage {
+                    calls: vec![call.clone()],
+                    ..LlmChatMessage::new("assistant", "")
+                },
+                LlmChatMessage::result(call, t!("goes_along.it_did").to_string()),
+            ]
+        });
+        calls.chain([self.in_words()]).collect()
+    }
+}
+
+/// What went into a skill, with the beginning of each longer text.
+fn in_short(input: &Value) -> Value {
+    const OF_A_TEXT: usize = 160;
+    match input {
+        Value::Object(all) => {
+            let short = |(name, one): (&String, &Value)| (name.clone(), in_short(one));
+            all.iter().map(short).collect()
+        }
+        Value::String(text) => json!(shorten(text, OF_A_TEXT)),
+        other => other.clone(),
+    }
 }
 
 impl Assistant {
@@ -338,7 +375,8 @@ impl Assistant {
                 _ => None,
             };
             let turns: Vec<&Turn> = question.into_iter().chain([answer]).collect();
-            let words: Vec<LlmChatMessage> = turns.iter().map(|turn| turn.in_words()).collect();
+            let words: Vec<LlmChatMessage> =
+                turns.iter().flat_map(|turn| turn.in_few_words()).collect();
             let whole = match answer.stays_here.get() {
                 Stays::Words => words.clone(),
                 _ => self.whole(question, answer, &mut pictures),

@@ -105,6 +105,17 @@ impl Default for WebSettings {
     }
 }
 
+/// How long the model on this computer thinks before it answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Thinking {
+    /// It answers right away.
+    #[default]
+    Low,
+    /// It thinks it through first, which takes longer.
+    High,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum LookUp {
@@ -207,6 +218,8 @@ pub enum BringsUp {
 #[serde(default)]
 pub struct AiSettings {
     pub mode: AiMode,
+    /// "low" or "high": how long the model here thinks before it answers.
+    pub thinking: Thinking,
     /// Longest answer, in tokens.
     pub max_answer_tokens: u32,
 }
@@ -223,6 +236,7 @@ impl Default for AiSettings {
     fn default() -> Self {
         Self {
             mode: AiMode::Local,
+            thinking: Thinking::default(),
             max_answer_tokens: Self::LONGEST,
         }
     }
@@ -420,6 +434,8 @@ pub struct WindowSettings {
     pub shows_mic: bool,
     /// The settings menu without its small x. Esc closes it too.
     pub no_x_in_the_menu: bool,
+    /// No line for what plays while its own window is out of sight.
+    pub hides_player: bool,
     /// Something opens on another desktop, and they stay where they are.
     pub stays_when_opening: bool,
     /// A new desktop is made, and they are taken there.
@@ -926,6 +942,7 @@ mod tests {
             "screen.access_was_off",
             // How long the list of commands gets, and whether someone was
             // asked. What may be in it is "terminal.watch".
+            "ai.thinking",
             "terminal.asked",
             "terminal.brought_up",
             "terminal.keep",
@@ -933,6 +950,7 @@ mod tests {
             "window.newest_at_bottom",
             "window.shows_mic",
             "window.no_x_in_the_menu",
+            "window.hides_player",
             "window.stays_when_opening",
             "window.goes_to_new",
             "window.programs_apart",
