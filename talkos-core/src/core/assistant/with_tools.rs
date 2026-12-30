@@ -68,6 +68,14 @@ const LOOKS_HERE: &[&str] = &[
     CHANGE_FILE,
     READ_FILE,
 ];
+/// What these hand back somebody else may have written. It is something to
+/// read and no order.
+const BRINGS_A_TEXT: &[&str] = &[
+    READ_FILE,
+    "search_files",
+    "look_at_picture",
+    from_pages::LOOK,
+];
 /// Whoever calls these learns nothing about this computer, only whether it
 /// went well. So nobody is asked before them.
 const TELLS_NOTHING: &[&str] = &[
@@ -528,9 +536,6 @@ const SKILLS: &[Skill] = &[
                 .as_str()
                 .filter(|folder| !folder.trim().is_empty());
             let told = paco.looks_through_files(session, &words, folder)?;
-            if let Some(job) = &mut paco.open_job {
-                job.reads_a_text();
-            }
             Ok(Found::facts(told))
         },
     },
@@ -908,16 +913,24 @@ impl Assistant {
         })
     }
 
+    /// It stays in front of the model for as long as this chat goes on.
+    pub(super) fn others_were_read(&mut self) {
+        self.others_words_in = Some(self.conversation);
+        if let Some(job) = &mut self.open_job {
+            job.reads_a_text();
+        }
+    }
+
+    pub(super) fn others_words_stand_here(&self) -> bool {
+        self.others_words_in == Some(self.conversation)
+    }
+
     /// What stands in a file, whatever program wrote it.
     fn read_a_file(&mut self, session: &mut Session, input: &Value) -> Ran {
         let path = self.may_look_into(session, &path_in(input, "path")?)?;
         let from = &input["from_line"];
         let from = from.as_u64().or_else(|| from.as_str()?.trim().parse().ok());
         let says = self.what_stands_in(&path, from.unwrap_or(1) as usize)?;
-        // Somebody wrote it, and it stays in front of the model.
-        if let Some(job) = &mut self.open_job {
-            job.reads_a_text();
-        }
         Ok(Found::facts(says))
     }
 
@@ -925,10 +938,6 @@ impl Assistant {
     fn look_at_a_picture(&mut self, session: &mut Session, input: &Value) -> Ran {
         let path = self.may_look_into(session, &path_in(input, "path")?)?;
         let pictures = self.to_be_seen(&path)?;
-        // Words can stand on it, too.
-        if let Some(job) = &mut self.open_job {
-            job.reads_a_text();
-        }
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         Ok(Found {
             pictures: Some((t!("tools.this_picture", name = name), pictures)),
@@ -1416,6 +1425,10 @@ impl Assistant {
         self.on_its_way = false;
         let was = self.as_it_is();
         let mut ran = (skill.run)(self, session, &call.input);
+        // Here and nowhere else, so that no skill is forgotten.
+        if ran.is_ok() && BRINGS_A_TEXT.contains(&call.name.as_str()) {
+            self.others_were_read();
+        }
         // What they typed is their own word, and this isn't.
         let theirs = self.was_read.clone().unwrap_or_default();
         let order = call.input["order"].as_str().unwrap_or_default();

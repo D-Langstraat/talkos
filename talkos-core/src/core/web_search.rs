@@ -150,12 +150,11 @@ impl Site {
                 let more = one["extra_snippets"].as_array().into_iter().flatten();
                 let more = more.filter_map(Value::as_str);
                 let about = std::iter::once(of(about)).chain(more.map(str::to_string));
-                let hit = Hit {
+                Some(Hit {
                     title: of("title"),
-                    address: of("url"),
+                    address: web_page::from_the_web(&of("url"), at)?,
                     about: about.collect::<Vec<_>>().join("\n"),
-                };
-                web_page::may_ask(&hit.address).then_some(hit)
+                })
             })
             .take(HITS)
             .collect())

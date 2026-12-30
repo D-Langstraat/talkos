@@ -853,7 +853,7 @@ impl Assistant {
             }
         };
         let loses_nothing = asking != Asking::More
-            && (!read_something || !reaches_hidden(&command))
+            && (!read_something && !self.others_words_stand_here() || !reaches_hidden(&command))
             && !plan.own_idea
             && !weight.sudo
             && !weight.leaves

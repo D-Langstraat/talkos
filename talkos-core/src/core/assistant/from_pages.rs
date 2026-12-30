@@ -411,10 +411,6 @@ impl Assistant {
             });
         }
         let brought = self.gather(&question, &mut |_| {});
-        // Somebody out there wrote it, and it stays in front of the model.
-        if let Some(job) = &mut self.open_job {
-            job.reads_a_text();
-        }
         let offers = brought.trouble.as_ref().map(|t| t.choices.clone());
         let trouble = brought.trouble.map(|trouble| trouble.text);
         if brought.pages.is_empty() {
@@ -468,6 +464,8 @@ impl Assistant {
     /// The web first where there is a key for it, and the encyclopedia where
     /// there is none, or where the web had nothing.
     pub(super) fn gather(&mut self, question: &str, progress: OnProgress) -> Brought {
+        // Somebody out there wrote what comes.
+        self.others_were_read();
         progress(Progress::Doing(t!("tools.looking_it_up").into()));
         let room = match self.has_tools() && !self.has_tools_here() {
             true => ROOM_THERE,

@@ -891,6 +891,7 @@ impl Assistant {
             }
         }
         self.has_read = true;
+        self.others_were_read();
         progress(Progress::Doing(t!("documents.reading").into()));
         let every_page = wants_every_page(ask);
         let mut evidence = evidence;

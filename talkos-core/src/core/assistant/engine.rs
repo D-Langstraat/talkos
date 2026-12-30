@@ -839,6 +839,8 @@ pub struct Assistant {
     pub(super) failed_here: Option<Instant>,
     /// They just told him to do something, so whoever answers may do it.
     pub(super) may_do: bool,
+    /// The chat in which something was read that others wrote.
+    pub(super) others_words_in: Option<Option<i64>>,
     /// It was told that this is only a question, and wants to do it all the
     /// same. Then it is put to them.
     pub(super) insists: bool,
@@ -1001,6 +1003,7 @@ impl Assistant {
             goes_along_in: None,
             failed_here: None,
             may_do: false,
+            others_words_in: None,
             insists: false,
             drafts: Vec::new(),
             to_write_in: None,

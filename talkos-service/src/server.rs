@@ -17,6 +17,7 @@ use talkos_core::core::assistant::earlier;
 use talkos_core::core::assistant::get_model::Download;
 use talkos_core::core::assistant::matches::Matcher;
 use talkos_core::core::assistant::schedule::notification;
+use talkos_core::core::assistant::self_test;
 use talkos_core::core::assistant::setups::Setups;
 use talkos_core::core::assistant::while_it_runs;
 use talkos_core::core::assistant::{Assistant, Session};
@@ -251,7 +252,8 @@ fn quiet_work(shared: &Shared) {
     let mut upkeep = Instant::now();
     let record = SystemRecord::open_default(&paths::home_dir());
     loop {
-        let here = shared.quiet_for() < QUIET_AFTER;
+        // A test needs the model to itself, or its times say nothing.
+        let here = shared.quiet_for() < QUIET_AFTER || self_test::is_working();
         if here {
             more = true;
         } else if more {

@@ -65,6 +65,10 @@ const NOT_READ: &[&str] = &[
 /// What stands in them is no part of the page, and may look like one.
 const RAW: &[&str] = &["script", "style", "textarea"];
 
+/// Deeper than any page goes. One that never closes anything would be looked
+/// through from the end to the start for each tag.
+const MOST_OPEN: usize = 400;
+
 /// The parts of a page, one to a line. A heading starts with "== ".
 pub fn words_of(html: &str) -> String {
     read(html, true)
@@ -125,9 +129,7 @@ fn read(html: &str, encyclopedia: bool) -> String {
             continue;
         }
         if RAW.iter().any(|raw| name.eq_ignore_ascii_case(raw)) && !tag.ends_with('/') {
-            let end = format!("</{name}");
-            let at = rest.to_ascii_lowercase().find(&end.to_ascii_lowercase());
-            rest = at.map_or("", |at| &rest[at..]);
+            rest = closing(rest, name).map_or("", |at| &rest[at..]);
             continue;
         }
         if ALONE.contains(&name) {
@@ -149,7 +151,7 @@ fn read(html: &str, encyclopedia: bool) -> String {
                     .iter()
                     .any(|a| c.eq_ignore_ascii_case(a) || c.starts_with("mw-ref"))
             });
-        if !tag.ends_with('/') {
+        if !tag.ends_with('/') && open.len() < MOST_OPEN {
             open.push(Open {
                 name,
                 out: left_out,
@@ -163,6 +165,16 @@ fn read(html: &str, encyclopedia: bool) -> String {
         out.add(rest);
     }
     out.done()
+}
+
+/// Where "</script" stands, in whatever letters. The rest of a page isn't
+/// copied for it, since there can be thousands of these.
+fn closing(rest: &str, name: &str) -> Option<usize> {
+    let is_it = |at: &usize| {
+        let named = rest.as_bytes().get(at + 2..at + 2 + name.len());
+        named.is_some_and(|it| it.eq_ignore_ascii_case(name.as_bytes()))
+    };
+    rest.match_indices("</").map(|(at, _)| at).find(is_it)
 }
 
 /// A ">" inside of a quoted value doesn't end the tag.
@@ -459,6 +471,28 @@ fn sign(name: &str) -> Option<char> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A page can be made so that reading it takes minutes, by mistake or not.
+    #[test]
+    fn no_page_takes_long_to_read() {
+        for piece in [
+            "<b></i>",
+            "<script></script>",
+            "<table><tr><td>a",
+            "<div><p>a</span>",
+            "<a href='",
+            "<!-- ",
+            "</",
+            "<textarea>",
+            "<ul><li>a</ol>",
+        ] {
+            let page = piece.repeat(1_000_000 / piece.len());
+            let since = std::time::Instant::now();
+            let _ = (words_of_any(&page), words_of(&page), title_of(&page));
+            let took = since.elapsed();
+            assert!(took.as_secs() < 6, "{piece}: {took:?}");
+        }
+    }
 
     #[test]
     fn a_page_is_read_as_a_person_reads_it() {

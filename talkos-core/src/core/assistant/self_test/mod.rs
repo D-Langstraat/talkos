@@ -171,6 +171,11 @@ pub(super) fn someone_asks() {
     Place::usual().someone_asks();
 }
 
+/// One is running right now.
+pub fn is_working() -> bool {
+    Place::usual().is_working()
+}
+
 impl Assistant {
     /// `None` where "the test" can't be this one, because there never was one.
     pub(super) fn about_the_self_test(
