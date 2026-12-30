@@ -1,5 +1,22 @@
-//! Fitting TalkOS into the desktop: the quick key, the minimal look, and
-//! taking both away again.
+// ============================================================================
+// File: talkos-service/src/setup.rs
+// Module: Setup (fitting into the desktop)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Fits TalkOS into the desktop and takes it out again: the quick key, the
+// service that starts by itself, the line in ~/.bashrc, the GNOME extension
+// and the minimal look.
+//
+//   - Used by the `talkos` program, for setting up, for `--bare on` and
+//     `--bare off`, and for `--shell-hook`.
+//   - What was there before is written down once, in desktop-before.json, so
+//     that removing TalkOS can put it back.
+//   - Every command goes through a `Runner`, so a test can look at the commands
+//     without running them.
+//   - The pieces of the screen themselves are in
+//     talkos_core::core::desktop::pieces.
+// ============================================================================
 
 use std::collections::btree_map::{BTreeMap, Entry};
 use std::path::{Path, PathBuf};
@@ -30,22 +47,32 @@ const KEYS: &[(&str, &str)] = &[
 /// Our own GNOME extension: windows, the Super key and the pieces of the screen.
 const OURS: &str = "desktop@talkos";
 
-/// Settings to put back, so removing TalkOS leaves no trace.
+/// Returns the path of the file with the settings to put back, so removing
+/// TalkOS leaves no trace.
 fn before_file() -> PathBuf {
     talkos_core::core::stores::at("desktop-before.json")
 }
 
+/// Writes that file. `before` maps "schema key" to the value from before. The
+/// error is a text for the person.
 fn write_before(before: &BTreeMap<String, String>) -> Result<(), String> {
     paths::create_private_dir(&paths::data_dir()).map_err(|e| e.to_string())?;
     let text = serde_json::to_string_pretty(before).map_err(|e| e.to_string())?;
     std::fs::write(before_file(), text).map_err(|e| e.to_string())
 }
 
+// ============================================================================
+// Public API: Setting Up and Taking Away
+// ============================================================================
+
+/// Does the setting up. `runner` is what runs the commands.
 pub struct Setup<'a> {
     pub runner: &'a dyn Runner,
 }
 
 impl Setup<'_> {
+    /// Runs one command and returns what it printed, or an error text with the
+    /// command and what it complained about.
     fn run(&self, command: &str) -> Result<String, String> {
         let outcome = self
             .runner
@@ -59,10 +86,14 @@ impl Setup<'_> {
 
     /// Bind the quick key, and with `minimal` clear the screen as well.
     /// Returns what was done and what could not be.
+    ///
+    /// One part that fails does not stop the others.
     pub fn install(&self, settings: &Settings, minimal: bool) -> (Vec<String>, Vec<String>) {
         let mut done = Vec::new();
         let mut failed = Vec::new();
         let key = &settings.desktop.hotkey;
+        // First the note, then the change. If the old values can not be noted,
+        // the key is not touched at all.
         let bound = self.save_before(KEYS.iter().copied()).and_then(|()| {
             Gnome
                 .hotkey_commands(key, HOTKEY_COMMAND)
@@ -111,8 +142,10 @@ impl Setup<'_> {
         (done, failed)
     }
 
-    /// Note the values we are about to change, once, so the originals are
+    /// Notes the values we are about to change, once, so the originals are
     /// never overwritten by our own.
+    ///
+    /// `keys` are pairs of a schema and a key of GNOME's settings.
     fn save_before<'k>(
         &self,
         keys: impl Iterator<Item = (&'k str, &'k str)>,
@@ -120,6 +153,8 @@ impl Setup<'_> {
         let mut before = pieces::before();
         for (schema, key) in keys {
             let name = format!("{schema} {key}");
+            // Only where nothing is noted yet. The second time the value would
+            // be ours.
             if let Entry::Vacant(empty) = before.entry(name) {
                 let value = self.run(&format!("gsettings get {}", empty.key()))?;
                 empty.insert(value);
@@ -128,6 +163,7 @@ impl Setup<'_> {
         write_before(&before)
     }
 
+    /// Runs one command and returns all that came of it, also when it failed.
     fn quietly(&self, command: &str) -> Outcome {
         self.runner
             .run(command, &paths::home_dir(), Duration::from_secs(20))
@@ -147,6 +183,8 @@ impl Setup<'_> {
         self.look(&Wish::ShowAll)
     }
 
+    /// Carries out one wish about the look. Returns the first thing that
+    /// failed.
     fn look(&self, wish: &Wish) -> Result<(), String> {
         let done = pieces::change(wish, &|command| self.quietly(command));
         match done.failed.first() {
@@ -155,7 +193,8 @@ impl Setup<'_> {
         }
     }
 
-    /// It answers on the session bus as soon as it runs.
+    /// Whether our extension runs. It answers on the session bus as soon as it
+    /// does, so it is asked a few times over about two seconds.
     fn extension_runs(&self) -> bool {
         self.run(&format!(
             "for i in 1 2 3 4 5 6; do {} >/dev/null 2>&1 && exit 0; sleep 0.3; done; exit 1",
@@ -164,11 +203,16 @@ impl Setup<'_> {
         .is_ok()
     }
 
+    /// Turns the GNOME extension with this name on or off.
     fn extension(&self, name: &str, on: bool) -> Result<(), String> {
         self.run(&pieces::extension_command(name, on)).map(drop)
     }
 
     /// Put the desktop back the way it was.
+    ///
+    /// The first step that fails and can not be passed over ends it with an
+    /// error text. The note of the values from before is deleted last, so that
+    /// it can be tried again.
     pub fn remove(&self) -> Result<(), String> {
         let _ = self.run("systemctl --user disable --now talkosd");
         pieces::put_all_back(&|command| self.quietly(command));
@@ -178,6 +222,8 @@ impl Setup<'_> {
             self.run(&command)?;
         }
         let before = pieces::before();
+        // The file can hold more than the keys changed here, and only those
+        // are put back here.
         for (name, value) in &before {
             if KEYS.iter().any(|(s, k)| *name == format!("{s} {k}")) {
                 self.run(&format!("gsettings set {name} {}", quote(value)))?;
@@ -190,10 +236,15 @@ impl Setup<'_> {
     }
 }
 
+// ============================================================================
+// Internal Helpers: The Line in .bashrc
+// ============================================================================
+
 /// One line in ~/.bashrc, marked so that it can be found and taken out again.
 const HOOK_LINE: &str =
     "command -v talkos >/dev/null && eval \"$(talkos --shell-hook)\"  # added by TalkOS\n";
 
+/// Adds the line at the end of the file `bashrc`, unless it is there already.
 fn add_shell_hook(bashrc: &Path) -> std::io::Result<()> {
     let before = read_or_empty(bashrc)?;
     if before.contains(HOOK_LINE) {
@@ -207,6 +258,7 @@ fn add_shell_hook(bashrc: &Path) -> std::io::Result<()> {
     std::fs::write(bashrc, format!("{before}{gap}{HOOK_LINE}"))
 }
 
+/// Takes the line out again. A file without it is not written at all.
 fn remove_shell_hook(bashrc: &Path) -> std::io::Result<()> {
     let before = read_or_empty(bashrc)?;
     if before.contains(HOOK_LINE) {
@@ -215,13 +267,18 @@ fn remove_shell_hook(bashrc: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// A missing file is empty; one that can't be read must not be overwritten.
+/// Returns the text of a file. A missing file is empty. One that can not be
+/// read gives an error, because it must not be overwritten.
 fn read_or_empty(path: &Path) -> std::io::Result<String> {
     match std::fs::read_to_string(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
         other => other,
     }
 }
+
+// ============================================================================
+// Integration Points: The Shell
+// ============================================================================
 
 /// Shell code that tells TalkOS about commands that fail in a terminal, so
 /// "what went wrong?" works there too. Commands that start with a space stay
@@ -267,7 +324,8 @@ case "$PROMPT_COMMAND" in
 esac
 "#;
 
-/// The hook, and what puts a typed-in line at the first prompt.
+/// Returns the shell code that the line in .bashrc runs: the hook, and what
+/// puts a typed-in line at the first prompt.
 pub fn bash_hook() -> String {
     format!(
         "{BASH_HOOK}{}",
@@ -275,12 +333,18 @@ pub fn bash_hook() -> String {
     )
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::process::{Command, Stdio};
     use talkos_core::core::exec::runner::DryRunner;
 
+    /// The line is added only once, and taking it out leaves the rest of the
+    /// file as it was.
     #[test]
     fn the_shell_hook_goes_in_once_and_comes_out_clean() {
         let dir = tempfile::tempdir().unwrap();
@@ -294,6 +358,8 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&rc).unwrap(), "alias ll='ls -l'\n");
     }
 
+    /// Without `minimal` the look of the desktop is not touched. With it only
+    /// the dock, the top bar and the icons are, and removing puts it back.
     #[test]
     fn setting_up_touches_only_what_was_asked_for() {
         let dir = tempfile::tempdir().unwrap();
@@ -373,6 +439,10 @@ mod tests {
             .spawn()
             .unwrap();
         use std::io::Write;
+        // In order: one that works, one that fails, one that works, a hidden
+        // one (it starts with a space), one that fails, and Enter alone twice.
+        // The pause at the end gives the reports in the background time to be
+        // written.
         let script = b"true\nfalse\necho fine\n ls /private-thing\nls /nope 'a b'\n\n\nsleep 0.5\n";
         bash.stdin.take().unwrap().write_all(script).unwrap();
         bash.wait().unwrap();
@@ -382,3 +452,5 @@ mod tests {
         assert_eq!(lines, ["1|false", "2|ls /nope 'a b'"]);
     }
 }
+
+// END OF FILE
