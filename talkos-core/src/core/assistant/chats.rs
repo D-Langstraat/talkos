@@ -738,23 +738,29 @@ impl Assistant {
                 went.said.push(message.message);
             }
         }
+        // Every place is gone through, also after one that couldn't be. The
+        // chats themselves come last: as long as something is left somewhere,
+        // they are needed to find it, and the next try starts from them again.
+        let mut each = vec![
+            chat_indexer::erase_chats(&doomed.ids),
+            stores::scrub_said(&went).map_err(|e| e.to_string()),
+            self.parts.undo.forget_words(&went),
+            self.parts.looked_up.forget(&went),
+        ];
+        for chat in &doomed.ids {
+            each.push(self.frustrations.forget_chat(*chat).map(|_| ()));
+        }
+        self.brain.forget_answers();
         if with_facts {
             for id in &doomed.ids {
-                self.learned.forget_chat(*id, &self.parts.memory)?;
+                each.push(self.learned.forget_chat(*id, &self.parts.memory));
             }
         }
+        each.into_iter().collect::<Result<(), String>>()?;
         self.parts
             .memory
             .delete_conversations(&doomed.ids)
             .map_err(|e| e.to_string())?;
-        chat_indexer::erase_chats(&doomed.ids)?;
-        stores::scrub_said(&went).map_err(|e| e.to_string())?;
-        self.parts.undo.forget_words(&went)?;
-        for chat in &doomed.ids {
-            self.frustrations.forget_chat(*chat)?;
-        }
-        self.parts.looked_up.forget(&went)?;
-        self.brain.forget_answers();
         self.let_go_of_chats(&doomed.ids);
         if let Some(before) = &mut self.private {
             before.forget(&doomed.ids);

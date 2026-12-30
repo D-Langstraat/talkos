@@ -510,11 +510,21 @@ impl Assistant {
             },
         };
         let pieces = self.belongs_to(text);
+        self.mind_where_they_are_from(&pieces);
         if !pieces.is_empty() {
             let told = self.told(&pieces, text, &share);
             known.push_str(&t!("old_talk.comes_along", pieces = told));
         }
         known
+    }
+
+    /// Chats that came in from a file can say anything, also what they never
+    /// said themselves.
+    fn mind_where_they_are_from(&mut self, pieces: &[Piece]) {
+        let memory = &self.parts.memory;
+        if pieces.iter().any(|one| memory.is_from_elsewhere(one.chat)) {
+            self.others_were_read();
+        }
     }
 
     fn told(&self, pieces: &[Piece], about: &str, share: &Share) -> String {
@@ -581,6 +591,7 @@ impl Assistant {
                 return Ok(self.ask_for_old_talk(session, shown.trim()));
             }
         }
+        self.mind_where_they_are_from(&pieces);
         let mut says = Vec::new();
         if !facts.is_empty() {
             says.push(t!("old_talk.facts", facts = facts));
@@ -795,8 +806,10 @@ impl Assistant {
         self.found_by_doing(reply)
     }
 
-    /// What they tell about themselves on the way is kept, and that is said
-    /// out loud. Whoever answered may have seen to it already.
+    /// "Remember that" is an order, and it holds whatever came of it over
+    /// there. What else they tell about themselves is for the AI to hear: it
+    /// has a tool to keep a fact. Rules about words took "I moved to Firefox
+    /// last week" for the town they live in.
     pub(super) fn keeps_in_passing(
         &mut self,
         session: &mut Session,
@@ -808,13 +821,9 @@ impl Assistant {
         if !reply.ok || reply.asks || did || self.is_private() || self.learned.list() != knew {
             return reply;
         }
-        // "Remember that" is an order, whatever came of it over there.
-        let told = match understand(text) {
-            Some(Intent::Learn(lesson)) => Some(lesson).filter(|l| !matches!(l, Lesson::Brief(_))),
-            _ => self.learned.notice(text),
-        };
-        let Some(lesson) = told else {
-            return reply;
+        let lesson = match understand(text) {
+            Some(Intent::Learn(lesson)) if !matches!(lesson, Lesson::Brief(_)) => lesson,
+            _ => return reply,
         };
         let kept = self.learn(session, lesson);
         let mut choices = kept.choices;

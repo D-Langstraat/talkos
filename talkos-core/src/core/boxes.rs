@@ -525,6 +525,22 @@ fn chats(db: &Connection) -> rusqlite::Result<Vec<(String, String)>> {
 /// all the same.
 pub fn empty(kinds: &[Kind]) -> Result<(), String> {
     let mut wrong: Vec<String> = Vec::new();
+    let place = stores::at("memory.db");
+    let everything = ALL.iter().all(|bin| kinds.contains(&bin.kind));
+    // Nothing can be taken out of a damaged one, and it still holds what was
+    // said. So with everything it goes as a whole.
+    let goes_whole = everything && super::memory::is_damaged(&place);
+    // One that was moved aside is full of chats too.
+    let old = match goes_whole || kinds.contains(&Kind::Chats) {
+        true => stores::with_what_lies_beside(&place),
+        false => Vec::new(),
+    };
+    for file in old {
+        let aside = file.to_string_lossy().contains(super::keep::UNREADABLE);
+        if goes_whole || aside {
+            wrong.extend(stores::remove(&file).err());
+        }
+    }
     match database() {
         Ok(Some(mut db)) => {
             let mut clear = || -> rusqlite::Result<()> {
@@ -540,7 +556,7 @@ pub fn empty(kinds: &[Kind]) -> Result<(), String> {
                     }
                     learned::drop_lessons_in(&all, *kind)?;
                 }
-                if ALL.iter().all(|bin| kinds.contains(&bin.kind)) {
+                if everything {
                     // Everything is everything, also what no box knows of.
                     let ask = "SELECT name FROM sqlite_master WHERE type = 'table'
                                AND name NOT LIKE 'sqlite_%'";

@@ -118,9 +118,20 @@ pub fn search(root: &Path, query: &Query, limit: usize) -> Vec<Hit> {
     first_of(root, std::slice::from_ref(query), limit)
 }
 
-/// What the first of these finds that finds anything. The folders are looked
-/// through once for all of them, as they are now.
+/// What the first of these finds that finds anything.
 pub fn first_of(root: &Path, queries: &[Query], limit: usize) -> Vec<Hit> {
+    first_outside(root, queries, limit, &[])
+}
+
+/// The same, and nothing inside of the `closed` ones. The folders are looked
+/// through once for all of the queries, as they are now.
+pub fn first_outside(root: &Path, queries: &[Query], limit: usize, closed: &[PathBuf]) -> Vec<Hit> {
+    let real = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let is_closed = |folder: &Path| {
+        let below = folder.strip_prefix(root).unwrap_or(folder);
+        let place = real.join(below);
+        closed.iter().any(|closed| place.starts_with(closed))
+    };
     let words: Vec<Vec<String>> = queries
         .iter()
         .map(|q| q.words.iter().map(|w| w.to_lowercase()).collect())
@@ -132,6 +143,9 @@ pub fn first_of(root: &Path, queries: &[Query], limit: usize) -> Vec<Hit> {
     while let Some(folder) = folders.pop_front() {
         if started.elapsed() > TIME_LIMIT {
             break;
+        }
+        if is_closed(&folder) {
+            continue;
         }
         let Ok(entries) = std::fs::read_dir(&folder) else {
             continue;

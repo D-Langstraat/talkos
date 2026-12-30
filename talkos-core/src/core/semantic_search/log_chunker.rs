@@ -432,8 +432,8 @@ fn parse_runtime_timestamp(line: &str) -> Option<i64> {
     // Parse [YYYY-MM-DD HH:MM:SS] format
     // Example: [2026-01-06 14:30:45][ERROR] message
     let start = line.find('[')?;
-    let end = line.find(']')?;
-    let timestamp_str = &line[start + 1..end];
+    // The first closing bracket after it: "a] b [c" has one before it.
+    let (timestamp_str, _) = line[start + 1..].split_once(']')?;
 
     // Local time, as in `parse_last_timestamp`.
     let naive = chrono::NaiveDateTime::parse_from_str(timestamp_str, "%Y-%m-%d %H:%M:%S").ok()?;

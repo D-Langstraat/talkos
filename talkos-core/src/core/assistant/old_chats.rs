@@ -6,7 +6,7 @@
 //! and forgotten the same way too, and "forget my old chats" takes out only
 //! these.
 
-use super::engine::{Assistant, OnProgress, Session};
+use super::engine::{Assistant, OnProgress, Pending, Session};
 use super::reply::{Progress, Reply};
 use crate::core::exec::journal::redact;
 use crate::core::exec::plan::quote;
@@ -248,7 +248,7 @@ fn copy_in(
 impl Assistant {
     pub(super) fn old_chats(
         &mut self,
-        session: &Session,
+        session: &mut Session,
         wish: Wish,
         progress: OnProgress,
     ) -> Reply {
@@ -264,7 +264,23 @@ impl Assistant {
                             self.files_called(name)
                         }
                     }
-                    None => self.chat_exports(),
+                    None => {
+                        let all = self.chat_exports();
+                        // Any program can put a file with that name there, so
+                        // it is read once they saw which one it is.
+                        if !all.is_empty() {
+                            let shown: Vec<String> =
+                                all.iter().map(|one| paths::friendly(one)).collect();
+                            let asks = t!(
+                                "old_chats.read_these",
+                                count = all.len(),
+                                names = shown.join("\n")
+                            );
+                            session.pending = Some(Pending::OldChats(all));
+                            return Reply::ask(asks, "yes");
+                        }
+                        all
+                    }
                 };
                 if files.is_empty() {
                     return match named {
@@ -282,7 +298,7 @@ impl Assistant {
             words: name.split_whitespace().map(str::to_string).collect(),
             ..Query::default()
         };
-        find::search(&self.parts.home, &query, 1)
+        self.files_in(&self.parts.home, &query, 1)
             .into_iter()
             .filter(|hit| !hit.is_folder)
             .map(|hit| hit.path)
@@ -299,7 +315,8 @@ impl Assistant {
             words: vec!["conversations".into()],
             ..Query::default()
         };
-        let mut found: Vec<PathBuf> = find::search(&self.parts.home, &query, 50)
+        let mut found: Vec<PathBuf> = self
+            .files_in(&self.parts.home, &query, 50)
             .into_iter()
             .filter(named)
             .map(|hit| hit.path)
@@ -312,12 +329,13 @@ impl Assistant {
             let downloads = self
                 .known_folder("downloads")
                 .unwrap_or_else(|| self.parts.home.clone());
-            found = find::search(&downloads, &zips, 40)
+            found = self
+                .files_in(&downloads, &zips, 40)
                 .into_iter()
                 .map(|hit| hit.path)
                 .filter(|path| {
                     let list = self.look_up(&format!(
-                        "python3 -m zipfile -l {}",
+                        "python3 -I -m zipfile -l {}",
                         quote(&path.to_string_lossy())
                     ));
                     list.stdout
@@ -330,7 +348,7 @@ impl Assistant {
         found
     }
 
-    fn read_old_chats(&mut self, files: &[PathBuf], progress: OnProgress) -> Reply {
+    pub(super) fn read_old_chats(&mut self, files: &[PathBuf], progress: OnProgress) -> Reply {
         progress(Progress::Doing(
             t!("old_chats.reading_your_old_chats").into(),
         ));
@@ -395,7 +413,7 @@ impl Assistant {
     fn unzip_chats(&self, zip: &Path, tell: &mut dyn FnMut(usize)) -> Result<Count, String> {
         let out = tempfile::tempdir().map_err(|e| e.to_string())?;
         let unpacked = self.look_up(&format!(
-            "python3 -m zipfile -e {} {}",
+            "python3 -I -m zipfile -e {} {}",
             quote(&zip.to_string_lossy()),
             quote(&out.path().to_string_lossy())
         ));

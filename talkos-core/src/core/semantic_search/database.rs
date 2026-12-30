@@ -167,6 +167,30 @@ fn ensure_schema(conn: &Connection) -> Result<(), DatabaseError> {
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(|e| DatabaseError::SqlFailed(format!("Failed to read schema version: {}", e)))?;
 
+    if !(1..CURRENT_SCHEMA_VERSION).contains(&version) {
+        return bring_up(conn, version);
+    }
+    // All of the steps or none of them. A computer that goes off in the middle
+    // would otherwise leave a database that no start can go on with. Keys
+    // between tables can only be switched before it begins, and with them on,
+    // rebuilding one table would empty the others.
+    let run = |sql: &str| {
+        conn.execute_batch(sql)
+            .map_err(|e| DatabaseError::SqlFailed(format!("Failed at {sql}: {e}")))
+    };
+    run("PRAGMA foreign_keys = OFF")?;
+    run("BEGIN IMMEDIATE")?;
+    let done = bring_up(conn, version).and_then(|()| run("COMMIT"));
+    if done.is_err() {
+        // The first error is the one to tell.
+        let _ = run("ROLLBACK");
+    }
+    run("PRAGMA foreign_keys = ON")?;
+    done
+}
+
+/// Takes a database from `version` to the newest one, step by step.
+fn bring_up(conn: &Connection, version: u32) -> Result<(), DatabaseError> {
     match version {
         0 => {
             // Fresh database: create latest schema (v5)
@@ -275,35 +299,28 @@ fn migrate_v2_to_v3(conn: &Connection) -> Result<(), DatabaseError> {
 fn migrate_v3_to_v4(conn: &Connection) -> Result<(), DatabaseError> {
     println!("🔄 Migrating schema v3 → v4 (adding log/history metadata columns).");
 
-    // Add temporal metadata
-    conn.execute(
-        "ALTER TABLE chunks ADD COLUMN time_start_utc_ms INTEGER NULL",
-        [],
-    )
-    .map_err(|e| {
-        DatabaseError::SqlFailed(format!("Failed to add time_start_utc_ms column: {}", e))
-    })?;
-
-    conn.execute(
-        "ALTER TABLE chunks ADD COLUMN time_end_utc_ms INTEGER NULL",
-        [],
-    )
-    .map_err(|e| {
-        DatabaseError::SqlFailed(format!("Failed to add time_end_utc_ms column: {}", e))
-    })?;
-
-    // Add source subtype discriminator
-    conn.execute("ALTER TABLE chunks ADD COLUMN source_subtype TEXT NULL", [])
-        .map_err(|e| {
-            DatabaseError::SqlFailed(format!("Failed to add source_subtype column: {}", e))
-        })?;
-
-    // Add byte offset storage
-    conn.execute("ALTER TABLE chunks ADD COLUMN byte_start INTEGER NULL", [])
-        .map_err(|e| DatabaseError::SqlFailed(format!("Failed to add byte_start column: {}", e)))?;
-
-    conn.execute("ALTER TABLE chunks ADD COLUMN byte_end INTEGER NULL", [])
-        .map_err(|e| DatabaseError::SqlFailed(format!("Failed to add byte_end column: {}", e)))?;
+    // When something happened, what kind of source it is, and where in it. A
+    // column can be there already when an older version stopped halfway.
+    for (column, kind) in [
+        ("time_start_utc_ms", "INTEGER"),
+        ("time_end_utc_ms", "INTEGER"),
+        ("source_subtype", "TEXT"),
+        ("byte_start", "INTEGER"),
+        ("byte_end", "INTEGER"),
+    ] {
+        let failed = |e| DatabaseError::SqlFailed(format!("Failed to add {column}: {e}"));
+        let is_there: bool = conn
+            .query_row(
+                "SELECT COUNT(*) > 0 FROM pragma_table_info('chunks') WHERE name = ?1",
+                [column],
+                |row| row.get(0),
+            )
+            .map_err(failed)?;
+        if !is_there {
+            let sql = format!("ALTER TABLE chunks ADD COLUMN {column} {kind} NULL");
+            conn.execute(&sql, []).map_err(failed)?;
+        }
+    }
 
     // Update version metadata (CRITICAL: both places)
     conn.execute("PRAGMA user_version = 4", [])
@@ -328,12 +345,25 @@ fn migrate_v3_to_v4(conn: &Connection) -> Result<(), DatabaseError> {
 fn migrate_v4_to_v5(conn: &Connection) -> Result<(), DatabaseError> {
     println!("🔄 Migrating schema v4 → v5 (removing composite UNIQUE constraint, adding performance indexes).");
 
-    // SQLite can not drop a UNIQUE rule from a table, so the table is built
-    // anew. Dropping the old one with foreign keys on would delete every
-    // vector.
-    // Temporarily disable foreign key enforcement during table rebuild
-    conn.execute("PRAGMA foreign_keys = OFF", [])
-        .map_err(|e| DatabaseError::SqlFailed(format!("Failed to disable foreign keys: {}", e)))?;
+    // Left over from an older version that stopped halfway: a copy that isn't
+    // whole, or the whole of it under its new name.
+    let has = |table: &str| -> Result<bool, DatabaseError> {
+        conn.query_row(
+            "SELECT COUNT(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [table],
+            |row| row.get(0),
+        )
+        .map_err(|e| DatabaseError::SqlFailed(format!("Failed to look for {table}: {e}")))
+    };
+    let left_over = match (has("chunks")?, has("chunks_new")?) {
+        (true, true) => Some("DROP TABLE chunks_new"),
+        (false, true) => Some("ALTER TABLE chunks_new RENAME TO chunks"),
+        _ => None,
+    };
+    if let Some(sql) = left_over {
+        conn.execute_batch(sql)
+            .map_err(|e| DatabaseError::SqlFailed(format!("Failed at {sql}: {e}")))?;
+    }
 
     // Create new chunks table without composite UNIQUE constraint
     conn.execute_batch(
@@ -385,10 +415,6 @@ fn migrate_v4_to_v5(conn: &Connection) -> Result<(), DatabaseError> {
         "#,
     )
     .map_err(|e| DatabaseError::SqlFailed(format!("Failed to recreate indexes: {}", e)))?;
-
-    // Re-enable foreign key enforcement
-    conn.execute("PRAGMA foreign_keys = ON", [])
-        .map_err(|e| DatabaseError::SqlFailed(format!("Failed to enable foreign keys: {}", e)))?;
 
     // Update version metadata (CRITICAL: both places)
     conn.execute("PRAGMA user_version = 5", [])
@@ -1354,8 +1380,39 @@ pub mod tests {
     // Global lock for test environment variable access
     static TEST_ENV_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
 
-    /// Returns the lock that belongs to the variable. All tests of a program share
-    /// its environment, so only one at a time may set it.
+    /// A computer that went off in the middle of an update left one of these.
+    #[test]
+    fn a_database_that_stopped_halfway_goes_on() {
+        const BEFORE: &str = "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+            INSERT INTO meta VALUES ('schema_version', '3');
+            CREATE TABLE chunks (id TEXT PRIMARY KEY, source TEXT NOT NULL,
+                workspace TEXT NOT NULL, path TEXT NOT NULL, start_line INTEGER NOT NULL,
+                end_line INTEGER NOT NULL, text TEXT NOT NULL, updated_at INTEGER NOT NULL,
+                symbol_kind TEXT, symbol_name TEXT, module_path TEXT);
+            INSERT INTO chunks VALUES ('a', 'chat', 'w', 'chat/1', 1, 2, 'the ferry', 7,
+                NULL, NULL, NULL);
+            PRAGMA user_version = 3;";
+        for halfway in [
+            "",
+            "ALTER TABLE chunks ADD COLUMN time_start_utc_ms INTEGER NULL;",
+            "CREATE TABLE chunks_new (id TEXT);",
+        ] {
+            let conn = Connection::open_in_memory().unwrap();
+            conn.execute_batch(BEFORE).unwrap();
+            conn.execute_batch(halfway).unwrap();
+            ensure_schema(&conn).unwrap();
+            let there: (u32, String) = conn
+                .query_row(
+                    "SELECT (SELECT user_version FROM pragma_user_version), text FROM chunks",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(there, (5, "the ferry".to_string()), "{halfway}");
+        }
+    }
+
+    /// Helper function to get the test environment lock
     fn test_env_lock() -> &'static std::sync::Mutex<()> {
         TEST_ENV_LOCK.get_or_init(|| std::sync::Mutex::new(()))
     }

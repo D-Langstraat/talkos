@@ -6,7 +6,7 @@
 //! the next update.
 
 use rusqlite::{params, Connection, OptionalExtension};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -94,10 +94,24 @@ impl FileIndex {
     /// Bring the index in line with `folders`: read what is new or changed,
     /// forget what is gone or no longer allowed.
     pub fn update(&mut self, folders: &[PathBuf]) -> Result<Update, String> {
-        self.update_inner(folders).map_err(|e| e.to_string())
+        self.update_outside(folders, &[])
     }
 
-    fn update_inner(&mut self, folders: &[PathBuf]) -> rusqlite::Result<Update> {
+    /// The same, without what lies in one of the `closed` ones.
+    pub fn update_outside(
+        &mut self,
+        folders: &[PathBuf],
+        closed: &[PathBuf],
+    ) -> Result<Update, String> {
+        self.update_inner(folders, closed)
+            .map_err(|e| e.to_string())
+    }
+
+    fn update_inner(
+        &mut self,
+        folders: &[PathBuf],
+        closed: &[PathBuf],
+    ) -> rusqlite::Result<Update> {
         let mut stats = Update::default();
         let tx = self.db.transaction()?;
         let mut known: HashMap<String, (i64, i64, i64)> = HashMap::new();
@@ -110,8 +124,20 @@ impl FileIndex {
                 known.insert(path, facts);
             }
         }
-        for (path, size, changed_ms) in readable_files(folders) {
+        let is_open = |path: &Path| {
+            let real = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+            !closed.iter().any(|folder| real.starts_with(folder))
+        };
+        let mut all = readable_files(folders);
+        all.retain(|(path, ..)| closed.is_empty() || is_open(path));
+        let mut seen: HashSet<String> = HashSet::new();
+        for (path, size, changed_ms) in all {
             let key = path.to_string_lossy().into_owned();
+            // Two names that differ only in letters nobody can read are the
+            // same here. One of them is left out, and not everything.
+            if !seen.insert(key.clone()) {
+                continue;
+            }
             let before = known.remove(&key);
             if before.is_some_and(|(_, s, c)| s == size && c == changed_ms) {
                 stats.unchanged += 1;
@@ -269,6 +295,10 @@ fn readable_files(folders: &[PathBuf]) -> Vec<(PathBuf, i64, i64)> {
                 if !NOISE.contains(&name.as_str()) {
                     waiting.push(entry.path());
                 }
+                continue;
+            }
+            // A pipe with the name of a note would keep whoever reads it waiting.
+            if !meta.is_file() {
                 continue;
             }
             let known_type = name
