@@ -103,7 +103,7 @@ const RECIPES: &[Recipe] = &[
         ],
         summary: "recipes.pack_into_one_file_next_to_it",
         // Python is always there, zip may not be. Nothing is written over.
-        command: "test ! -e {}.zip && python3 -m zipfile -c {}.zip {}",
+        command: "test ! -e {}.zip && python3 -I -m zipfile -c {}.zip {}",
         takes: Takes::File,
     },
     Recipe {
@@ -208,7 +208,7 @@ pub fn recipe(words: &[String], typed: &[String]) -> Option<Plan> {
 pub fn undo_for(command: &str) -> Option<Undo> {
     let packed = command
         .strip_prefix("test ! -e ")?
-        .split_once(" && python3 -m zipfile -c ")?
+        .split_once(" && python3 -I -m zipfile -c ")?
         .0;
     Some(Undo {
         done: t!("recipes.made", packed = packed),
@@ -220,8 +220,23 @@ pub fn undo_for(command: &str) -> Option<Undo> {
 pub fn packs(command: &str) -> Option<&str> {
     let (packed, rest) = command
         .strip_prefix("test ! -e ")?
-        .split_once(" && python3 -m zipfile -c ")?;
+        .split_once(" && python3 -I -m zipfile -c ")?;
     Some(rest.strip_prefix(packed)?.trim())
+}
+
+/// The file whose many parts a command would put right here, between what is
+/// there already.
+pub fn spills(command: &str) -> Option<String> {
+    let script = crate::core::exec::lexer::parse(command).ok()?;
+    let [one] = &script.commands[..] else {
+        return None;
+    };
+    let words: Vec<&str> = one.words.iter().map(|word| word.text.as_str()).collect();
+    match words[..] {
+        ["python3", "-I", "-m", "zipfile", "-e", file, "."] => Some(file.to_string()),
+        ["tar", "--force-local", "-xf", file] => Some(file.to_string()),
+        _ => None,
+    }
 }
 
 /// Match a pattern word by word; the gap takes one to four words.
@@ -292,12 +307,12 @@ fn unpack(name: &str) -> Option<String> {
     let lower = name.trim_matches('\'').to_lowercase();
     if lower.ends_with(".zip") {
         // Python is always there on Ubuntu; unzip is not.
-        Some(format!("python3 -m zipfile -e {name} ."))
+        Some(format!("python3 -I -m zipfile -e {name} ."))
     } else if [".tar", ".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".tar.zst"]
         .iter()
         .any(|e| lower.ends_with(e))
     {
-        Some(format!("tar -xf {name}"))
+        Some(format!("tar --force-local -xf {name}"))
     } else if lower.ends_with(".gz") {
         Some(format!("gunzip -k {name}"))
     } else {
@@ -312,7 +327,7 @@ mod tests {
     #[test]
     fn what_gets_packed_is_known() {
         let packs_it = |command| packs(command).map(str::to_string);
-        let command = "test ! -e 'my cat'.zip && python3 -m zipfile -c 'my cat'.zip 'my cat'";
+        let command = "test ! -e 'my cat'.zip && python3 -I -m zipfile -c 'my cat'.zip 'my cat'";
         assert_eq!(packs_it(command), Some("'my cat'".into()));
         assert_eq!(packs_it("wc -l notes.txt"), None);
     }
@@ -331,12 +346,15 @@ mod tests {
             ("what's using port 8080", "ss -ltnp 'sport = :8080'"),
             (
                 "unzip the file My Photos.zip",
-                "python3 -m zipfile -e 'My Photos.zip' .",
+                "python3 -I -m zipfile -e 'My Photos.zip' .",
             ),
-            ("extract the backup.tar.gz", "tar -xf backup.tar.gz"),
+            (
+                "extract the backup.tar.gz",
+                "tar --force-local -xf backup.tar.gz",
+            ),
             (
                 "make a zip of my Documents",
-                "test ! -e ~/Documents.zip && python3 -m zipfile -c ~/Documents.zip ~/Documents",
+                "test ! -e ~/Documents.zip && python3 -I -m zipfile -c ~/Documents.zip ~/Documents",
             ),
             ("make run.sh executable", "chmod +x run.sh"),
             (

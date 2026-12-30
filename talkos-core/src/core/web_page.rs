@@ -4,7 +4,8 @@
 use crate::core::exec::runner::stopping;
 use reqwest::Url;
 use std::io::Read;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// More than any page is long. Without an end, one could fill the memory.
@@ -40,6 +41,10 @@ pub enum Follow {
     /// Someone gave the address, and it may have moved. Never from the web
     /// into this network.
     Anywhere,
+    /// The web gave the address. So it may only lead to the web, and also a
+    /// name that sounds like the web and belongs to a device in this house
+    /// isn't asked.
+    OnlyOutThere,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -99,21 +104,71 @@ const NEAR: &[&str] = &[
 fn is_near(url: &Url) -> bool {
     is_here(url)
         || match number(url) {
-            Some(IpAddr::V4(ip)) => {
-                ip.is_private() || ip.is_link_local() || ip.is_unspecified() || ip.is_broadcast()
-            }
-            Some(IpAddr::V6(ip)) => {
-                let first = ip.segments()[0];
-                ip.is_unspecified()
-                    || first & 0xfe00 == 0xfc00
-                    || first & 0xffc0 == 0xfe80
-                    || ip.to_ipv4_mapped().is_some()
-            }
+            Some(ip) => is_near_number(ip),
             None => url
                 .host_str()
                 .map(|h| h.trim_end_matches('.'))
                 .is_some_and(|h| !h.contains('.') || NEAR.iter().any(|end| h.ends_with(end))),
         }
+}
+
+/// The same for the number that a name stands for.
+fn is_near_number(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            ip.is_loopback()
+                || ip.is_private()
+                || ip.is_link_local()
+                || ip.is_unspecified()
+                || ip.is_broadcast()
+        }
+        IpAddr::V6(ip) => {
+            let first = ip.segments()[0];
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || first & 0xfe00 == 0xfc00
+                || first & 0xffc0 == 0xfe80
+                || ip.to_ipv4_mapped().is_some()
+        }
+    }
+}
+
+/// Looks names up like the system does, and leaves out every number that is in
+/// this house. A page can't reach the router with a name of its own then.
+struct NothingNear;
+
+impl reqwest::dns::Resolve for NothingNear {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async move {
+            // The client has a thread of its own for this, so waiting here
+            // holds nobody up.
+            let all: Vec<SocketAddr> = (name.as_str(), 0)
+                .to_socket_addrs()?
+                .filter(|to| !is_near_number(to.ip()))
+                .collect();
+            match all.is_empty() {
+                true => Err("that name leads into this network".into()),
+                false => Ok(Box::new(all.into_iter()) as reqwest::dns::Addrs),
+            }
+        })
+    }
+}
+
+/// What a site sends, up to a size. A service that never stops sending would
+/// fill the memory otherwise.
+///
+/// In: the answer, and how many bytes are enough. Out: what came, as JSON.
+pub fn json_of<T: serde::de::DeserializeOwned>(
+    answer: reqwest::blocking::Response,
+    most: u64,
+) -> Result<T, String> {
+    let mut bytes = Vec::new();
+    let mut answer = answer.take(most + 1);
+    answer.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > most {
+        return Err("it answered with too much".into());
+    }
+    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
 }
 
 /// Whether that is somewhere out on the web, and nothing in this house.
@@ -157,6 +212,7 @@ pub fn get_within(
                     && first.port_or_known_default() == next.url().port_or_known_default()
             }
             Follow::Anywhere => is_near(first) || !is_near(next.url()),
+            Follow::OnlyOutThere => !is_near(next.url()),
         });
         match ok && safe(next.url()) && next.previous().len() < 6 {
             true => next.follow(),
@@ -164,13 +220,15 @@ pub fn get_within(
         }
     });
     let until = Instant::now() + within;
-    let client = reqwest::blocking::Client::builder()
+    let mut client = reqwest::blocking::Client::builder()
         .user_agent(concat!("TalkOS/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(6))
         .timeout(within)
-        .redirect(goes_on)
-        .build()
-        .map_err(away)?;
+        .redirect(goes_on);
+    if follow == Follow::OnlyOutThere {
+        client = client.dns_resolver(Arc::new(NothingNear));
+    }
+    let client = client.build().map_err(away)?;
     let answer = client.get(address).query(query).send().map_err(away)?;
     let status = answer.status();
     if [reqwest::StatusCode::NOT_FOUND, reqwest::StatusCode::GONE].contains(&status) {
@@ -299,6 +357,31 @@ mod tests {
         }
         let here = "http://127.0.0.1:8080";
         assert!(from_the_web("http://127.0.0.1:9/a", here).is_some());
+    }
+
+    /// "localhost" is a name that this computer can look up with no net.
+    #[test]
+    fn a_name_that_leads_into_the_house_is_not_asked() {
+        use reqwest::dns::Resolve;
+        let asks = |name: &str| {
+            let name = name.parse().unwrap();
+            let runtime = tokio::runtime::Builder::new_current_thread().build();
+            runtime.unwrap().block_on(NothingNear.resolve(name)).is_ok()
+        };
+        assert!(!asks("localhost"));
+        for near in [
+            "10.0.0.1",
+            "192.168.178.1",
+            "127.0.0.9",
+            "::1",
+            "fd00::1",
+            "fe80::1",
+        ] {
+            assert!(is_near_number(near.parse().unwrap()), "{near}");
+        }
+        for far in ["93.184.216.34", "2606:4700::1111"] {
+            assert!(!is_near_number(far.parse().unwrap()), "{far}");
+        }
     }
 
     #[test]

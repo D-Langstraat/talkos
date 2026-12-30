@@ -292,3 +292,16 @@ fn pictures_open_right_away_for_who_wants_that() {
     let reply = s.order("get me a picture of a red barn");
     assert!(!reply.step_aside, "{reply:?}");
 }
+
+/// What was shown in a private chat goes with it, name and all.
+#[test]
+fn a_picture_of_a_private_chat_is_gone_with_the_chat() {
+    let (mut s, _server) = with_pictures();
+    s.say("private chat");
+    s.order("get me a picture of a red barn");
+    let reply = s.say("1");
+    let file = PathBuf::from(&reply.pictures[0].path);
+    assert!(file.is_file(), "{reply:?}");
+    s.say("end the private chat");
+    assert!(!file.exists() && !file.parent().unwrap().exists());
+}

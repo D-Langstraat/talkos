@@ -3,12 +3,52 @@
 //! The trash is no such place, as long as nothing leads from it to one.
 
 use crate::core::exec::fetching::HOLDS_NO_PROGRAM;
+use crate::core::exec::floor::braces;
 use crate::core::paths;
 
 const TRASH: &str = ".local/share/Trash";
 
 /// Whether a command, or a program that stands in it, names such a place.
 pub(super) fn reaches_hidden(command: &str) -> bool {
+    names_hidden(command)
+        || in_other_letters(command)
+            .iter()
+            .any(|one| names_hidden(one))
+}
+
+/// The same as Bash reads it: `{.profile,}` is two names, and in `\.profile`
+/// and `$'\x2eprofile'` the dot is one as well.
+fn in_other_letters(command: &str) -> Vec<String> {
+    let mut all: Vec<String> = command
+        .split_whitespace()
+        .filter(|word| word.contains('{') && word.contains(','))
+        .flat_map(braces)
+        .collect();
+    // In a pattern like `\.$` it is no name.
+    let starts_a_name = |at: usize| {
+        let before = command[..at].chars().next_back();
+        let after = command[at + 2..].chars().next();
+        before.is_none_or(|c| c == '/' || c.is_whitespace())
+            && after.is_some_and(char::is_alphabetic)
+    };
+    if command
+        .match_indices("\\.")
+        .any(|(at, _)| starts_a_name(at))
+    {
+        all.push(command.replace("\\.", "."));
+    }
+    let coded = |code: &str| command.to_lowercase().contains(code);
+    if command.contains("$'")
+        && ["\\x2e", "\\056", "\\56", "\\u002e", "\\u2e"]
+            .into_iter()
+            .any(coded)
+    {
+        all.push(".hidden".to_string());
+    }
+    all
+}
+
+fn names_hidden(command: &str) -> bool {
     let words = command.split(|c: char| c.is_whitespace() || "'\"=;&|()<>`".contains(c));
     let words: Vec<&str> = words.collect();
     let climbs = |word: &&str| word.split('/').any(|part| part == "..");
@@ -114,6 +154,10 @@ mod tests {
             "python3 -c \"all = [f for f in names if f.endswith('.jpg') or f.endswith('.PDF')]\"",
             "awk '{ printf \"%.2f\", $1 }' ~/Documents/a.csv",
             "./tidy.sh ../b",
+            "cp a.{txt,csv} ~/Documents/",
+            "python3 -c \"print(f'{a:.2f}, {b:.2f}')\"",
+            "sed -i 's/\\.$//' a.txt",
+            "grep -E '\\.(jpg|png)$' list.txt",
         ] {
             assert!(!reaches_hidden(command), "{command}");
         }
@@ -136,6 +180,10 @@ mod tests {
             "case a in a).ssh/run;; esac",
             "cp a.txt ~/.jpg/.netrc",
             "cat <.env",
+            "cat ~/{.profile,}",
+            "cp a ~/{Documents,.config/autostart}/",
+            "cat ~/\\.profile",
+            "cat ~/$'\\x2eprofile'",
         ] {
             assert!(reaches_hidden(command), "{command}");
         }

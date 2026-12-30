@@ -13,6 +13,8 @@ use super::web_page;
 /// How many pages one search brings. More of them cost the same, and a small
 /// model reads no more.
 const HITS: usize = 6;
+/// More than any answer to a search has.
+const MOST_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Who searches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,9 +178,7 @@ fn answer(ask: reqwest::blocking::RequestBuilder) -> Result<Value, Trouble> {
     let away = |e: reqwest::Error| Trouble::Unreachable(e.without_url().to_string());
     let answer = ask.send().map_err(away)?;
     match answer.status().as_u16() {
-        200 => answer
-            .json()
-            .map_err(|e| Trouble::Other(e.without_url().to_string())),
+        200 => web_page::json_of(answer, MOST_BYTES).map_err(Trouble::Other),
         401 | 403 => Err(Trouble::WrongKey),
         // Brave says this to a key that it can't read, too.
         422 => Err(match answer.text().unwrap_or_default() {

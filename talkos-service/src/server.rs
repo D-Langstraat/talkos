@@ -617,7 +617,12 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
                 let mut on_progress = |progress| {
                     gone |= gone || send(&FromService::Progress(progress)).is_err();
                 };
+                // What is said there is for one window, and "copy this chat"
+                // from another one would give it all away.
+                let private = assistant.status().private;
+                let elsewhere = private && !shared.may_see(true, who);
                 let reply = match &request {
+                    _ if elsewhere => Reply::sorry(t!("private_chat.is_elsewhere")),
                     ToService::Secret(secret) => {
                         assistant.handle_secret(&mut session, secret, &mut on_progress)
                     }

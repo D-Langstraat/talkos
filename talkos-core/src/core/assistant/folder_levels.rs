@@ -12,6 +12,7 @@ use crate::core::exec::lexer;
 use crate::core::exec::lock;
 use crate::core::exec::plan::Plan;
 use crate::core::exec::safety::Risk;
+use crate::core::files::find::{self, Hit, Query};
 use crate::core::paths;
 use crate::core::settings::{May, Settings};
 use crate::t;
@@ -259,6 +260,43 @@ impl Assistant {
             })
     }
 
+    /// What he read in a folder that is closed now, or taken off, goes. When
+    /// that fails it is tried again with the next question and the next start.
+    pub(super) fn drop_what_is_closed(&mut self) -> Result<(), String> {
+        self.brain.forget_answers();
+        if self.parts.files.is_none() {
+            return Ok(());
+        }
+        let dropped = self.update_files().and_then(|_| {
+            self.parts
+                .files
+                .as_ref()
+                .map_or(Ok(()), |index| index.wipe())
+        });
+        if dropped.is_err() {
+            self.has_to_read = true;
+        }
+        dropped
+    }
+
+    /// The folders that he stays out of.
+    pub(super) fn closed_ones(&self) -> Vec<PathBuf> {
+        levels(&self.settings, &where_it_is(&self.parts.home))
+            .into_iter()
+            .filter(|(_, may)| *may == May::Never)
+            .map(|(folder, _)| folder)
+            .collect()
+    }
+
+    /// Files by name, and none that lies in a closed folder.
+    pub(super) fn files_in(&self, root: &Path, query: &Query, limit: usize) -> Vec<Hit> {
+        self.first_files_in(root, std::slice::from_ref(query), limit)
+    }
+
+    pub(super) fn first_files_in(&self, root: &Path, all: &[Query], limit: usize) -> Vec<Hit> {
+        find::first_outside(root, all, limit, &self.closed_ones())
+    }
+
     /// What to say instead, when this would change something where he may not.
     pub(super) fn kept_out(&self, session: &Session, plan: &Plan) -> Option<Reply> {
         if plan.typed || plan.by_enter {
@@ -344,7 +382,7 @@ impl Assistant {
             let said = wish.folder;
             return Reply::missed(t!("engine.i_cant_find_a_folder_called_2", said = said));
         };
-        if path == self.parts.home || self.parts.home.starts_with(&path) {
+        if self.is_the_whole_home(&path) {
             return Reply::sorry(t!("engine.thats_your_whole_home_folder_pick"));
         }
         if self.is_the_private_one(&path) {
@@ -355,6 +393,7 @@ impl Assistant {
             .file_name()
             .map_or(shown.clone(), |name| name.to_string_lossy().into_owned());
         let was_read = self.settings.files.indexed_folders.contains(&shown);
+        let mut goes = false;
         match wish.may {
             May::Never if was_read => {
                 let gone = self.forget_folder_at(&shown);
@@ -362,7 +401,9 @@ impl Assistant {
                     return gone;
                 }
             }
-            May::Never => {}
+            // One around it may be read, and with it what is in here. That
+            // goes at once, and not with the next look.
+            May::Never => goes = true,
             _ if was_read => {}
             may => {
                 if let Err(reply) = self.put_on_the_list(&path, may) {
@@ -378,6 +419,11 @@ impl Assistant {
                 None => self.settings.files.may.remove(&shown),
             };
             return Reply::sorry(t!("engine.i_couldnt_save_that", e = e));
+        }
+        if goes {
+            if let Err(e) = self.drop_what_is_closed() {
+                return Reply::sorry(t!("engine.i_couldnt_drop_what_i_had", e = e));
+            }
         }
         let holds = self.hold_to_the_levels();
         let mut says = match wish.may {

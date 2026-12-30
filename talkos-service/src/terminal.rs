@@ -128,6 +128,7 @@ fn start_bash(stdin: RawFd, word: &str) -> Option<(Child, File)> {
     let mut bash = Command::new("bash");
     bash.arg("-i")
         .env("TALKOS_FEED", word)
+        .env_remove(talkos_core::core::keys::IN_THE_ENVIRONMENT)
         .stdin(inside.try_clone().ok()?)
         .stdout(inside.try_clone().ok()?)
         .stderr(inside);

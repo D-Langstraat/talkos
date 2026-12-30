@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use talkos_core::core::assistant::self_repair::is_left_behind;
 use talkos_core::core::assistant::{folder_levels, self_test};
 use talkos_core::core::exec::{keeper, lock};
 use talkos_core::core::paths;
@@ -66,6 +67,11 @@ fn switch_to_changed_version(changed: &Path) {
     let marker = trial_marker(changed);
     let is_it = std::env::current_exe().is_ok_and(|me| me == *changed);
     if is_it || !changed.is_file() {
+        return;
+    }
+    if is_left_behind(changed) {
+        eprintln!("talkosd: a newer version was installed, so the changed one rests");
+        let _ = std::fs::rename(changed, changed.with_extension("before-the-update"));
         return;
     }
     if marker.exists() {

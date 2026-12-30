@@ -32,6 +32,7 @@ use super::pictures::{self, WIDE_HERE, WIDE_THERE};
 use super::read_here;
 use super::reply::{Choice, FromWhere, InSight, Progress, Reply};
 use super::said_at::by_the_clock;
+use super::save_it;
 use super::shortcuts::Wish;
 use super::thinking;
 use super::{shape, temper, work};
@@ -40,7 +41,9 @@ use crate::core::calc::stats::{Cant, Like};
 use crate::core::calc::steps;
 use crate::core::calc::typed::{self, Wanted};
 use crate::core::desktop::preferences;
+use crate::core::exec::consent::Asking;
 use crate::core::exec::journal::redact;
+use crate::core::exec::lock;
 use crate::core::exec::runner::stopping;
 use crate::core::paths;
 use crate::core::settings::{LookUp, Thinking};
@@ -53,31 +56,34 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const THIS_COMPUTER: &str = "this_computer";
-const DO_IT: &str = "do_it";
-const TERMINAL: &str = "terminal";
+pub(super) const DO_IT: &str = "do_it";
+pub(super) const TERMINAL: &str = "terminal";
 const OPEN: &str = "open";
 const CHANGE_SETTING: &str = "change_setting";
 const MAKE_FILE: &str = "make_file";
 const CHANGE_FILE: &str = "change_file";
-const READ_FILE: &str = "read_file";
-/// What these hand back is something of this computer.
-const LOOKS_HERE: &[&str] = &[
-    THIS_COMPUTER,
-    TERMINAL,
-    DO_IT,
-    OPEN,
-    CHANGE_SETTING,
-    CHANGE_FILE,
-    READ_FILE,
-];
-/// What these hand back somebody else may have written. It is something to
-/// read and no order.
-const BRINGS_A_TEXT: &[&str] = &[
-    READ_FILE,
-    "search_files",
+pub(super) const READ_FILE: &str = "read_file";
+/// What these hand back is nothing of this computer, or has a word of its own
+/// on what goes along. Everything else is, also what is added later.
+const NOT_FROM_HERE: &[&str] = &[
+    "calculate",
+    "statistics",
+    "offer_a_button",
+    "ubuntu_help",
+    "what_paco_can_do",
     "look_at_picture",
+    MAKE_FILE,
     from_pages::LOOK,
+    old_talk::SEARCH,
+    old_talk::REMEMBER,
 ];
+
+fn looks_here(name: &str) -> bool {
+    !NOT_FROM_HERE.contains(&name)
+}
+
+/// In letters.
+const MOST_ON_A_BUTTON: usize = 48;
 /// Whoever calls these learns nothing about this computer, only whether it
 /// went well. So nobody is asked before them.
 const TELLS_NOTHING: &[&str] = &[
@@ -847,6 +853,15 @@ impl Assistant {
         if make::is_no_name(&name) || name.contains('/') {
             return Err(t!("tools.no_file_name").to_string());
         }
+        // Programs read their settings there, and start what stands there. In
+        // the terminal it is seen what that would do.
+        if super::hidden_places::reaches_hidden(&[&folder, "/", &name].concat()) {
+            return Err(t!("tools.a_hidden_place").to_string());
+        }
+        // The terminal shows what it is about to do, and waits.
+        if self.settings.commands.ask == Asking::More {
+            return Err(t!("tools.they_see_it_first").to_string());
+        }
         let mut content = input["content"].as_str().unwrap_or_default().to_string();
         if content.contains(THEIR_NAME) {
             let Some(theirs) = self.learned.name() else {
@@ -949,18 +964,6 @@ impl Assistant {
         })
     }
 
-    /// It stays in front of the model for as long as this chat goes on.
-    pub(super) fn others_were_read(&mut self) {
-        self.others_words_in = Some(self.conversation);
-        if let Some(job) = &mut self.open_job {
-            job.reads_a_text();
-        }
-    }
-
-    pub(super) fn others_words_stand_here(&self) -> bool {
-        self.others_words_in == Some(self.conversation)
-    }
-
     /// What stands in a file, whatever program wrote it.
     fn read_a_file(&mut self, session: &mut Session, input: &Value) -> Ran {
         let path = self.may_look_into(session, &path_in(input, "path")?)?;
@@ -1015,6 +1018,20 @@ impl Assistant {
         if goes_along::only_they_can(&order) {
             return Err(t!("old_talk.only_they_can").to_string());
         }
+        // Bash has a way of its own, with a look at what it does. Here it would
+        // pass for something that they typed.
+        if matches!(
+            super::understand::understand(&order),
+            Some(Intent::Command(_))
+        ) {
+            return Err(t!("tools.that_is_bash").to_string());
+        }
+        if self.is_for_them_to_say(&order) {
+            return Ok(Found {
+                asks: Some(Box::new(self.ask_whether(&order, order.clone()))),
+                ..Found::default()
+            });
+        }
         // What their words mean is theirs to say. A page or a file may ask for
         // it as well, so somebody else's phrase is put to them.
         if let Some(Wish::Make(words, _)) = self.wants_a_shortcut(&order) {
@@ -1025,7 +1042,10 @@ impl Assistant {
                 });
             }
         }
-        if !self.may_do && self.knows_the_order(&order) && !super::nearest::only_looks(&order) {
+        if !self.may_do
+            && self.knows_the_order(&order)
+            && !super::nearest::only_looks(&order.to_lowercase())
+        {
             if !std::mem::replace(&mut self.insists, true) {
                 return Err(t!("tools.nobody_said_so").to_string());
             }
@@ -1036,8 +1056,27 @@ impl Assistant {
         }
         let was = std::mem::take(&mut self.may_do);
         let this_chat = self.conversation;
+        // They want to see each change first, and this one makes a file.
+        let wants_to_see = self.settings.commands.ask == Asking::More;
+        if wants_to_see
+            && matches!(
+                save_it::understand(&order),
+                Some(save_it::Wish::Copy { .. })
+            )
+        {
+            self.may_do = was;
+            return Ok(Found {
+                asks: Some(Box::new(self.ask_whether(&order, order.clone()))),
+                ..Found::default()
+            });
+        }
         let mut reply = match self.knows_the_order(&order) {
-            true => self.as_settled(session, &order, &mut |_| {}),
+            true => {
+                self.by_an_ai = true;
+                let reply = self.as_settled(session, &order, &mut |_| {});
+                self.by_an_ai = false;
+                reply
+            }
             false => {
                 self.may_do = was;
                 let near = self.orders_near(&order);
@@ -1109,29 +1148,20 @@ impl Assistant {
         own.unwrap_or(order)
     }
 
-    /// These words stand in something that they typed in this chat.
-    fn they_said(&self, words: &str) -> bool {
-        let only_words = |text: &str| {
-            let low = text.to_lowercase();
-            let all: Vec<&str> = low
-                .split(|c: char| !c.is_alphanumeric())
-                .filter(|word| !word.is_empty())
-                .collect();
-            [" ", &all.join(" "), " "].concat()
-        };
-        let wanted = only_words(words);
-        let has = |said: &str| only_words(said).contains(&wanted);
-        let before = self.turns.iter().filter(|turn| turn.role == "user");
-        self.was_read.as_deref().is_some_and(has) || before.map(|turn| turn.text.as_str()).any(has)
-    }
-
     /// Only what somebody could say here too, and it waits for a press.
     fn offer_a_button(&mut self, _: &mut Session, input: &Value) -> Ran {
         let order = text_in(input, "order")?;
-        let label = text_in(input, "label").unwrap_or_else(|_| order.clone());
         if goes_along::only_they_can(&order) {
             return Err(t!("old_talk.only_they_can").to_string());
         }
+        // What changes something says so itself, whatever it was to be called.
+        let label = match super::nearest::only_looks(&order.to_lowercase()) {
+            true => text_in(input, "label").unwrap_or_else(|_| order.clone()),
+            false if order.chars().count() > MOST_ON_A_BUTTON => {
+                return Err(t!("tools.too_long_for_a_button").to_string())
+            }
+            false => super::asking::as_he_asks(&order),
+        };
         if !self.knows_the_order(&order)
             || super::nearest::only_looks(&order) && order.contains('?')
         {
@@ -1139,7 +1169,7 @@ impl Assistant {
             return Err(t!("tools.no_such_order", near = near));
         }
         Ok(Found {
-            offers: vec![Choice::new(shorten(&label, 40), order)],
+            offers: vec![Choice::new(shorten(&label, MOST_ON_A_BUTTON), order)],
             ..Found::facts(t!("tools.the_button_is_there"))
         })
     }
@@ -1210,6 +1240,20 @@ impl Assistant {
         extra.push_str(&known);
         // What lies here is for after their yes, when they want to be asked.
         let waits = !here && self.brain.waits_for_a_yes();
+        // The model here reads the whole chat. When it gives up, only what may
+        // go does, as if the cloud had been asked from the start.
+        let there = here && self.brain.cloud.is_some();
+        let out = match there {
+            true => {
+                let mut extra = extra.clone();
+                if !self.brain.waits_for_a_yes() {
+                    extra.push_str(&self.where_it_lies());
+                    extra.push_str(facts);
+                }
+                self.history_there(&self.who_he_is(), &extra, text)
+            }
+            false => Vec::new(),
+        };
         if !waits {
             extra.push_str(&self.where_it_lies());
             extra.push_str(facts);
@@ -1255,11 +1299,7 @@ impl Assistant {
             if pictures {
                 goes.push(Personal(t!("tools.pictures_go").into()));
             }
-            if !waits
-                && used
-                    .iter()
-                    .any(|one| LOOKS_HERE.contains(&one.name.as_str()))
-            {
+            if !waits && used.iter().any(|one| looks_here(&one.name)) {
                 goes.push(Personal(t!("goes_along.looked_up").into()));
             }
             let of_theirs = used.iter().any(|one| one.name == old_talk::SEARCH);
@@ -1267,6 +1307,10 @@ impl Assistant {
                 goes.push(Personal(t!("old_talk.goes").into()));
             }
             let question = Question {
+                out: there.then(|| {
+                    let since = messages.iter().skip(begins + 1).cloned();
+                    out.iter().cloned().chain(since).collect()
+                }),
                 messages: messages.clone(),
                 tools: tools.clone(),
                 max_tokens: here.then_some(read_here::LONGEST),
@@ -1416,7 +1460,7 @@ impl Assistant {
                 };
                 let result = match here {
                     true => read_here::cut(result),
-                    false if waits && LOOKS_HERE.contains(&call.name.as_str()) => match went_well {
+                    false if waits && looks_here(&call.name) => match went_well {
                         true => t!("goes_along.it_did").to_string(),
                         false => t!("goes_along.it_didnt").to_string(),
                     },
@@ -1490,6 +1534,11 @@ impl Assistant {
         reply.choices.extend(offers);
         if let Some(job) = self.open_job.take() {
             reply = self.with_the_job(&job, reply);
+            // Said once, and only where the lock belongs to TalkOS here.
+            let lock_is_off = lock::is_installed() && !lock::holds();
+            if lock_is_off && !std::mem::replace(&mut self.told_of_the_lock, true) {
+                reply.text = [&reply.text, t!("folder_levels.lock_is_off")].join("\n\n");
+            }
         }
         self.old_talk.written_there = reply.ok && !here;
         reply.used = used;
@@ -1617,7 +1666,7 @@ impl Assistant {
         let was = self.as_it_is();
         let mut ran = (skill.run)(self, session, &call.input);
         // Here and nowhere else, so that no skill is forgotten.
-        if ran.is_ok() && BRINGS_A_TEXT.contains(&call.name.as_str()) {
+        if ran.is_ok() && super::others_words::brings_them(&call.name, &call.input) {
             self.others_were_read();
         }
         // What they typed is their own word, and this isn't.
@@ -1653,11 +1702,28 @@ impl Assistant {
     /// the pictures. The oldest go first when it gets too long, and the newest
     /// always stay, word for word.
     fn one_history(&self, system: &str, extra: &str, text: &str) -> Vec<LlmChatMessage> {
-        let mut messages = vec![LlmChatMessage::new("system", system)];
-        messages.extend(match self.has_tools_here() {
+        let before = match self.has_tools_here() {
             true => self.chat_here(system, tokens(extra) + tokens(text)),
             false => self.chat_there(system, extra, text),
-        });
+        };
+        self.with_what_they_say(system, before, extra, text)
+    }
+
+    /// The same for the cloud, also where the model here answers first.
+    fn history_there(&self, system: &str, extra: &str, text: &str) -> Vec<LlmChatMessage> {
+        let before = self.chat_there(system, extra, text);
+        self.with_what_they_say(system, before, extra, text)
+    }
+
+    fn with_what_they_say(
+        &self,
+        system: &str,
+        before: Vec<LlmChatMessage>,
+        extra: &str,
+        text: &str,
+    ) -> Vec<LlmChatMessage> {
+        let mut messages = vec![LlmChatMessage::new("system", system)];
+        messages.extend(before);
         let mut last =
             LlmChatMessage::new("user", t!("tools.now_they_say", extra = extra, text = text));
         let newest = self.turns.last().filter(|turn| turn.role == "user");

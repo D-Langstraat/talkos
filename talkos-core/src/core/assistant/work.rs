@@ -566,11 +566,32 @@ fn can_come_back(reason: &str, cwd: &Path) -> bool {
         || reason == t!("safety.it_takes_empty_folders")
 }
 
-/// It only shows which files there are, and nothing that is in them.
-fn only_lists(command: &str) -> bool {
+/// It only shows which files there are and how this computer is set, and
+/// nothing that somebody else could have written.
+pub(super) fn only_lists(command: &str) -> bool {
     const LISTS: &[&str] = &[
-        "cd", "date", "df", "du", "file", "find", "free", "ls", "pwd", "stat", "test", "tree",
-        "which", "wc",
+        "arch",
+        "cd",
+        "date",
+        "df",
+        "du",
+        "file",
+        "find",
+        "free",
+        "gsettings",
+        "id",
+        "ls",
+        "lscpu",
+        "nproc",
+        "pwd",
+        "stat",
+        "test",
+        "tree",
+        "uname",
+        "uptime",
+        "wc",
+        "which",
+        "whoami",
     ];
     const STARTS: &[&str] = &["-exec", "-execdir", "-ok", "-okdir"];
     // What isn't sure to list only has read something.
@@ -591,7 +612,7 @@ fn only_lists(command: &str) -> bool {
 }
 
 /// Changes files, and says nothing but their names.
-fn only_names(command: &str) -> bool {
+pub(super) fn only_names(command: &str) -> bool {
     const QUIET: &[&str] = &["mkdir", "rmdir", "touch", "cp", "mv", "rm", "ln", "chmod"];
     lexer::parse(command).is_ok_and(|script| {
         script.substitutions.is_empty()
@@ -784,11 +805,19 @@ impl Assistant {
             job.turned_down = None;
             return Step::Went;
         }
-        let rating = plan.assess();
+        let mut rating = plan.assess();
         if rating.is_forbidden() {
             return Step::no(t!("work.the_next_step_it_came_up"), command);
         }
-        match self.tried_as_a_look(session, job, &plan, &rating) {
+        // A name that is looked up is told to others, and it can be made up
+        // from what was read.
+        let others = self.others_words_stand_here();
+        let tells = others && self.tells_a_strange_name(&command) && !job.allowed.covers(&command);
+        let looked = match tells {
+            true => Looked::Untried,
+            false => self.tried_as_a_look(session, job, &plan, &rating),
+        };
+        match looked {
             Looked::Only(outcome) => {
                 let kept = self.keep_what_came(session, job, &plan, Some(outcome), progress);
                 debug_assert!(kept.is_ok(), "a look needs no copy");
@@ -801,7 +830,9 @@ impl Assistant {
                 job.turned_down = None;
                 return Step::Went;
             }
-            _ => {}
+            // Read, and not seen. So it is asked about like all that nobody
+            // knows.
+            _ => rating.is_only_read(),
         }
         // Only what can lose something is worth a question, once they said
         // to do it: data, money, a way in, or work that is running. What this
@@ -809,7 +840,11 @@ impl Assistant {
         let weighed = self.what_counts(session, job, &command);
         let weight = match weighed == command {
             true => rating.clone(),
-            false => assess(&weighed),
+            false => {
+                let mut rest = assess(&weighed);
+                rest.is_only_read();
+                rest
+            }
         };
         let only_asked = job.is_question && weight.risk > Risk::ReadOnly;
         let insists = std::mem::replace(&mut job.insists, only_asked);
@@ -856,7 +891,7 @@ impl Assistant {
         };
         // Once it has read what somebody wrote, no approval counts any
         // more. The names of files are no text to follow.
-        let read_something = job.has_read;
+        let read_something = job.has_read || others && weight.leaves;
         let cover = self.cover(session, &plan, &rating);
         plan.leans_on_a_copy = cover == Cover::Copy;
         let approved =
@@ -872,7 +907,7 @@ impl Assistant {
             }
         };
         let loses_nothing = asking != Asking::More
-            && (!read_something && !self.others_words_stand_here() || !reaches_hidden(&command))
+            && (!read_something && !others || !reaches_hidden(&command))
             && !plan.own_idea
             && !weight.sudo
             && !weight.leaves
@@ -890,7 +925,8 @@ impl Assistant {
             && !rating.is_destructive()
             && only_about_files(&rating)
             && cover.is_safe();
-        let ask = only_asked && !only_unsure && !job.allowed.covers(&command)
+        let ask = tells
+            || only_asked && !only_unsure && !job.allowed.covers(&command)
             || must_ask(&command, &rating, Author::Paco, asking, &job.allowed)
                 && !approved
                 && !loses_nothing
@@ -926,6 +962,8 @@ impl Assistant {
                     &t!("work.it_gets_one_from", host = one.host)
                 } else if let Some(one) = there.first() {
                     &t!("work.it_only_reads_there", host = one.host)
+                } else if tells {
+                    t!("work.the_name_goes_out")
                 } else if rating.sudo && rating.risk == Risk::ReadOnly {
                     t!("work.it_only_looks_but_it_needs")
                 } else if !brings.is_empty() {
@@ -1584,6 +1622,7 @@ mod tests {
             "find . -name '*.pdf' -size +1M",
             "du -sh *",
             "stat a.txt",
+            "gsettings get org.gnome.desktop.interface color-scheme",
         ] {
             assert!(only_lists(lists), "{lists}");
         }
@@ -1596,6 +1635,8 @@ mod tests {
             "date --file=notes.txt",
             "wc --files0-from=notes.txt",
             "ls $(cat notes.txt)",
+            "gsettings monitor org.gnome.desktop.interface",
+            "gsettings set org.gnome.desktop.interface font-name Ada",
             "cat a.txt",
         ] {
             assert!(!only_lists(reads), "{reads}");

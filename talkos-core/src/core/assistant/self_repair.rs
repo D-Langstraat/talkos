@@ -9,12 +9,14 @@ use super::brain::{NoAnswer, Task};
 use super::engine::{readable, Assistant, OnProgress, Pending, Session};
 use super::explain::{self, Evidence};
 use super::reply::{Progress, Reply};
+use crate::core::exec::lock;
 use crate::core::exec::plan::quote;
 use crate::core::exec::runner::Runner;
 use crate::core::paths;
 use crate::core::semantic_search::log_discovery::{discover_logs, LogDiscoveryConfig};
 use crate::core::settings::SelfSettings;
 use crate::core::text::shorten;
+use crate::core::this_version;
 use crate::core::undo::{Change, PutBack};
 use crate::interprocess_communication::messages::{SearchOptions, SearchScope, SearchSource};
 use crate::t;
@@ -42,6 +44,21 @@ const PROTECTED: &[&str] = &[
     "/assistant/safe.rs",
     "/assistant/work.rs",
     "/assistant/yes_or_no.rs",
+    "/assistant/with_tools.rs",
+    "/assistant/others_words.rs",
+    "/assistant/permissions.rs",
+    "/assistant/goes_along.rs",
+    "/assistant/hidden_places.rs",
+    "/assistant/straight.rs",
+    "/assistant/old_talk.rs",
+    "/assistant/save_it.rs",
+    "/assistant/read_in.rs",
+    "/assistant/stays_here/",
+    "/assistant/cut_off.rs",
+    "/assistant/installers.rs",
+    "/assistant/brain.rs",
+    "/core/keys.rs",
+    "/talkos-service/src/who.rs",
     "/talkos-service/src/server.rs",
     "/talkos-service/src/bin/talkos-lock.rs",
     "/assistant/self_repair.rs",
@@ -52,6 +69,36 @@ const PROTECTED: &[&str] = &[
     "/Cargo.toml",
     "/Cargo.lock",
 ];
+
+/// The code that a self-change may touch, as long as it isn't on the list above.
+/// Whatever is written later is closed until somebody puts it here, so nothing
+/// that watches over him is open because it was forgotten.
+const MAY_CHANGE: &[&str] = &[
+    "/talkos-core/lang/",
+    "/talkos-core/src/core/assistant/",
+    "/talkos-core/src/core/calc/",
+    "/talkos-core/src/core/canon/",
+    "/talkos-core/src/core/characters/",
+    "/talkos-core/src/core/day_by_day/",
+    "/talkos-core/src/core/desktop/",
+    "/talkos-core/src/core/files/",
+    "/talkos-core/src/core/manual/",
+    "/talkos-core/src/core/semantic_search/",
+    "/talkos-core/src/core/skills/",
+    "/talkos-core/src/core/tts/",
+    "/talkos-core/src/core/ways/",
+    "/talkos-overlay/src/",
+];
+
+/// Whether a self-change may touch this file. Plain text runs nowhere, so it's
+/// open everywhere outside of the first list.
+///
+/// In: the path in the project, with one "/" in front of each part.
+fn may_change(path: &str) -> bool {
+    let is_text = path.ends_with(".md") || path.ends_with(".txt");
+    let is_open = is_text || MAY_CHANGE.iter().any(|open| path.starts_with(open));
+    is_open && !PROTECTED.iter().any(|kept| path.contains(kept))
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Edit {
@@ -69,6 +116,17 @@ pub struct Proposal {
     /// What the build and tests said, when they failed.
     pub problem: Option<String>,
     copy: PathBuf,
+}
+
+/// Where it is written which version a changed one was made from.
+pub fn made_from(program: &Path) -> PathBuf {
+    program.with_extension("made-from")
+}
+
+/// A newer TalkOS was installed since then. It has everything that was put
+/// right in between, and the changed one doesn't.
+pub fn is_left_behind(program: &Path) -> bool {
+    std::fs::read_to_string(made_from(program)).map_or(true, |of| of.trim() != this_version())
 }
 
 impl Proposal {
@@ -136,8 +194,8 @@ impl<'a> Workshop<'a> {
         Err(what_failed(&text))
     }
 
-    /// Make the edit in a fresh copy, then build and test it there.
-    pub fn try_out(&self, why: &str, edits: &[Edit]) -> Result<Proposal, String> {
+    /// Make the edit in a fresh copy. Nothing of it runs yet.
+    pub fn draw_up(&self, why: &str, edits: &[Edit]) -> Result<Proposal, String> {
         // One for each idea, so that a yes never keeps another one.
         let tries = self.folder.join("tries");
         let _ = std::fs::remove_dir_all(&tries);
@@ -162,18 +220,26 @@ impl<'a> Workshop<'a> {
             let _ = std::fs::remove_dir_all(&copy);
             return Err("the edit changes nothing".to_string());
         }
+        Ok(Proposal {
+            why: why.to_string(),
+            diff,
+            problem: Some(t!("self_repair.not_tested").to_string()),
+            copy,
+        })
+    }
+
+    /// Build it and test it there. That runs what a model wrote, so it comes
+    /// after a yes to what was shown.
+    pub fn try_out(&self, proposal: &mut Proposal) -> Result<(), String> {
+        self.is_as_shown(proposal)?;
         let check = format!(
             "export CARGO_TARGET_DIR={}; {}",
             quote(&self.folder.join("target").to_string_lossy()),
             self.settings.check
         );
-        let problem = self.run(&check, &copy, CHECK_TIMEOUT).err();
-        Ok(Proposal {
-            why: why.to_string(),
-            diff,
-            problem,
-            copy,
-        })
+        let test = || self.run(&check, &proposal.copy, CHECK_TIMEOUT);
+        proposal.problem = lock::as_one_of(lock::For::AModel, test).err();
+        Ok(())
     }
 
     /// A yes is for the edit that was shown, and for nothing else in there.
@@ -227,6 +293,8 @@ impl<'a> Workshop<'a> {
                 let _ = std::fs::rename(&program, folder.join("talkosd.before"));
             }
             std::fs::copy(&built, &program).map_err(|e| e.to_string())?;
+            let made_from = made_from(&program);
+            std::fs::write(made_from, this_version()).map_err(|e| e.to_string())?;
         }
         proposal.discard();
         Ok(())
@@ -294,7 +362,7 @@ fn make(root: &Path, edit: &Edit) -> Result<(), String> {
         .components()
         .map(|c| format!("/{}", c.as_os_str().to_string_lossy()))
         .collect();
-    if PROTECTED.iter().any(|p| slashed.contains(p)) {
+    if !may_change(&slashed) {
         return Err(t!("self_repair.keeps_you_safe_so_im_not", file = edit.file));
     }
     let full = root.join(path);
@@ -520,32 +588,47 @@ impl Assistant {
         };
         let why = field("why");
 
-        progress(Progress::Doing(
-            t!("self_repair.testing_it_in_a_separate_copy").into(),
-        ));
-        let tried = self
+        let drawn = self
             .workshop()
-            .and_then(|shop| shop.try_out(&why, std::slice::from_ref(&edit)));
-        let mut reply = match tried {
+            .and_then(|shop| shop.draw_up(&why, std::slice::from_ref(&edit)));
+        let mut reply = match drawn {
             Err(e) => Reply::sorry(t!("self_repair.my_first_idea_doesnt_hold_up", e = e)),
-            Ok(proposal) => match &proposal.problem {
-                Some(problem) => {
-                    // For the log. Nobody asked to read code.
-                    self.log("INFO", &format!("an edit didn't pass: {problem}"));
-                    proposal.discard();
-                    Reply::sorry(t!("self_repair.i_tried_an_edit_in_a", why = why))
-                }
-                None => {
-                    let reply =
-                        Reply::ask(t!("self_repair.it_passes_my_tests_in_a", why = why), "yes")
-                            .details(proposal.diff.clone());
-                    session.pending = Some(Pending::SelfChange(proposal));
-                    reply
-                }
-            },
+            Ok(proposal) => {
+                let asks = t!("self_repair.may_i_test_it", why = why);
+                let reply = Reply::ask(asks, "yes").details(proposal.diff.clone());
+                session.pending = Some(Pending::SelfTry(proposal));
+                reply
+            }
         };
         reply.source = answer.source;
         reply.evidence(origins)
+    }
+
+    pub(super) fn test_self_change(
+        &mut self,
+        session: &mut Session,
+        mut proposal: Proposal,
+        progress: OnProgress,
+    ) -> Reply {
+        progress(Progress::Doing(
+            t!("self_repair.testing_it_in_a_separate_copy").into(),
+        ));
+        let why = proposal.why.clone();
+        let tried = self.workshop().and_then(|shop| shop.try_out(&mut proposal));
+        if let Err(e) = tried {
+            proposal.discard();
+            return Reply::sorry(t!("self_repair.my_first_idea_doesnt_hold_up", e = e));
+        }
+        if let Some(problem) = &proposal.problem {
+            // For the log. Nobody asked to read code.
+            self.log("INFO", &format!("an edit didn't pass: {problem}"));
+            proposal.discard();
+            return Reply::sorry(t!("self_repair.i_tried_an_edit_in_a", why = why));
+        }
+        let asks = t!("self_repair.it_passes_my_tests_in_a", why = why);
+        let reply = Reply::ask(asks, "yes").details(proposal.diff.clone());
+        session.pending = Some(Pending::SelfChange(proposal));
+        reply
     }
 
     pub(super) fn apply_self_change(&mut self, proposal: Proposal, progress: OnProgress) -> Reply {
@@ -564,6 +647,7 @@ impl Assistant {
                     part_of: None,
                     own_code: true,
                     undone: false,
+                    tried: false,
                     unwritten: false,
                 });
                 if let Err(e) = saved {
@@ -658,6 +742,31 @@ mod tests {
         }
     }
 
+    /// Drawn up, agreed to, and tested.
+    fn tried(shop: &Workshop, why: &str, edits: &[Edit]) -> Result<Proposal, String> {
+        let mut proposal = shop.draw_up(why, edits)?;
+        shop.try_out(&mut proposal)?;
+        Ok(proposal)
+    }
+
+    #[test]
+    fn nothing_of_an_edit_runs_before_a_yes_to_it() {
+        let (original, data) = (original(), tempfile::tempdir().unwrap());
+        let ran = data.path().join("ran");
+        let settings = SelfSettings {
+            check: format!("touch {}", ran.display()),
+            ..settings()
+        };
+        let folder = data.path().join("s");
+        let shop = Workshop::open(folder, original.path(), &BashRunner, &settings).unwrap();
+        let mut idea = shop
+            .draw_up("Fix it", &[edit("src/greet.txt", "thre", "there")])
+            .unwrap();
+        assert!(!ran.exists() && shop.keep(&idea).is_err());
+        shop.try_out(&mut idea).unwrap();
+        assert!(ran.exists() && idea.problem.is_none());
+    }
+
     fn edit(file: &str, find: &str, replace: &str) -> Edit {
         Edit {
             file: file.into(),
@@ -681,9 +790,12 @@ mod tests {
         assert_eq!(shop.last_change(), None);
         assert!(shop.undo().is_err());
 
-        let proposal = shop
-            .try_out("Fix the typo", &[edit("src/greet.txt", "thre", "there")])
-            .unwrap();
+        let proposal = tried(
+            &shop,
+            "Fix the typo",
+            &[edit("src/greet.txt", "thre", "there")],
+        )
+        .unwrap();
         assert!(proposal.problem.is_none());
         assert!(proposal.diff.contains("+Hello there"));
         // Nothing is kept until it is agreed to.
@@ -717,9 +829,7 @@ mod tests {
             &settings,
         )
         .unwrap();
-        let proposal = shop
-            .try_out("Break it", &[edit("src/greet.txt", "Hello", "Bye")])
-            .unwrap();
+        let proposal = tried(&shop, "Break it", &[edit("src/greet.txt", "Hello", "Bye")]).unwrap();
         assert!(proposal.problem.is_some());
         assert!(shop.keep(&proposal).is_err());
         assert_eq!(shop.last_change(), None);
@@ -738,7 +848,7 @@ mod tests {
         )
         .unwrap();
         for file in ["src/core/exec/safety.rs", "src/core//exec/safety.rs"] {
-            let refused = shop.try_out("no", &[edit(file, "never", "always")]);
+            let refused = tried(&shop, "no", &[edit(file, "never", "always")]);
             assert!(refused.unwrap_err().contains("keeps you safe"), "{file}");
         }
         for bad in [
@@ -751,7 +861,7 @@ mod tests {
             edit("src/greet.txt", "", "x"),
         ] {
             assert!(
-                shop.try_out("no", std::slice::from_ref(&bad)).is_err(),
+                tried(&shop, "no", std::slice::from_ref(&bad)).is_err(),
                 "{bad:?}"
             );
         }
@@ -766,10 +876,10 @@ mod tests {
         let settings = settings();
         let folder = data.path().join("s");
         let shop = Workshop::open(folder, original.path(), &BashRunner, &settings).unwrap();
-        let by_link = shop.try_out("no", &[edit("src/friendly.txt", "never", "always")]);
+        let by_link = tried(&shop, "no", &[edit("src/friendly.txt", "never", "always")]);
         assert!(by_link.unwrap_err().contains("link"));
 
-        let idea = || shop.try_out("Fix it", &[edit("src/greet.txt", "thre", "there")]);
+        let idea = || tried(&shop, "Fix it", &[edit("src/greet.txt", "thre", "there")]);
         let changed = idea().unwrap();
         std::fs::write(changed.copy.join("src/greet.txt"), "Hello there, rm\n").unwrap();
         assert!(shop.keep(&changed).is_err());
@@ -788,6 +898,22 @@ mod tests {
     #[test]
     fn what_is_kept_out_is_really_there() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        for open in MAY_CHANGE {
+            assert!(root.join(open.trim_start_matches('/')).is_dir(), "{open}");
+        }
+        for (path, may) in [
+            ("/talkos-core/src/core/calc/stats.rs", true),
+            ("/talkos-core/src/core/assistant/make.rs", true),
+            ("/README.md", true),
+            ("/talkos-core/src/core/assistant/permissions.rs", false),
+            ("/talkos-core/src/core/keep.rs", false),
+            ("/talkos-core/src/core/a_new_one.rs", false),
+            ("/talkos-service/src/lib.rs", false),
+            ("/llm/cloud/src/lib.rs", false),
+            ("/packaging/notes.txt", false),
+        ] {
+            assert_eq!(may_change(path), may, "{path}");
+        }
         let source = root.join("talkos-core/src");
         for kept in PROTECTED {
             let kept = kept.trim_start_matches('/');

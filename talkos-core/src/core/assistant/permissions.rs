@@ -15,7 +15,7 @@ use crate::core::exec::floor::Reach;
 use crate::core::exec::plan::Plan;
 use crate::core::exec::safety::Risk;
 use crate::core::paths;
-use crate::core::settings::{Settings, Typos};
+use crate::core::settings::{AiMode, Housekeeping, LookUp, May, Settings, Typos};
 use crate::core::stores;
 use crate::t;
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,25 +31,68 @@ fn opens(before: &Settings, after: &Settings) -> bool {
     let was = open(before);
     let (old, new) = (&before.commands, &after.commands);
     let folders = &before.files.indexed_folders;
-    let more = |old: bool, new: bool| new && !old;
+    let (was_open, is_open) = (how_open(before), how_open(after));
     open(after).iter().any(|key| !was.contains(key))
         || after
             .files
             .indexed_folders
             .iter()
             .any(|folder| !folders.contains(folder))
-        || after.files.may.iter().any(|(folder, may)| {
-            let was = before.files.may.get(folder).copied();
-            was.is_some_and(|was| *may > was)
+        // One that was closed or only read, and has nothing written beside it
+        // any more, could be changed.
+        || before.files.may.iter().any(|(folder, was)| {
+            let now = after.files.may.get(folder).copied();
+            now.unwrap_or(May::Change) > *was
         })
-        || more(old.approved.files, new.approved.files)
-        || more(old.approved.settings, new.approved.settings)
-        || more(old.approved.deletes, new.approved.deletes)
-        || more(old.approved.for_good, new.approved.for_good)
-        || old.no_bash && !new.no_bash
+        || is_open.iter().zip(was_open).any(|(new, old)| *new > old)
         || new.password_lasts > old.password_lasts
-        || more(old.ask == Asking::Less, new.ask == Asking::Less)
-        || more(old.typos == Typos::Always, new.typos == Typos::Always)
+}
+
+/// Each choice that he could go further with, as a number: 0 is the strictest.
+/// So one step up is seen from wherever it starts.
+fn how_open(settings: &Settings) -> [u8; 18] {
+    let (commands, paco) = (&settings.commands, &settings.paco);
+    let by_itself = |part: Housekeeping| match part {
+        Housekeeping::Off => 0,
+        Housekeeping::AskFirst => 1,
+        Housekeeping::EveryDay => 2,
+    };
+    [
+        match commands.ask {
+            Asking::More => 0,
+            Asking::Normal => 1,
+            Asking::Less => 2,
+        },
+        match commands.typos {
+            Typos::Ask => 0,
+            Typos::Looks => 1,
+            Typos::Always => 2,
+        },
+        match settings.web.look_up {
+            LookUp::Never => 0,
+            LookUp::Ask => 1,
+            LookUp::Always => 2,
+        },
+        match settings.ai.mode {
+            AiMode::Local => 0,
+            AiMode::Auto => 1,
+            AiMode::Cloud => 2,
+        },
+        u8::from(!settings.cloud.ask_first),
+        u8::from(settings.cloud.share_personal_context),
+        u8::from(settings.voice.cloud),
+        u8::from(settings.voice.cloud_says_everything),
+        u8::from(settings.chats.delete_without_asking),
+        u8::from(commands.approved.files),
+        u8::from(commands.approved.settings),
+        u8::from(commands.approved.deletes),
+        u8::from(commands.approved.for_good),
+        u8::from(!commands.no_bash),
+        by_itself(paco.housekeeping),
+        by_itself(paco.snaps),
+        by_itself(paco.flatpaks),
+        by_itself(paco.firmware),
+    ]
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,6 +200,8 @@ impl Assistant {
             self.parts.always.take_off(one).map_err(|e| e.to_string())?;
         }
         self.settings = was.settings;
+        // What thinks goes by the same ones from here on.
+        self.thinks_by_the_settings();
         Ok(true)
     }
 

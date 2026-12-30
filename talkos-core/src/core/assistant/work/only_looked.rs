@@ -12,7 +12,7 @@ use crate::core::exec::journal::Journal;
 use crate::core::exec::lock;
 use crate::core::exec::plan::{Plan, PlanResult};
 use crate::core::exec::runner::{Looked, Outcome, Reads, Runner};
-use crate::core::exec::safety::Assessment;
+use crate::core::exec::safety::{Assessment, Risk};
 use crate::core::paths;
 
 /// A command that has run already.
@@ -35,7 +35,8 @@ pub(super) fn said_already(
 }
 
 impl Assistant {
-    /// For a command that nobody knows. Whatever is known to change something isn't tried.
+    /// For a command that nobody knows, or that only looks as far as could be
+    /// read in it. Whatever is known to change something isn't tried.
     pub(super) fn tried_as_a_look(
         &self,
         session: &Session,
@@ -46,7 +47,8 @@ impl Assistant {
         let [command] = plan.commands.as_slice() else {
             return Looked::Untried;
         };
-        let is_open = rating.only_unsure && !rating.sudo && !rating.leaves;
+        let reads = rating.risk == Risk::ReadOnly && rating.was_read;
+        let is_open = (rating.only_unsure || reads) && !rating.sudo && !rating.leaves;
         // They have seen this one and said yes, so it runs for good.
         let is_agreed = job.allowed.covers(command) || plan.raised;
         if !is_open || rating.is_destructive() || is_agreed || self.wont_go(session, plan, rating) {

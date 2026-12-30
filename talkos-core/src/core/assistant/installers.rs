@@ -376,6 +376,19 @@ pub(super) fn desktop_part(plan: &Plan) -> Option<Vec<u8>> {
 
 /// The package and version that a plan installs from a file, by the name of
 /// that file.
+/// In a new folder that nobody else can have put something into, and that the
+/// installer may look into.
+fn a_copy_of(file: &Path, name: &str) -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let folder = PathBuf::from(format!("{LINKS}{}", &id[..8]));
+    std::fs::DirBuilder::new().mode(0o755).create(&folder)?;
+    let copy = folder.join(name);
+    std::fs::copy(file, &copy)?;
+    std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o644))?;
+    Ok(copy)
+}
+
 fn put_in_by(plan: &Plan) -> Option<(String, String)> {
     let script = lexer::parse(plan.commands.last()?).ok()?;
     let last = script.commands.last()?;
@@ -660,15 +673,20 @@ impl Assistant {
                 .map(|c| if fits(c) { c } else { '.' })
                 .collect()
         };
-        let folder_for_it = uuid::Uuid::new_v4().simple().to_string();
-        let folder_for_it = format!("{LINKS}{}", &folder_for_it[..8]);
-        let copy = format!(
-            "{folder_for_it}/{}_{}.deb",
-            plain(&one.package),
-            plain(&one.version)
-        );
-        let copy = quote(&copy);
-        let from = quote(&one.path.to_string_lossy());
+        let name = format!("{}_{}.deb", plain(&one.package), plain(&one.version));
+        // It is copied before the question, and what is installed is the copy
+        // that was looked at. The file itself may be another one by then.
+        let copy = match a_copy_of(&one.path, &name) {
+            Ok(copy) => copy,
+            Err(e) => return Reply::sorry(t!("installers.no_copy", e = e)),
+        };
+        let is_the_same = self
+            .read_installer(&copy)
+            .is_some_and(|it| it.package == one.package && it.version == one.version);
+        if !is_the_same {
+            return Reply::sorry(t!("installers.it_changed"));
+        }
+        let copy = quote(&copy.to_string_lossy());
         let summary = match (us, now.is_empty()) {
             (true, _) => t!(
                 "installers.update_me",
@@ -690,28 +708,20 @@ impl Assistant {
                 folder = folder
             ),
         };
-        let commands = vec![
-            format!("mkdir -m 755 {folder_for_it}"),
-            format!("cp -v {from} {copy}"),
-            format!("sudo apt-get install -y {copy}"),
-        ];
-        let mut plan = Plan::new(summary, commands);
+        let mut plan = Plan::new(summary, vec![format!("sudo apt-get install -y {copy}")]);
         plan.show_first = true;
         if us {
             let same = self.look_up(&format!(
-                "dpkg-deb --fsys-tarfile {from} | tar -xO .{DESKTOP_PART} | cmp -s - {DESKTOP_PART}"
+                "dpkg-deb --fsys-tarfile {copy} | tar -xO .{DESKTOP_PART} | cmp -s - {DESKTOP_PART}"
             ));
             self.needs_a_new_sign_in.set(!same.success());
         }
         let mut reply = self.propose(session, plan, progress);
         if reply.asks {
             // It can be installed over, so there is no reason to warn, but a
-            // stranger's file deserves a word.
+            // file deserves a word, whatever it calls itself.
             let text = reply.text.replace(t!("safe.i_cant_undo_this_one"), "");
-            reply.text = match us {
-                true => text,
-                false => [&text, t!("installers.only_if_you_trust_it")].concat(),
-            };
+            reply.text = [&text, t!("installers.only_if_you_trust_it")].concat();
             reply.choices.retain(|choice| choice.say != "always");
         }
         if us && reply.asks {

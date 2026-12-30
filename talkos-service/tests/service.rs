@@ -210,6 +210,8 @@ fn a_changed_version_that_cannot_start_never_locks_the_user_out() {
         .arg(bin.join("talkosd"))
         .status();
     assert!(copied.unwrap().success());
+    let now = talkos_core::core::this_version();
+    std::fs::write(bin.join("talkosd.made-from"), now).unwrap();
     // The first start tries the changed version, which dies.
     let first = service
         .command(env!("CARGO_BIN_EXE_talkosd"))
@@ -220,6 +222,24 @@ fn a_changed_version_that_cannot_start_never_locks_the_user_out() {
     service.run();
     assert!(service.talkos(&["what's 2 plus 2"]).1.contains('4'));
     assert!(bin.join("talkosd.failed").exists());
+}
+
+/// The update has what was put right since, and the changed one doesn't.
+#[test]
+fn a_changed_version_rests_once_a_newer_one_is_installed() {
+    let mut service = Service::start("http://127.0.0.1:9");
+    service.stop();
+    let bin = service.dir.path().join("data/self/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let copied = Command::new("cp")
+        .arg("/bin/false")
+        .arg(bin.join("talkosd"))
+        .status();
+    assert!(copied.unwrap().success());
+    std::fs::write(bin.join("talkosd.made-from"), "0.1.0").unwrap();
+    service.run();
+    assert!(service.talkos(&["what's 2 plus 2"]).1.contains('4'));
+    assert!(bin.join("talkosd.before-the-update").exists());
 }
 
 #[test]
@@ -454,6 +474,23 @@ fn a_restart_does_not_spill_a_private_chat() {
     assert!(found.stdout.is_empty(), "{found:?}");
 }
 
+/// Whoever comes over another line gets nothing of it, whatever they ask for.
+#[test]
+fn a_private_chat_is_only_for_the_window_that_it_is_in() {
+    use talkos_service::client::Client;
+    let service = Service::start("http://127.0.0.1:9");
+    let (mut client, _) = Client::connect(&service.socket(), None).unwrap();
+    client.say("private chat", &mut |_| {}).unwrap();
+    client.say("7311 + 2", &mut |_| {}).unwrap();
+    for asks in ["copy this chat", "show this chat", "end the private chat"] {
+        let (_, said) = service.talkos(&[asks]);
+        assert!(said.contains("another window"), "{asks}: {said}");
+        assert!(!said.contains("7313"), "{asks}: {said}");
+    }
+    let (_, status) = client.say("2 + 3", &mut |_| {}).unwrap();
+    assert!(status.private);
+}
+
 /// A service that was updated under an open window.
 #[test]
 fn an_updated_service_is_noticed_and_said_in_words() {
@@ -553,7 +590,10 @@ const ASKS_LIKE_SUDO: &str = "$ read -rsp '[sudo] password for me: ' p < /dev/tt
 fn a_password_reaches_the_command_and_is_written_nowhere() {
     let service = Service::start("http://127.0.0.1:9");
     let (said, asked) = with_answers(&service, ASKS_LIKE_SUDO, &["xyzzy plugh"]);
-    assert_eq!(asked, ["Your password"], "{said}");
+    assert!(
+        asked[0].contains("isn't Ubuntu's own question"),
+        "{asked:?}"
+    );
     assert!(said.contains("careless: ••••••"), "{said}");
     // A wrong one too: it is often the right one for something else.
     let (said, _) = with_answers(&service, ASKS_LIKE_SUDO, &["frobozz grue"]);

@@ -16,6 +16,9 @@ use std::sync::Mutex;
 
 use crate::off_disk::who_is;
 
+/// The programs of TalkOS that talk to the service.
+const OURS: &[&str] = &["talkos", "talkosd", "talkos-overlay"];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Caller {
     pub pid: i32,
@@ -76,8 +79,14 @@ impl Caller {
         let (Some(there), Some(here)) = (folder(self), folder(me)) else {
             return false;
         };
+        // The folder is /usr/bin, and many programs lie there that do what
+        // anyone tells them, like Python. So the name counts too.
+        let is_one = self.program().is_some_and(|program| {
+            let name = program.file_name().and_then(|name| name.to_str());
+            name.is_some_and(|name| OURS.contains(&name))
+        });
         // The tests lie further down, and only in a build for them.
-        there == here || cfg!(debug_assertions) && there.starts_with(here)
+        there == here && is_one || cfg!(debug_assertions) && there.starts_with(here)
     }
 
     pub fn is_the_desktop(self) -> bool {
@@ -87,10 +96,14 @@ impl Caller {
     }
 
     /// Started by a command that the service runs, however far down, and also
-    /// when it has cut itself loose since.
+    /// when it has cut itself loose since. One that is gone already can't be
+    /// looked at any more, and then nobody knows, so it counts as one of those.
     pub fn comes_from_a_command(self) -> bool {
         let me = std::process::id() as i32;
-        self.pid != me && (is_below(self.pid, me) || is_in_the_service(self.pid))
+        self.pid != me
+            && (started(self.pid).is_none()
+                || is_below(self.pid, me)
+                || is_in_the_service(self.pid))
     }
 }
 
@@ -121,9 +134,13 @@ fn is_below(pid: i32, me: i32) -> bool {
 /// systemd keeps everything that a service has started in the group of that
 /// service, whoever its parent is by now. The service itself is in there too.
 fn is_in_the_service(pid: i32) -> bool {
+    // The very file, not the name: anyone can call a program "talkosd".
+    let me = Caller {
+        pid: std::process::id() as i32,
+    };
     let is_the_service = Caller { pid }
         .program()
-        .is_some_and(|program| program.file_name().is_some_and(|name| name == "talkosd"));
+        .is_some_and(|program| me.program().is_some_and(|mine| mine == program));
     !is_the_service && group(pid).is_some_and(|group| group.ends_with("/talkosd.service"))
 }
 
@@ -165,6 +182,11 @@ mod tests {
         // SAFETY: both were started above.
         unsafe { libc::kill(below, libc::SIGKILL) };
         child.wait().unwrap();
+        // Whoever said something and is gone already gets no benefit of it.
+        let gone = Caller {
+            pid: child.id() as i32,
+        };
+        assert!(gone.comes_from_a_command() && !gone.is_ours());
         // The one that started this test is above it, and not below.
         let above = Caller {
             pid: parent(me.pid).unwrap(),
