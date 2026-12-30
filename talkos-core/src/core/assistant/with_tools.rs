@@ -1241,12 +1241,14 @@ impl Assistant {
                 // told once, and what it says then stands.
                 let doubt = match was_sent_back || tools.is_empty() || no_more || stopping() {
                     true => None,
-                    false => doubts(&answer.text, &used).or_else(|| {
-                        let alone = used.is_empty();
-                        alone
-                            .then(|| self.could_be_looked_up(&answer.text, &messages))
-                            .flatten()
-                    }),
+                    false => doubts(&answer.text, &used)
+                        .or_else(|| Self::may_look_again(&answer.text, &used))
+                        .or_else(|| {
+                            let alone = used.is_empty();
+                            alone
+                                .then(|| self.could_be_looked_up(&answer.text, &messages))
+                                .flatten()
+                        }),
                 };
                 let Some(doubt) = doubt else {
                     break answer;

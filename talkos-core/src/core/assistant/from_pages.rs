@@ -16,7 +16,7 @@ use super::engine::{Assistant, OnProgress, Session};
 use super::looked_up::{self, admits_it, carrying, is_said_in, Kept, Wanted};
 use super::read_page;
 use super::reply::{FromWhere, Progress, Reply};
-use super::with_tools::{text_in, Found, Ran};
+use super::with_tools::{text_in, Found, Ran, Used};
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::encyclopedia::{self, Page};
 use crate::core::settings::LookUp;
@@ -143,6 +143,56 @@ fn is_secret(word: &str) -> bool {
         || digits > 6 && !word.contains(',')
 }
 
+/// "... set by her in late 2024", where no page has a 2024: small models add a
+/// year where a page only says last week. The rest of it stands without.
+fn without_made_up_years(says: &str, read: &str) -> String {
+    let is_year = |word: &str| {
+        word.len() == 4 && word.starts_with(['1', '2']) && word.bytes().all(|b| b.is_ascii_digit())
+    };
+    let mut there: Vec<&str> = read.split(|c: char| !c.is_ascii_digit()).collect();
+    let this_year = chrono::Local::now().format("%Y").to_string();
+    there.push(&this_year);
+    let bare = |word: &str| {
+        word.trim_matches(|c: char| !c.is_alphanumeric())
+            .to_lowercase()
+    };
+    let is_a_when = |word: &str| {
+        let word = bare(word);
+        let when = [
+            "early", "mid", "late", "the", "of", "end", "start", "spring", "summer", "fall",
+            "autumn", "winter",
+        ];
+        when.contains(&word.as_str())
+            || (1..=2).contains(&word.len()) && word.bytes().all(|b| b.is_ascii_digit())
+            || word.parse::<chrono::Month>().is_ok()
+    };
+    let line = |line: &str| {
+        let mut words: Vec<String> = line.split(' ').map(String::from).collect();
+        let mut at = 0;
+        while at < words.len() {
+            let year = bare(&words[at]);
+            at += 1;
+            if !is_year(&year) || there.contains(&year.as_str()) {
+                continue;
+            }
+            let end = at - 1;
+            let along = words[..end].iter().rev().take_while(|w| is_a_when(w));
+            let first = end.checked_sub(along.count() + 1);
+            // Where it isn't only a time at the end of something, it stays.
+            let first =
+                first.filter(|&n| n > 0 && ["in", "on", "since"].contains(&words[n].as_str()));
+            if let Some(first) = first {
+                let mark = words[end].trim_start_matches(|c: char| c.is_alphanumeric());
+                let before = [words[first - 1].trim_end_matches(','), mark].concat();
+                words.splice(first - 1..=end, [before]);
+                at = first;
+            }
+        }
+        words.join(" ")
+    };
+    says.split('\n').map(line).collect::<Vec<_>>().join("\n")
+}
+
 /// The numbers of pages in square brackets, and the text without them.
 pub(super) fn cited(text: &str, pages: usize) -> (String, Vec<usize>) {
     let mut out = String::with_capacity(text.len());
@@ -178,7 +228,9 @@ pub(super) fn cited(text: &str, pages: usize) -> (String, Vec<usize>) {
         if let Some(link) = rest.strip_prefix("(http") {
             rest = link.split_once(')').map_or("", |(_, after)| after);
         }
-        let ends = ['.', ',', ';', ':', '!', '?', ')', '\n', ' ', '[', '\u{3010}'];
+        let ends = [
+            '.', ',', ';', ':', '!', '?', ')', '\n', ' ', '[', '\u{3010}',
+        ];
         if !rest.is_empty() && !rest.starts_with(ends) {
             out.push(' ');
         }
@@ -186,7 +238,9 @@ pub(super) fn cited(text: &str, pages: usize) -> (String, Vec<usize>) {
     out.push_str(rest);
     // What was only a list of them says nothing without its numbers.
     let empty = |line: &str| {
-        let bare = line.trim().trim_matches(['*', ':', '-', '_', '(', ')', ' ', ',']);
+        let bare = line
+            .trim()
+            .trim_matches(['*', ':', '-', '_', '(', ')', ' ', ',']);
         let bare = bare.to_lowercase();
         !line.trim().is_empty() && ["source", "sources", ""].contains(&bare.as_str())
     };
@@ -306,11 +360,7 @@ impl Assistant {
 
     /// The web first where there is a key for it, and the encyclopedia where
     /// there is none, or where the web had nothing.
-    pub(super) fn gather(
-        &mut self,
-        question: &str,
-        progress: OnProgress,
-    ) -> Brought {
+    pub(super) fn gather(&mut self, question: &str, progress: OnProgress) -> Brought {
         progress(Progress::Doing(t!("tools.looking_it_up").into()));
         let room = match self.has_tools() && !self.has_tools_here() {
             true => ROOM_THERE,
@@ -447,11 +497,7 @@ impl Assistant {
 
     /// "Search the web for the price of gold", for whoever brought a key.
     /// Without one the browser searches, as it did.
-    pub(super) fn told_from_the_web(
-        &mut self,
-        words: &str,
-        progress: OnProgress,
-    ) -> Option<Reply> {
+    pub(super) fn told_from_the_web(&mut self, words: &str, progress: OnProgress) -> Option<Reply> {
         if !self.searches_the_web() || stays_here(words, words, &self.their_words()) {
             return None;
         }
@@ -511,7 +557,11 @@ impl Assistant {
             };
             from.extend(pages.iter().position(there));
         }
-        reply.text = says;
+        let read: Vec<&str> = pages
+            .iter()
+            .flat_map(|p| [p.title.as_str(), &p.text])
+            .collect();
+        reply.text = without_made_up_years(&says, &[&read.join(" "), " ", question].concat());
         let mut seen: Vec<String> = Vec::new();
         for page in from.iter().filter_map(|at| pages.get(*at)) {
             if !seen.contains(&page.address) {
@@ -552,10 +602,7 @@ impl Assistant {
     /// Two buttons that say what they do.
     fn other_ways_to_look(&self, question: &str, reply: Reply) -> Reply {
         let asked = question.trim_end_matches(['?', '.', ' ']);
-        let reply = reply.choice(
-            t!("from_pages.open_a_search"),
-            ["google ", asked].concat(),
-        );
+        let reply = reply.choice(t!("from_pages.open_a_search"), ["google ", asked].concat());
         match self.settings.web.look_up != LookUp::Never && !self.searches_the_web() {
             true => reply.choice(t!("web_search.set_it_up"), "add a web search key"),
             false => reply,
@@ -575,10 +622,22 @@ impl Assistant {
         if pages.is_empty() && !says_it_isnt_there(&reply.text) {
             reply.text = [t!("from_pages.no_good_answer"), reply.text.as_str()].join(" ");
         }
+        // What the pages had instead helps nobody.
+        let first = super::claims::sentences(&reply.text).first().copied();
+        if reply.from_where.is_empty() && !pages.is_empty() && first.is_some_and(says_it_isnt_there)
+        {
+            reply.text = t!("from_pages.no_good_answer").to_string();
+        }
         match reply.from_where.is_empty() && reply.choices.is_empty() {
             true => self.other_ways_to_look(text, reply),
             false => reply,
         }
+    }
+
+    /// One look didn't bring it, and nobody tried other words yet.
+    pub(super) fn may_look_again(answer: &str, used: &[Used]) -> Option<&'static str> {
+        let looks = used.iter().filter(|one| one.name == LOOK).count();
+        (looks == 1 && says_it_isnt_there(answer)).then(|| t!("from_pages.other_words"))
     }
 
     /// An answer with names or figures in it that came out of nobody's page,
@@ -592,7 +651,8 @@ impl Assistant {
         if self.settings.web.look_up == LookUp::Never {
             return None;
         }
-        if admits_it(answer) {
+        // "I couldn't find it", from somebody who never looked.
+        if says_it_isnt_there(answer) {
             return Some(t!("from_pages.look_it_up_then"));
         }
         if !self.searches_the_web() || answer.len() > LONG || answer.contains("```") {
@@ -613,7 +673,10 @@ enum Told {
 fn at_once<T: Sync, R: Send>(all: &[T], get: impl Fn(&T) -> Option<R> + Sync) -> Vec<Option<R>> {
     std::thread::scope(|scope| {
         let get = &get;
-        let each: Vec<_> = all.iter().map(|one| scope.spawn(move || get(one))).collect();
+        let each: Vec<_> = all
+            .iter()
+            .map(|one| scope.spawn(move || get(one)))
+            .collect();
         each.into_iter()
             .map(|one| one.join().unwrap_or_default())
             .collect()
@@ -693,6 +756,35 @@ mod tests {
     }
 
     #[test]
+    fn a_year_that_no_page_has_goes_out_of_an_answer() {
+        let page = "Last weekend Ola Brandt ran it in 3:41.2. The old mark was from 1999.";
+        for (says, left) in [
+            (
+                "It's 3:41.2, set by Ola Brandt in late 2024.",
+                "It's 3:41.2, set by Ola Brandt.",
+            ),
+            (
+                "It's 3:41.2, by Ola Brandt, on March 3, 2023, in Oslo.",
+                "It's 3:41.2, by Ola Brandt, in Oslo.",
+            ),
+            (
+                "The old one stood since 1999.",
+                "The old one stood since 1999.",
+            ),
+            // Not a time that hangs on at the end.
+            ("In 2024 Ola Brandt ran it.", "In 2024 Ola Brandt ran it."),
+            (
+                "It has 2024 seats.\nBuilt in 2011!",
+                "It has 2024 seats.\nBuilt!",
+            ),
+        ] {
+            assert_eq!(without_made_up_years(says, page), left, "{says}");
+        }
+        let now = chrono::Local::now().format("It was in %Y.").to_string();
+        assert_eq!(without_made_up_years(&now, page), now);
+    }
+
+    #[test]
     fn numbers_of_pages_come_out_of_an_answer() {
         for (says, left, from) in [
             ("Vell makes the most [2].", "Vell makes the most.", &[1][..]),
@@ -757,7 +849,11 @@ mod tests {
         ];
         let reads = |address: &str| {
             let filler = "Something else that stands on this page as well.\n".repeat(400);
-            let page = [&filler, "Harbor county makes the most beer, 14 barrels.\n", &filler];
+            let page = [
+                &filler,
+                "Harbor county makes the most beer, 14 barrels.\n",
+                &filler,
+            ];
             address.contains("a.example").then(|| page.concat())
         };
         let pages = read_them("Which county makes the most beer?", &hits, 3000, &reads);
@@ -766,7 +862,10 @@ mod tests {
         assert!(pages[0].text.len() < 3000);
         assert_eq!(pages[1].text, "Wells of Vell.");
         let read = as_read("beer?", &pages, 2);
-        assert!(read.contains("[3] Beer (a.example)\nAll about beer"), "{read}");
+        assert!(
+            read.contains("[3] Beer (a.example)\nAll about beer"),
+            "{read}"
+        );
     }
 
     #[test]

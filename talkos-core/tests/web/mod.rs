@@ -45,7 +45,11 @@ fn encyclopedia() -> FakeServer {
 
 /// The pages that the small line below an answer leads to.
 fn from(reply: &Reply) -> Vec<&str> {
-    reply.from_where.iter().map(|one| one.title.as_str()).collect()
+    reply
+        .from_where
+        .iter()
+        .map(|one| one.title.as_str())
+        .collect()
 }
 
 fn looks(question: &str) -> String {
@@ -67,15 +71,16 @@ fn what_he_wants_to_look_up_waits_for_a_yes() {
     assert!(
         reply.asks
             && reply.text.contains("Wikipedia")
-            && reply.text.contains("only these words: Who are the Pale Kites?"),
+            && reply
+                .text
+                .contains("only these words: Who are the Pale Kites?"),
         "{reply:?}"
     );
     assert!(
         server.requests().is_empty(),
         "nothing goes out before the yes"
     );
-    *s.model.answers.lock().unwrap() =
-        vec!["A folk band from Vell, formed in 1994 [1].".into()];
+    *s.model.answers.lock().unwrap() = vec!["A folk band from Vell, formed in 1994 [1].".into()];
     let reply = s.say(&reply.choices[0].say);
     assert_eq!(reply.text, "A folk band from Vell, formed in 1994.");
     assert_eq!(from(&reply), ["Pale Kites"]);
@@ -178,7 +183,10 @@ fn looking_up_has_its_limits() {
     let (mut s, server) = with_web(&[]);
     s.order("always look things up without asking me");
     // What is theirs stays here, whoever writes the question.
-    for question in ["What is my neighbour's band called?", "What is in ~/plan.txt?"] {
+    for question in [
+        "What is my neighbour's band called?",
+        "What is in ~/plan.txt?",
+    ] {
         let all = [looks(question), "I can't tell.".into()];
         s.by_tools("what is it called", &all);
         assert!(server.requests().is_empty(), "{:?}", server.requests());
@@ -222,9 +230,9 @@ fn a_list_of_questions_is_answered_from_pages() {
         if let Ok(searches) = std::env::var("SEARCHES") {
             s.assistant.searches_at(&searches);
             s.assistant.reads_pages(std::env::var("READS").is_ok());
-            let key = talkos_core::core::keys::Secret::new("tvly-pretend-0123456789-only-for-a-test");
-            s.assistant
-                .handle_secret(&mut s.session, &key, &mut |_| {});
+            let key =
+                talkos_core::core::keys::Secret::new("tvly-pretend-0123456789-only-for-a-test");
+            s.assistant.handle_secret(&mut s.session, &key, &mut |_| {});
         }
         s.order("always look things up without asking me");
         let begun = std::time::Instant::now();

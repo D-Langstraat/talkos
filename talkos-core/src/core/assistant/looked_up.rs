@@ -543,7 +543,8 @@ pub(super) fn is_said_in(answer: &str, text: &str, question: &str) -> bool {
 
 /// What the page itself says first, when no model could say it better.
 pub(super) fn in_its_own_words(text: &str, words: &[String]) -> String {
-    let has = |line: &&str| line.len() > 40 && words.iter().any(|w| line.to_lowercase().contains(w));
+    let has =
+        |line: &&str| line.len() > 40 && words.iter().any(|w| line.to_lowercase().contains(w));
     let first = text.lines().find(has).or_else(|| text.lines().next());
     let first = first.unwrap_or_default();
     let said: Vec<&str> = claims::sentences(first).into_iter().take(2).collect();
@@ -822,5 +823,4 @@ mod tests {
             assert!(!admits_it(said), "{said}");
         }
     }
-
 }

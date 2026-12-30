@@ -30,14 +30,17 @@ pub fn line(pages: &[FromWhere], place: i64, open: bool) -> Option<Element<'stat
         };
         line = line.push(tag(&says, name, Message::Sources(place)));
     }
-    let shown = pages.iter().filter(|_| open && !others.is_empty()).map(|page| {
-        let title = match page.title.trim() {
-            "" => page.host.clone(),
-            title => format!("{} · {}", shorten(title, LONGEST_TITLE), page.host),
-        };
-        let name = t!("window.open_the_source", site = page.host);
-        tag(&title, name, to(page))
-    });
+    let shown = pages
+        .iter()
+        .filter(|_| open && !others.is_empty())
+        .map(|page| {
+            let title = match page.title.trim() {
+                "" => page.host.clone(),
+                title => format!("{} · {}", shorten(title, LONGEST_TITLE), page.host),
+            };
+            let name = t!("window.open_the_source", site = page.host);
+            tag(&title, name, to(page))
+        });
     Some(column![line].extend(shown).spacing(4).into())
 }
 

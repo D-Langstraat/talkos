@@ -982,7 +982,7 @@ fn start(
         memory: {
             // They know this version already.
             let memory = MemoryCache::new().unwrap();
-            let version = env!("CARGO_PKG_VERSION");
+            let version = talkos_core::core::this_version();
             memory.set("version that said hello", version).unwrap();
             memory
         },
@@ -3660,7 +3660,7 @@ fn the_screen_takes_another_resolution_and_says_why_not() {
 fn a_new_version_comes_from_a_file() {
     let mut s = setup(&[]);
     let ran = |s: &Setup, what: &str| s.pretended().iter().any(|c| c.contains(what));
-    let now = env!("CARGO_PKG_VERSION");
+    let now = talkos_core::core::this_version();
     let reply = s.order("update talkos to the newest version");
     assert!(reply.text.contains(now), "{reply:?}");
     assert!(!reply.asks, "{reply:?}");
@@ -6677,7 +6677,7 @@ fn talkos_writes_down_what_it_changes_about_itself() {
         .filter(|record| record.place == Place::Itself)
         .map(|record| record.command)
         .collect();
-    let version = format!("version {}", env!("CARGO_PKG_VERSION"));
+    let version = format!("version {}", talkos_core::core::this_version());
     assert_eq!(noted[0], version);
     assert_eq!(noted.iter().filter(|n| **n == version).count(), 1);
     assert!(
@@ -8706,7 +8706,7 @@ fn an_update_says_hello_once() {
     let memory = MemoryCache::new().unwrap();
     memory.set("version that said hello", "0.1.0").unwrap();
     let told = |s: &mut Setup| {
-        let new = format!("I got an update, this is {}", env!("CARGO_PKG_VERSION"));
+        let new = format!("I got an update, this is {}", talkos_core::core::this_version());
         // On top, where it is seen, and in the chat, where it stays.
         assert!(s.assistant.hello().0.contains(&new));
         let all = s.assistant.so_far(20);

@@ -1858,10 +1858,10 @@ impl Assistant {
     /// A new version is on the timeline too: what stops working after it may
     /// be its fault.
     pub fn note_the_version(&self) {
-        let version = concat!("version ", env!("CARGO_PKG_VERSION"));
+        let version = ["version ", crate::core::this_version()].concat();
         let before = self.parts.journal.last_note("version ");
-        if before.as_deref() != Some(version) {
-            self.parts.journal.note(version);
+        if before.as_deref() != Some(version.as_str()) {
+            self.parts.journal.note(&version);
         }
     }
 
@@ -6041,7 +6041,7 @@ impl Assistant {
                     (Some(system), Some(kernel)) if !system.is_empty() => {
                         t!(
                             "engine.this_is_talkos_on_the_kernel",
-                            env = env!("CARGO_PKG_VERSION"),
+                            env = crate::core::this_version(),
                             system = system,
                             kernel = kernel
                         )

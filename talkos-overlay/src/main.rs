@@ -55,7 +55,9 @@ use talkos_core::core::assistant::one_password::left;
 use talkos_core::core::assistant::said_at::{self, Said, Things};
 use talkos_core::core::assistant::schedule::notification;
 use talkos_core::core::assistant::{read_in, save_it};
-use talkos_core::core::assistant::{windows, Choice, FromWhere, InSight, Link, Progress, Reply, Status};
+use talkos_core::core::assistant::{
+    windows, Choice, FromWhere, InSight, Link, Progress, Reply, Status,
+};
 use talkos_core::core::exec::answers::Question;
 use talkos_core::core::exec::one_bar;
 use talkos_core::core::keys::{self, Secret};
@@ -4951,7 +4953,11 @@ impl App {
             16.0,
         ));
         let open = self.sources_shown == Some(exchange.number);
-        body = body.push(from_where::line(&exchange.from_where, exchange.number, open));
+        body = body.push(from_where::line(
+            &exchange.from_where,
+            exchange.number,
+            open,
+        ));
         let all = &exchange.all_details;
         let folds = folds(&exchange.pictures, &exchange.details, all).then_some(place);
         let whose = in_sight::Whose::new(exchange.credit.as_deref(), folds);

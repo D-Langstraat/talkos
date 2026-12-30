@@ -53,9 +53,7 @@ impl Which {
     }
 
     pub fn called(word: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|which| which.word() == word)
+        Self::ALL.into_iter().find(|which| which.word() == word)
     }
 }
 

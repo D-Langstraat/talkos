@@ -89,7 +89,11 @@ pub fn search(site: &str, words: &str, within: Duration) -> Result<Vec<Found>, T
 /// with that name.
 pub fn read(site: &str, title: &str, within: Duration) -> Result<Option<Page>, Trouble> {
     let asked = named(title);
-    let html = match get(&format!("{site}/w/rest.php/v1/page/{asked}/html"), &[], within) {
+    let html = match get(
+        &format!("{site}/w/rest.php/v1/page/{asked}/html"),
+        &[],
+        within,
+    ) {
         Err(Trouble::Missing) => return Ok(None),
         other => other?,
     };

@@ -464,14 +464,8 @@ mod tests {
             (WEB_WITH_THE_COST, Wish::Paid(Which::WebCloud)),
             ("test your web search", Wish::StartWeb(None)),
             ("test yourself on the web", Wish::StartWeb(None)),
-            (
-                WEB_IN_THE_CLOUD,
-                Wish::StartWeb(Some(Which::WebCloud)),
-            ),
-            (
-                WEB_WITH_THE_ONE_HERE,
-                Wish::StartWeb(Some(Which::WebHere)),
-            ),
+            (WEB_IN_THE_CLOUD, Wish::StartWeb(Some(Which::WebCloud))),
+            (WEB_WITH_THE_ONE_HERE, Wish::StartWeb(Some(Which::WebHere))),
             (IN_THE_CLOUD, Wish::Start(Some(Which::Cloud))),
             (WITH_THE_ONE_HERE, Wish::Start(Some(Which::Here))),
         ] {

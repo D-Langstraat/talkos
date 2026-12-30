@@ -31,6 +31,7 @@ use crate::core::exec::preflight::World;
 use crate::core::exec::runner::{Outcome, Runner};
 use crate::core::exec::situation::{Holder, Situation};
 use crate::core::files::index::FileIndex;
+use crate::core::keys::Secret;
 use crate::core::memory::MemoryCache;
 use crate::core::semantic_search::meaning::Embedder;
 use crate::core::settings::{AiMode, AiSettings, LookUp, Settings};
@@ -38,7 +39,6 @@ use crate::core::system_record::SystemRecord;
 use crate::core::timers::Timers;
 use crate::core::todos::Todos;
 use crate::core::undo::UndoLog;
-use crate::core::keys::Secret;
 use crate::core::{encyclopedia, keys, paths, stores};
 
 /// Nobody listens there.
@@ -306,7 +306,7 @@ impl Room {
 fn memory() -> Result<MemoryCache, String> {
     let make = || {
         let memory = MemoryCache::new()?;
-        memory.set("version that said hello", env!("CARGO_PKG_VERSION"))?;
+        memory.set("version that said hello", crate::core::this_version())?;
         let before = memory.create_conversation()?;
         memory.add_conversation_message(before, "user", "hello", 1)?;
         memory.add_conversation_message(before, "assistant", "Hi!", 1)?;

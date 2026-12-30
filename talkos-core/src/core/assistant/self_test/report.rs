@@ -150,13 +150,24 @@ fn of_the_web(kept: &Kept) -> String {
             ));
         }
         let source = known.source;
-        lines.push(t!("self_test.should_say", says = known.in_words(), source = source));
+        lines.push(t!(
+            "self_test.should_say",
+            says = known.in_words(),
+            source = source
+        ));
         lines.push(String::new());
     }
     let mut top = vec![
-        t!("self_test.web_title", date = kept.begun.at.format("%B %-d, %Y")),
+        t!(
+            "self_test.web_title",
+            date = kept.begun.at.format("%B %-d, %Y")
+        ),
         String::new(),
-        t!("self_test.web_what_it_is", count = done, model = kept.begun.model),
+        t!(
+            "self_test.web_what_it_is",
+            count = done,
+            model = kept.begun.model
+        ),
     ];
     for (side, name) in [t!("self_test.bare_one"), "Paco"].into_iter().enumerate() {
         let [right, wrong, look] = count[side];
@@ -171,7 +182,11 @@ fn of_the_web(kept: &Kept) -> String {
         ));
     }
     if done < kept.begun.items {
-        top.push(t!("self_test.only_a_part", done = done, all = kept.begun.items));
+        top.push(t!(
+            "self_test.only_a_part",
+            done = done,
+            all = kept.begun.items
+        ));
     }
     if let Some(why) = &kept.ended {
         top.push(t!("self_test.it_ended", why = why));
@@ -331,7 +346,8 @@ mod tests {
             let turns = vec![turn];
             kept.note(Line::Half(Half { nth: 0, who, turns })).unwrap();
         }
-        kept.begun.at = "2026-12-30T12:00:00Z".parse::<DateTime<chrono::Utc>>()
+        kept.begun.at = "2026-12-30T12:00:00Z"
+            .parse::<DateTime<chrono::Utc>>()
             .unwrap()
             .into();
         let text = of_the_web(&kept);
