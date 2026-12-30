@@ -1,3 +1,13 @@
+# ============================================================================
+# File: .github/ISSUE_TEMPLATE/feature_request.yml
+# Module: Feature Request (GitHub form)
+# ----------------------------------------------------------------------------
+# PURPOSE
+# --------
+# The form that people fill in on GitHub to suggest something new. GitHub reads
+# this file by itself. The texts in it are what people see.
+# ============================================================================
+
 name: "✨ Feature Request"
 description: "Suggest a new feature or improvement for TalkOS."
 labels: ["enhancement"]
@@ -46,3 +56,5 @@ body:
       label: "Additional Context"
       description: "Mockups, screenshots, notes, etc."
       placeholder: "Anything else you'd like to share?"
+
+# END OF FILE

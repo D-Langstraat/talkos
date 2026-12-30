@@ -1,9 +1,16 @@
-# ============================================================
-# TALKOS PROJECT .GITIGNORE (CLEAN PUBLIC VERSION)
-# Goal: Only track source code + build manifests + LICENSE.
-# Everything else stays local and never hits Git history.
-# ============================================================
-
+# ============================================================================
+# File: .gitignore
+# Module: Ignore List (git)
+# ----------------------------------------------------------------------------
+# PURPOSE
+# --------
+# Only source code, build manifests, documentation and the other files allowed
+# below are tracked. Everything else stays local and never gets into the
+# history of git.
+#
+# The last line that fits a file decides. So everything is ignored first, and
+# the lines with a "!" bring back what belongs in the repository.
+# ============================================================================
 
 # ------------------------------------------------------------
 # 1) DEFAULT: IGNORE EVERYTHING
@@ -12,7 +19,6 @@
 # essential for building and understanding the codebase.
 *
 !*/
-
 
 # ------------------------------------------------------------
 # 2) ALWAYS KEEP THESE FILES
@@ -33,7 +39,6 @@
 !**/*.py
 !**/pyproject.toml
 !**/requirements*.txt
-
 
 # ------------------------------------------------------------
 # 3) DOCUMENTATION & PROJECT FILES
@@ -69,13 +74,11 @@
 !whisper-models/.gitkeep
 whisper-models/*.bin
 
-
 # ------------------------------------------------------------
 # 4) RUST BUILD OUTPUT
 # ------------------------------------------------------------
 /target
 **/target/
-
 
 # ------------------------------------------------------------
 # 5) PYTHON BYTECODE + BUILD ARTEFACTS
@@ -91,7 +94,6 @@ dist/
 build/
 *.whl
 
-
 # ------------------------------------------------------------
 # 6) PYTHON VIRTUAL ENVIRONMENTS
 # ------------------------------------------------------------
@@ -102,12 +104,10 @@ venv*/
 env/
 env*/
 
-
 # ------------------------------------------------------------
 # 7) NODE / JAVASCRIPT TOOLS (FUTURE-PROOFING)
 # ------------------------------------------------------------
 node_modules/
-
 
 # ------------------------------------------------------------
 # 8) LOGS + TEMPORARY FILES
@@ -122,7 +122,6 @@ logs/
 *.rej
 tmp/
 temp/
-
 
 # ------------------------------------------------------------
 # 9) EDITOR / OS NOISE
@@ -139,7 +138,6 @@ Icon?
 .history/
 *.swp
 *.swo
-
 
 # ------------------------------------------------------------
 # 10) MISC BACKUPS + PATCH FILES + LOCAL SECRETS
@@ -160,7 +158,6 @@ claude/
 # Binary tools (download separately)
 tools/
 
-
 # ------------------------------------------------------------
 # 11) TALKOS SEMANTIC SEARCH INDEX
 # ------------------------------------------------------------
@@ -178,3 +175,5 @@ tools/
 !talkos-core/tests/people/*.tsv
 !talkos-core/src/core/assistant/near_words.txt
 !talkos-core/src/core/assistant/near_meanings.txt
+
+# END OF FILE

@@ -1,3 +1,13 @@
+# ============================================================================
+# File: .github/ISSUE_TEMPLATE/bug_report.yml
+# Module: Bug Report (GitHub form)
+# ----------------------------------------------------------------------------
+# PURPOSE
+# --------
+# The form that people fill in on GitHub when something does not work. GitHub
+# reads this file by itself. The texts in it are what people see.
+# ============================================================================
+
 name: 🐛 Bug Report
 description: Report something that isn't working as expected.
 title: "[Bug]: "
@@ -60,3 +70,5 @@ body:
         Python version:
         Hardware:
         Branch / Commit:
+
+# END OF FILE
