@@ -54,6 +54,7 @@ pub(super) fn of(text: &str) -> Option<Reading> {
         false few_words::understand(text);
         false get_picture::open_or_only_show(text);
         false reads_at_once::may_offer_the_cloud(text);
+        false reads_at_once::may_take_over(text);
         false goes_along::understand(text);
         false close_button::understand(text, false);
         false after_drop::understand(text);

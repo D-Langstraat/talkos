@@ -387,7 +387,8 @@ fn the_cloud_gets_none_of_it_before_they_said_so() {
     ];
     let (reply, got) = does(&mut s, "do what helps", &all);
     assert!(reply.choices.iter().all(|c| c.say != open), "{reply:?}");
-    assert_eq!(got.last().unwrap().matches("Only they can let").count(), 2);
+    let last = got.last().unwrap();
+    assert_eq!(last.matches("Only they can let").count(), 2, "{last}");
     assert!(!Settings::load().unwrap().cloud.share_personal_context);
     // A yes is for one chat, and the list of what went out names it.
     new_chat(&mut s);

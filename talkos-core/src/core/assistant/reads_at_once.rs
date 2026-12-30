@@ -80,8 +80,25 @@ pub(super) fn may_offer_the_cloud(text: &str) -> Option<bool> {
     ]))
 }
 
-/// Finds out what `text` wants to know or to change about reading at once. None
-/// when it is about something else.
+pub(super) const GOES_ON: &str = "let my local AI take over when the cloud can't";
+pub(super) const DOESNT: &str = "don't let my local AI take over";
+
+/// Whether the model here may go on where the one in the cloud can't.
+pub(super) fn may_take_over(text: &str) -> Option<bool> {
+    let low = text.to_lowercase().replace('\u{2019}', "'");
+    let words: Vec<&str> = low
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .collect();
+    let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
+    let over = low.contains("take over") || low.contains("takes over") || has(&["backup"]);
+    if !over || !has(&["local"]) || !has(&["ai", "model", "qwen", "cloud"]) || words.len() > 14 {
+        return None;
+    }
+    let first = ["stop", "don't", "dont", "never", "no", "without", "not"];
+    Some(!words.iter().take(3).any(|w| first.contains(w)))
+}
+
 pub(super) fn understand(text: &str) -> Option<Wish> {
     let low = text.to_lowercase().replace('\u{2019}', "'");
     let words: Vec<&str> = low
@@ -213,11 +230,20 @@ impl Assistant {
         })
     }
 
-    /// Carries out `wish`: tells how much it is, or finds a new amount that
-    /// works and saves it.
-    ///
-    /// `progress` shows the user that something is being tried. When no amount
-    /// fits, the old one stays and the reply says so.
+    pub(super) fn lets_the_one_here_go_on(&mut self, yes: bool) -> Reply {
+        let mut settings = self.settings.clone();
+        settings.cloud.local_takes_over = yes;
+        if let Err(e) = settings.save() {
+            return Reply::sorry(t!("speaking_up.i_couldnt_save_that", e = e));
+        }
+        self.settings = settings;
+        self.thinks_by_the_settings();
+        Reply::say(match yes {
+            true => t!("reads_at_once.local_goes_on"),
+            false => t!("reads_at_once.local_doesnt"),
+        })
+    }
+
     pub(super) fn reads_at_once(&mut self, wish: Wish, progress: OnProgress) -> Reply {
         let usual = LocalSettings::default().context_tokens;
         let now = self.settings.local.context_tokens;

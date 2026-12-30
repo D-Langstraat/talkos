@@ -443,6 +443,8 @@ pub(crate) mod tests {
     #[derive(Default)]
     pub(crate) struct FakeCloud {
         pub(crate) got: Mutex<Vec<LlmRequest>>,
+        /// Nobody can reach it, and why.
+        pub(crate) gone: Mutex<Option<String>>,
     }
 
     impl CloudModel for FakeCloud {
@@ -462,6 +464,9 @@ pub(crate) mod tests {
             on_text: &mut dyn FnMut(&str),
         ) -> Result<LlmResponse, LlmError> {
             self.got.lock().unwrap().push(request.clone());
+            if let Some(why) = self.gone.lock().unwrap().clone() {
+                return Err(LlmError::Transport(why));
+            }
             on_text("from the cloud");
             Ok(LlmResponse {
                 calls: Vec::new(),

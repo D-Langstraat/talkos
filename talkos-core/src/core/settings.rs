@@ -314,6 +314,9 @@ pub struct CloudSettings {
     /// Whether to ask each time before something from this computer goes to a
     /// cloud that they chose.
     pub ask_first: bool,
+    /// Whether the model on this computer goes on when the one in the cloud
+    /// can't: no net, no money left, a limit. Never the other way round.
+    pub local_takes_over: bool,
     pub timeout_secs: u64,
 }
 
@@ -330,6 +333,7 @@ impl Default for CloudSettings {
             share_personal_context: false,
             offer_it: true,
             ask_first: false,
+            local_takes_over: true,
             timeout_secs: 120,
         }
     }
@@ -890,6 +894,8 @@ mod tests {
             "cloud.offer_it",
             // Counts from when the cloud was chosen, and that is the choice.
             "cloud.ask_first",
+            // From the cloud to this computer, and never back.
+            "cloud.local_takes_over",
             "cloud.timeout_secs",
             "local.endpoint",
             "local.model",

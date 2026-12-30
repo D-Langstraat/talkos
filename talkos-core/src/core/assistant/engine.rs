@@ -2655,6 +2655,9 @@ impl Assistant {
         if let Some(reply) = self.about_looking_up(session, text, progress) {
             return reply;
         }
+        if let Some(yes) = reads_at_once::may_take_over(text) {
+            return self.lets_the_one_here_go_on(yes);
+        }
         if let Some(yes) = reads_at_once::may_offer_the_cloud(text) {
             return self.offers_the_cloud(yes);
         }
@@ -6086,6 +6089,10 @@ impl Assistant {
         if about.starts_with("what ") {
             return t!("engine.is_how_it_was", thing = start(about));
         }
+        // A job of several steps goes by what they typed for it.
+        if about == asked.trim() {
+            return t!("engine.undone_from_before", asked = shorten(asked, 40));
+        }
         if about.contains(['"', ' ']) {
             return t!("engine.undone", about = about);
         }
@@ -7781,12 +7788,15 @@ impl Assistant {
         self.brain.thinking = self.settings.ai.thinking;
         self.brain.share_personal = self.settings.cloud.share_personal_context;
         self.brain.asks_first = self.settings.cloud.ask_first;
+        self.brain.takes_over = self.settings.cloud.local_takes_over;
+        self.brain.tries_the_cloud_again();
     }
 
     /// Think here or in the cloud from now on.
     pub(super) fn now_in(&mut self, mode: AiMode) -> Reply {
         self.settings.ai.mode = mode;
         self.brain.mode = mode;
+        self.brain.tries_the_cloud_again();
         if let Err(e) = self.settings.save() {
             return Reply::sorry(t!("engine.i_couldnt_save_that", e = e));
         }
@@ -8861,6 +8871,7 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || few_words::understand(text).is_some()
         || get_picture::open_or_only_show(text).is_some()
         || reads_at_once::may_offer_the_cloud(text).is_some()
+        || reads_at_once::may_take_over(text).is_some()
         || goes_along::understand(text).is_some()
         || old_talk::may_it_go(text).is_some()
         || bookmarks::connects_the_share(text).is_some()

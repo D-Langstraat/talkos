@@ -1084,7 +1084,8 @@ impl Assistant {
             }
         };
         self.may_do = was;
-        if reply.asks && session.pending.as_ref().is_none_or(Pending::wants_a_detail) {
+        let a_detail = session.pending.as_ref().is_none_or(Pending::wants_a_detail);
+        if reply.asks && !reply.careful && a_detail {
             // What is missing may stand in the chat.
             session.pending = None;
             let choices: Vec<&str> = reply.choices.iter().map(|c| c.say.as_str()).collect();
@@ -1235,14 +1236,14 @@ impl Assistant {
         let form = by_the_clock("%A, %B %-d, %Y, %-I:%M %p");
         let now = chrono::Local::now().format(&form).to_string();
         let mut extra = t!("tools.it_is", now = now);
-        let here = self.has_tools_here();
+        let mut here = self.has_tools_here();
         let known = self.known_for(text);
         extra.push_str(&known);
         // What lies here is for after their yes, when they want to be asked.
-        let waits = !here && self.brain.waits_for_a_yes();
+        let mut waits = !here && self.brain.waits_for_a_yes();
         // The model here reads the whole chat. When it gives up, only what may
         // go does, as if the cloud had been asked from the start.
-        let there = here && self.brain.cloud.is_some();
+        let mut there = here && self.brain.cloud.is_some() && !self.brain.is_out();
         let out = match there {
             true => {
                 let mut extra = extra.clone();
@@ -1260,7 +1261,7 @@ impl Assistant {
         }
         let mut messages = self.one_history(&self.who_he_is(), &extra, text);
         let mut begins = messages.len() - 1;
-        let most_calls = match here {
+        let mut most_calls = match here {
             true => read_here::MOST_CALLS,
             false => MOST_CALLS,
         };
@@ -1276,6 +1277,7 @@ impl Assistant {
         let mut looked_at = 0;
         let mut sent_back = 0;
         let mut must_call = false;
+        let mut handed_over = false;
         let mut repeats = 0;
         let mut failed_in_a_row = 0;
         let answer = loop {
@@ -1293,6 +1295,7 @@ impl Assistant {
                 }
             }
             if here {
+                self.brain.stays_here_for_this();
                 self.make_room_here(&mut messages, &mut begins);
             }
             let mut goes: Vec<Personal> = Vec::new();
@@ -1327,7 +1330,11 @@ impl Assistant {
                 Ok(answer) => answer,
                 // A service that knows no tools can still answer.
                 Err(NoAnswer::Unavailable(why))
-                    if !tools.is_empty() && used.is_empty() && !stopping() && !here =>
+                    if !tools.is_empty()
+                        && used.is_empty()
+                        && !stopping()
+                        && !here
+                        && !self.brain.its_no_use_to_ask_again() =>
                 {
                     self.log("WARN", &format!("asked again without tools: {why}"));
                     tools.clear();
@@ -1340,8 +1347,44 @@ impl Assistant {
                     }
                     return self.ask_to_send(session, question, items);
                 }
+                // The cloud can't, so the model here goes on with the same
+                // question. What was done until now is done, and stands in
+                // front of it with what came of each step.
+                Err(NoAnswer::Unavailable(why))
+                    if !here && !handed_over && self.brain.takes_over_now() =>
+                {
+                    handed_over = true;
+                    self.log("WARN", &format!("the model here goes on: {why}"));
+                    progress(Progress::Doing(t!("tools.local_goes_on_now").into()));
+                    here = self.has_tools_here();
+                    if waits {
+                        extra.push_str(&self.where_it_lies());
+                        extra.push_str(facts);
+                    }
+                    (waits, there) = (false, false);
+                    let since: Vec<LlmChatMessage> = messages.drain(begins + 1..).collect();
+                    messages = self.one_history(&self.who_he_is(), &extra, text);
+                    begins = messages.len() - 1;
+                    messages.extend(since.into_iter().map(|mut message| {
+                        // How the other one wrote it means nothing here.
+                        message.as_it_came.clear();
+                        if !message.calls.is_empty() || message.role == "assistant" {
+                            return message;
+                        }
+                        message.content = read_here::cut(std::mem::take(&mut message.content));
+                        message
+                    }));
+                    tools = self.tools();
+                    no_more = false;
+                    if here {
+                        most_calls = used.len() + read_here::MOST_CALLS;
+                    }
+                    pictures = messages.iter().any(|m| !m.pictures.is_empty());
+                    continue;
+                }
                 Err(NoAnswer::Unavailable(why)) => {
                     self.gave_nothing(here && used.is_empty());
+                    let why = self.brain.why_neither(why);
                     // What was done until then is told, with its way back.
                     let job = self.open_job.take();
                     let job = job.filter(work::Job::has_changed_something);
@@ -1362,8 +1405,14 @@ impl Assistant {
                             None => reply,
                         };
                     }
-                    return Reply::sorry(t!("engine.i_can_still_open_things_find", why = why))
-                        .choice(t!("engine.what_can_you_do_2"), "help");
+                    let says = t!("engine.i_can_still_open_things_find", why = why);
+                    if self.brain.needs_one_here() && !self.download.is_going() {
+                        let says = [&says, "\n\n", t!("tools.one_here_could_go_on")].concat();
+                        return Reply::sorry(says)
+                            .choice(t!("engine.get_a_model"), "get a model")
+                            .choice(t!("engine.what_can_you_do_2"), "help");
+                    }
+                    return Reply::sorry(says).choice(t!("engine.what_can_you_do_2"), "help");
                 }
             };
             took_ms += answer.took_ms;
@@ -1524,6 +1573,18 @@ impl Assistant {
             reply.folded = true;
         }
         reply = for_the_window.goes_with(reply);
+        // Said once for each time that the cloud is away, with the true reason.
+        if let Some(why) = matches!(reply.source, super::brain::Source::Local(_))
+            .then(|| self.brain.why_here_now())
+            .flatten()
+        {
+            reply.text = [
+                &t!("tools.the_one_here_did_it", why = why),
+                "\n\n",
+                &reply.text,
+            ]
+            .concat();
+        }
         let mut seen = Vec::new();
         offers.retain(|one| {
             let new = !seen.contains(&one.say);

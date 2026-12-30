@@ -1040,6 +1040,13 @@ impl Assistant {
             )
             .more(t!("menu_more.asks_before_the_cloud")),
             switch(
+                t!("menu.local_takes_over"),
+                reads_at_once::DOESNT,
+                reads_at_once::GOES_ON,
+                set.cloud.local_takes_over,
+            )
+            .more(t!("menu_more.local_takes_over")),
+            switch(
                 t!("menu.old_talk_may_go"),
                 old_talk::STAYS,
                 old_talk::MAY_GO,

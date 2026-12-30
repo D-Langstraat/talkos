@@ -18,6 +18,7 @@ mod advice;
 pub mod at_the_tools;
 mod at_the_tools_here;
 mod back_then;
+mod backup;
 pub mod compare;
 mod full_history;
 mod in_the_chat;

@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Who produced an answer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -290,6 +290,11 @@ pub struct Brain {
     pub(super) said_yes: bool,
     /// They said no to the cloud for this one, so the model here does it.
     pub(super) here_this_time: bool,
+    /// Whether the model here may go on where the cloud can't.
+    pub(super) takes_over: bool,
+    /// The cloud couldn't answer. Until then the model here does, and after
+    /// that the cloud is asked again, without anybody doing something for it.
+    out: Option<Out>,
     /// Why the model here didn't answer the last question, when it was asked.
     pub(super) why_not_here: Option<String>,
     /// The last answer from the cloud was to a question with nothing of theirs
@@ -300,6 +305,19 @@ pub struct Brain {
     pub models: LocalSettings,
     /// Answers to questions about unchanged evidence, so asking twice is free.
     remembered: HashMap<[u8; 32], Answer>,
+}
+
+/// The time that the cloud can't answer.
+struct Out {
+    /// In a few words, for the person.
+    why: String,
+    wait: Duration,
+    /// Before this moment the model here answers. A moment that has passed
+    /// means that nobody took over.
+    until: Instant,
+    told: bool,
+    /// Whether asking it the same in another way is no use.
+    for_sure: bool,
 }
 
 impl Brain {
@@ -323,6 +341,8 @@ impl Brain {
             asks_first: settings.cloud.ask_first,
             said_yes: false,
             here_this_time: false,
+            takes_over: settings.cloud.local_takes_over,
+            out: None,
             why_not_here: None,
             nothing_went_along: false,
             context_tokens: settings.local.context_tokens,
@@ -412,7 +432,74 @@ impl Brain {
     /// the model here none, or nobody could tell who it was that answered. A
     /// private chat is never part of that.
     pub(super) fn thinks_there(&self) -> bool {
-        self.mode == AiMode::Cloud && !self.private && !self.here_this_time
+        let here_instead = self.here_this_time || self.is_out();
+        self.mode == AiMode::Cloud && !self.private && !here_instead
+    }
+
+    /// Whether the cloud couldn't answer a moment ago, so that it isn't tried
+    /// again just yet.
+    pub(super) fn is_out(&self) -> bool {
+        self.out
+            .as_ref()
+            .is_some_and(|out| Instant::now() < out.until)
+    }
+
+    /// Why the model here has the word at the moment, to be told once for each
+    /// time that this happens.
+    pub(super) fn why_here_now(&mut self) -> Option<String> {
+        let out = self.out.as_mut().filter(|out| !out.told)?;
+        out.told = true;
+        Some(out.why.clone())
+    }
+
+    /// The model here goes on for a while, when it may and when there is one.
+    /// Whoever asked for the cloud by name gets to hear that it can't.
+    pub(super) fn takes_over_now(&mut self) -> bool {
+        let may = self.takes_over && self.mode == AiMode::Cloud && !self.cloud_this_time;
+        let Some(out) = &mut self.out else {
+            return false;
+        };
+        if !may || self.local.is_none() || stopping() {
+            return false;
+        }
+        out.until = Instant::now() + out.wait;
+        true
+    }
+
+    /// An answer that the model here has begun stays with it to the end. It can
+    /// take longer than the cloud is left alone, and halfway nobody changes.
+    pub(super) fn stays_here_for_this(&mut self) {
+        if let Some(out) = &mut self.out {
+            out.until = Instant::now() + out.wait;
+        }
+    }
+
+    /// Neither of the two can answer. Both reasons are told, and the first one
+    /// only once.
+    pub(super) fn why_neither(&mut self, here: String) -> String {
+        match self.is_out().then(|| self.why_here_now()).flatten() {
+            Some(cloud) => t!("tools.neither", cloud = cloud, here = here),
+            None => here,
+        }
+    }
+
+    /// The cloud can't answer, and nobody is here who could go on.
+    pub(super) fn needs_one_here(&self) -> bool {
+        let may = self.takes_over && self.mode == AiMode::Cloud && !self.cloud_this_time;
+        let down = self.still_down.lock().unwrap_or_else(|e| e.into_inner());
+        let missing = self.local.is_none() || matches!(*down, Some(StillDown::Missing));
+        may && missing && self.out.is_some()
+    }
+
+    /// Whether asking it once more in another way is no use: an empty account
+    /// stays empty. A service that only doesn't know tools can still answer.
+    pub(super) fn its_no_use_to_ask_again(&self) -> bool {
+        self.out.as_ref().is_some_and(|out| out.for_sure)
+    }
+
+    /// They changed something about the cloud, so it is worth a try at once.
+    pub(super) fn tries_the_cloud_again(&mut self) {
+        self.out = None;
     }
 
     /// Whether a no to the cloud leaves somebody who can do it.
@@ -523,6 +610,7 @@ impl Brain {
         let here_first = match self.private {
             _ if stays || self.here_this_time => true,
             _ if self.cloud_this_time => false,
+            _ if self.is_out() => true,
             true => !agreed || self.cloud.is_none(),
             false => self.mode != AiMode::Cloud,
         };
@@ -547,7 +635,11 @@ impl Brain {
                 }
                 // Whoever says stop wants no other one to go on with it.
                 Err(reason)
-                    if self.mode == AiMode::Local || stays || self.here_this_time || stopping() =>
+                    if self.mode == AiMode::Local
+                        || stays
+                        || self.here_this_time
+                        || self.is_out()
+                        || stopping() =>
                 {
                     return Err(NoAnswer::Unavailable(reason))
                 }
@@ -581,6 +673,8 @@ impl Brain {
         match self.gate.send(&cloud, request, &personal, agreed, on_text) {
             Ok(answer) => {
                 self.nothing_went_along = personal.is_empty();
+                // It's back, and the next time is a new one.
+                self.out = None;
                 Ok(Answer {
                     text: shown(answer.text.trim()),
                     source: Source::Cloud(cloud.model().to_string()),
@@ -590,11 +684,51 @@ impl Brain {
                 })
             }
             Err(Refused::NeedsConsent(items)) => Err(NoAnswer::NeedsConsent(items)),
-            Err(Refused::Failed(error)) => Err(NoAnswer::Unavailable(t!(
-                "brain.the_cloud_model_didnt_answer",
-                error = error
-            ))),
+            Err(Refused::Failed(error)) => {
+                self.note_that_it_is_out(&error);
+                // With tools there is more to hand over than one question, so
+                // whoever goes through the steps does that.
+                if question.tools.is_empty() && self.takes_over_now() {
+                    return self.ask_someone(question, agreed, on_text);
+                }
+                Err(NoAnswer::Unavailable(t!(
+                    "brain.the_cloud_model_didnt_answer",
+                    error = error
+                )))
+            }
         }
+    }
+
+    /// How long the cloud is left alone depends on what's wrong. A line that is
+    /// down can be back in a minute, and money doesn't come by itself.
+    fn note_that_it_is_out(&mut self, error: &LlmError) {
+        use crate::core::tts::openai_backend::Trouble as Of;
+        let (why, seconds) = match error {
+            LlmError::Service(Of::NoBalance) => (t!("brain.out_no_money"), 600),
+            LlmError::Service(Of::WrongKey) => (t!("brain.out_wrong_key"), 600),
+            LlmError::Service(Of::NotAllowed) => (t!("brain.out_not_allowed"), 600),
+            LlmError::Service(_) => (t!("brain.out_too_much"), 60),
+            LlmError::Timeout(_) => (t!("brain.out_too_slow"), 60),
+            LlmError::Transport(_) => (t!("brain.out_no_net"), 30),
+            _ => (t!("brain.out_not_working"), 60),
+        };
+        let told = self
+            .out
+            .as_ref()
+            .is_some_and(|out| out.told && out.why == why);
+        let for_sure = matches!(
+            error,
+            LlmError::Service(Of::NoBalance | Of::WrongKey | Of::NotAllowed)
+                | LlmError::Timeout(_)
+                | LlmError::Transport(_)
+        );
+        self.out = Some(Out {
+            why: why.to_string(),
+            wait: Duration::from_secs(seconds),
+            until: Instant::now(),
+            told,
+            for_sure,
+        });
     }
 
     /// Like [`ask`](Self::ask), reusing the answer to an identical question.
@@ -1215,5 +1349,75 @@ pub(crate) mod tests {
         assert_eq!(ask(&mut brain, "a"), "first");
         assert_eq!(ask(&mut brain, "b"), "second");
         assert_eq!(model.asked.lock().unwrap().len(), 2);
+    }
+
+    /// It can't, so the one here does. After a while it is asked again, and
+    /// when it answers, the next time that it can't is told again.
+    #[test]
+    fn the_one_here_goes_on_until_the_cloud_is_back() {
+        let here = FakeModel::saying(&["one", "two"]);
+        let (_dir, mut brain, cloud) = brain(AiMode::Cloud, here);
+        let gone = Some("no route".to_string());
+        *cloud.gone.lock().unwrap() = gone.clone();
+        let local = Source::Local("small-model".into());
+        let ask = |brain: &mut Brain| brain.ask(&question("hello"), false, &mut |_| {});
+        assert_eq!(ask(&mut brain).unwrap().source, local);
+        assert!(brain.why_here_now().is_some());
+        assert!(brain.why_here_now().is_none(), "said once");
+        // Not tried at every question: each try is a wait.
+        assert_eq!(ask(&mut brain).unwrap().source, local);
+        assert_eq!(cloud.got.lock().unwrap().len(), 1);
+
+        *cloud.gone.lock().unwrap() = None;
+        brain.out.as_mut().unwrap().until = Instant::now();
+        let back = ask(&mut brain).unwrap();
+        assert_eq!(back.source, Source::Cloud("big-model".into()));
+        assert!(brain.why_here_now().is_none());
+        *cloud.gone.lock().unwrap() = gone;
+        assert!(matches!(ask(&mut brain), Err(NoAnswer::Unavailable(_))));
+        assert!(brain.why_here_now().is_some(), "a new time is told");
+    }
+
+    /// The next step of an answer can come long after the cloud is worth a try
+    /// again. It stays with the one who began, and the answer after it doesn't.
+    #[test]
+    fn halfway_through_an_answer_nobody_changes() {
+        let (_dir, mut brain, cloud) = brain(AiMode::Cloud, FakeModel::saying(&["one", "two"]));
+        *cloud.gone.lock().unwrap() = Some("no route".into());
+        brain.takes_over = true;
+        brain.ask(&question("hello"), true, &mut |_| {}).unwrap();
+        let minutes_later = |brain: &mut Brain| {
+            let out = brain.out.as_mut().unwrap();
+            out.until = Instant::now();
+        };
+        minutes_later(&mut brain);
+        assert!(brain.thinks_there());
+        brain.stays_here_for_this();
+        assert!(!brain.thinks_there());
+        let next = brain.ask(&question("and then"), true, &mut |_| {});
+        assert_eq!(next.unwrap().text, "two");
+        minutes_later(&mut brain);
+        assert!(brain.thinks_there());
+    }
+
+    /// From the cloud to here and never the other way, only when they let it,
+    /// and not for what they asked the cloud for by name.
+    #[test]
+    fn nobody_takes_over_who_may_not() {
+        let answers = ["one", "two"];
+        for (mode, may, by_name) in [
+            (AiMode::Cloud, false, false),
+            (AiMode::Cloud, true, true),
+            (AiMode::Auto, true, true),
+        ] {
+            let (_dir, mut brain, cloud) = brain(mode, FakeModel::saying(&answers));
+            *cloud.gone.lock().unwrap() = Some("no route".into());
+            (brain.takes_over, brain.cloud_this_time) = (may, by_name);
+            let answer = brain.ask(&question("hello"), true, &mut |_| {});
+            assert!(answer.is_err(), "{mode:?} {may} {by_name}: {answer:?}");
+        }
+        let (_dir, mut brain, cloud) = brain(AiMode::Local, FakeModel::saying(&[]));
+        assert!(brain.ask(&question("hello"), true, &mut |_| {}).is_err());
+        assert!(cloud.got.lock().unwrap().is_empty());
     }
 }

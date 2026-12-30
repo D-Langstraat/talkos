@@ -708,6 +708,8 @@ impl LlmClient for Model {
 }
 
 const GOES_DEAD: &str = "(the line goes dead)";
+/// From here on the account is empty.
+const RUNS_OUT: &str = "(no money left)";
 
 struct Cloud {
     got: Mutex<Vec<String>>,
@@ -773,6 +775,9 @@ impl CloudModel for Cloud {
                     // And from then on nothing gets through.
                     false if answers[0] == GOES_DEAD => {
                         return Err(LlmError::Timeout("big took too long".into()))
+                    }
+                    false if answers[0] == RUNS_OUT => {
+                        return Err(LlmError::Service(Trouble::NoBalance))
                     }
                     false => answers.remove(0),
                 };
@@ -4326,6 +4331,49 @@ fn does_things_at_a_set_time() {
         reply.text
     );
     assert_eq!(s.questions_to_the_model(), 0);
+}
+
+/// "Shut down in two hours" is an order. The yes is in it, a minute before he
+/// says so, and it can be called off until then.
+#[test]
+fn goes_off_at_the_time_they_said() {
+    let mut s = setup(&[]);
+    let off = |s: &Setup| s.pretended().iter().any(|c| c.contains("poweroff"));
+    let told = |s: &Setup| s.pretended().iter().any(|c| c.contains("In one minute"));
+    let minutes = |some| chrono::Local::now() + chrono::Duration::minutes(some);
+    let reply = s.order("shut down the computer in 2 hours");
+    assert!(reply.ok && !reply.asks, "{reply:?}");
+    assert!(reply.text.contains("a minute before"), "{reply:?}");
+    assert_eq!(s.assistant.do_what_is_due(minutes(100)), 0);
+    s.assistant.do_what_is_due(minutes(121));
+    assert!(told(&s) && !off(&s), "{:?}", s.pretended());
+    s.assistant.do_what_is_due(minutes(123));
+    assert!(off(&s), "{:?}", s.pretended());
+    drop(s);
+
+    // Called off in that minute, and too late to be meant any more.
+    let mut s = setup(&[]);
+    s.order("shut down the computer in 2 hours");
+    s.assistant.do_what_is_due(minutes(121));
+    assert!(told(&s));
+    s.order("cancel the plan to shut down the computer");
+    s.assistant.do_what_is_due(minutes(123));
+    assert!(!off(&s), "{:?}", s.pretended());
+    s.order("shut down the computer in 2 hours");
+    s.assistant.do_what_is_due(minutes(200));
+    s.assistant.do_what_is_due(minutes(202));
+    assert!(!off(&s), "{:?}", s.pretended());
+    drop(s);
+
+    // Words that a model came up with wait for a yes, now and not then.
+    let mut s = setup(&[]);
+    let plans = "shut down the computer in 2 hours";
+    let reply = s.by_order("im off, make sure its not on all night", plans);
+    assert!(reply.asks, "{reply:?}");
+    s.assistant.do_what_is_due(minutes(121));
+    assert!(!told(&s) && !off(&s), "{:?}", s.pretended());
+    let reply = s.say(&reply.choices[0].say.clone());
+    assert!(reply.ok && !reply.asks, "{reply:?}");
 }
 
 #[test]
