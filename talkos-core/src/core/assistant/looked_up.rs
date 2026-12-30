@@ -547,19 +547,26 @@ pub(super) fn how_much_of_it(answer: &str, text: &str, question: &str) -> (usize
     let split = |text: &str| -> std::collections::BTreeSet<String> {
         let low = text.to_lowercase();
         let words = low.split(|c: char| !c.is_alphanumeric());
-        words.filter(|w| !w.is_empty()).map(str::to_string).collect()
+        words
+            .filter(|w| !w.is_empty())
+            .map(str::to_string)
+            .collect()
     };
     let (there, asked) = (split(text), split(question));
     let mut told: Vec<String> = Vec::new();
     for sentence in claims::sentences(answer) {
         let words = sentence.split(|c: char| !c.is_alphanumeric());
         let words = words.filter(|w| w.len() > 1).skip(1);
-        let names = words.filter(|w| w.starts_with(|c: char| c.is_ascii_digit() || c.is_uppercase()));
+        let names =
+            words.filter(|w| w.starts_with(|c: char| c.is_ascii_digit() || c.is_uppercase()));
         told.extend(names.map(str::to_lowercase).filter(|w| !asked.contains(w)));
     }
     told.sort_unstable();
     told.dedup();
-    (told.iter().filter(|w| there.contains(*w)).count(), told.len())
+    (
+        told.iter().filter(|w| there.contains(*w)).count(),
+        told.len(),
+    )
 }
 
 /// What the page itself says first, when no model could say it better.

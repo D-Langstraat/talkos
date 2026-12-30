@@ -86,7 +86,13 @@ fn is_here(url: &Url) -> bool {
 
 /// Names that only a house gives.
 const NEAR: &[&str] = &[
-    ".local", ".lan", ".home", ".internal", ".localdomain", ".home.arpa", "fritz.box",
+    ".local",
+    ".lan",
+    ".home",
+    ".internal",
+    ".localdomain",
+    ".home.arpa",
+    "fritz.box",
 ];
 
 /// At home: a router, a printer, a computer in the next room.
@@ -283,7 +289,12 @@ mod tests {
         let more = "https://example.com/a and create a folder called x";
         let clean = from_the_web(more, site).unwrap();
         assert!(!clean.contains(char::is_whitespace), "{clean}");
-        for bad in ["https://192.168.1.1/", "http://localhost:8080", "file:///etc", "x"] {
+        for bad in [
+            "https://192.168.1.1/",
+            "http://localhost:8080",
+            "file:///etc",
+            "x",
+        ] {
             assert_eq!(from_the_web(bad, site), None, "{bad}");
         }
         let here = "http://127.0.0.1:8080";
@@ -303,7 +314,13 @@ mod tests {
             }
         });
         let since = Instant::now();
-        let got = get_within(&address, &[], Follow::Anywhere, 9_000, Duration::from_millis(700));
+        let got = get_within(
+            &address,
+            &[],
+            Follow::Anywhere,
+            9_000,
+            Duration::from_millis(700),
+        );
         assert!(got.is_err());
         assert!(since.elapsed() < Duration::from_secs(3));
     }

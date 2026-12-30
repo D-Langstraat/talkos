@@ -305,17 +305,28 @@ fn an_answer_with_a_word_of_its_own_still_names_its_source() {
 fn a_year_that_they_never_said_doesnt_go_out() {
     let (mut s, server) = with_web(&[]);
     s.order("always look things up without asking me");
-    let asks = [
-        looks("Pale Kites best album of 2019"),
-        looks("Pale Kites best album last year"),
-        "Low Wind, from 1996.".into(),
-    ];
+    let went = |server: &FakeServer| -> Vec<String> {
+        server.requests().into_iter().map(|r| r.line).collect()
+    };
+    // Where they said when, it is counted from today.
+    let asks = [looks("Pale Kites best album of 2019"), "Low Wind.".into()];
     let reply = s.by_tools("best album of the pale kites last yr", &asks);
     assert_eq!(from(&reply), ["Pale Kites"], "{reply:?}");
-    let went: Vec<String> = server.requests().into_iter().map(|r| r.line).collect();
-    assert!(!went.is_empty() && went.iter().all(|line| !line.contains("2019")), "{went:?}");
+    // Where nothing says when, the model writes it once more.
+    let asks = [
+        looks("Pale Kites newest singer since 2018"),
+        looks("Pale Kites singer"),
+        "Ann Gray.".into(),
+    ];
+    s.by_tools("whos singing for the pale kites", &asks);
+    let lines = went(&server);
+    let has = |year: &str| lines.iter().any(|line| line.contains(year));
+    assert!(
+        !lines.is_empty() && !has("2019") && !has("2018"),
+        "{lines:?}"
+    );
     // Their own year goes along.
     let asks = [looks("Pale Kites albums of 1996"), "Low Wind.".into()];
     s.by_tools("what did the pale kites bring out in 1996", &asks);
-    assert!(server.requests().iter().any(|r| r.line.contains("1996")));
+    assert!(went(&server).iter().any(|line| line.contains("1996")));
 }

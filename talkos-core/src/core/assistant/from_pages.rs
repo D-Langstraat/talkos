@@ -255,13 +255,100 @@ fn in_order(text: &str) -> String {
 fn a_year_from_nowhere(question: &str, known: &str) -> Option<i32> {
     let years = |text: &str| -> Vec<i32> {
         let words = text.split(|c: char| !c.is_alphanumeric());
-        let years = words.filter(|word| word.len() == 4).filter_map(|word| word.parse().ok());
+        let years = words
+            .filter(|word| word.len() == 4)
+            .filter_map(|word| word.parse().ok());
         years.filter(|year| (1500..2200).contains(year)).collect()
     };
     let now = chrono::Datelike::year(&chrono::Local::now());
     let known = years(known);
     let strange = |year: &i32| !(now - 1..=now + 1).contains(year) && !known.contains(year);
     years(question).into_iter().find(strange)
+}
+
+/// The year that "last February", "this year" or "right now" means in what they
+/// typed: one that can be counted, or only that it is about now.
+#[derive(Debug, PartialEq)]
+enum When {
+    In(i32),
+    Lately,
+}
+
+fn when_they_mean(typed: &str, today: chrono::NaiveDate) -> Option<When> {
+    use chrono::Datelike;
+    let low = typed.to_lowercase();
+    let words: Vec<&str> = low
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let year = today.year();
+    for pair in words.windows(2) {
+        let goes = match pair[0] {
+            "last" | "past" => -1,
+            "this" => 0,
+            "next" => 1,
+            _ => continue,
+        };
+        if ["year", "yr"].contains(&pair[1]) {
+            return Some(When::In(year + goes));
+        }
+        // "May" and "mar" are read as months only behind one of these.
+        let Ok(month) = pair[1].parse::<chrono::Month>() else {
+            continue;
+        };
+        let month = month.number_from_month();
+        return Some(When::In(match goes {
+            -1 if month >= today.month() => year - 1,
+            1 if month <= today.month() => year + 1,
+            _ => year,
+        }));
+    }
+    let is_lately = |w: &&str| {
+        [
+            "last",
+            "latest",
+            "newest",
+            "recent",
+            "recently",
+            "current",
+            "currently",
+            "now",
+            "rn",
+            "today",
+            "tonight",
+            "yesterday",
+            "tomorrow",
+            "lately",
+            "this",
+            "next",
+        ]
+        .contains(w)
+    };
+    let days = low.contains("these days");
+    (days || words.iter().any(|w| is_lately(&w))).then_some(When::Lately)
+}
+
+/// The question with the year that they mean, and not one that a model
+/// remembers.
+fn with_their_year(question: &str, strange: i32, when: &When) -> String {
+    let strange = strange.to_string();
+    match when {
+        When::In(year) => question.replace(&strange, &year.to_string()),
+        When::Lately => {
+            let mut words: Vec<&str> = Vec::new();
+            for word in question.split_whitespace() {
+                if word.trim_matches(|c: char| !c.is_alphanumeric()) != strange {
+                    words.push(word);
+                } else if words
+                    .last()
+                    .is_some_and(|w| ["in", "of", "from", "since"].contains(w))
+                {
+                    words.pop();
+                }
+            }
+            words.join(" ")
+        }
+    }
 }
 
 /// "... set by her in late 2024", where no page has a 2024: small models add a
@@ -420,11 +507,21 @@ impl Assistant {
         }
         // "Last February" is the last one, and a model takes it for one that
         // it read about long ago.
-        let chat = self.turns.iter().rev().take(6).map(|turn| turn.text.as_str());
+        let chat = self
+            .turns
+            .iter()
+            .rev()
+            .take(6)
+            .map(|turn| turn.text.as_str());
         let known: Vec<&str> = chat.chain([typed.as_str()]).collect();
-        if let Some(year) = a_year_from_nowhere(&question, &known.join("\n")) {
-            if !std::mem::replace(&mut self.told_of_a_year, true) {
-                let now = chrono::Local::now().format("%B %-d, %Y").to_string();
+        let known = known.join("\n");
+        let today = chrono::Local::now().date_naive();
+        let mut question = question;
+        if let Some(year) = a_year_from_nowhere(&question, &known) {
+            if let Some(when) = when_they_mean(&typed, today) {
+                question = with_their_year(&question, year, &when);
+            } else if !std::mem::replace(&mut self.told_of_a_year, true) {
+                let now = today.format("%B %-d, %Y").to_string();
                 return Err(t!("from_pages.whose_year", year = year, now = now));
             }
         }
@@ -902,11 +999,49 @@ mod tests {
     fn a_year_that_nobody_gave_is_noticed() {
         let now = chrono::Datelike::year(&chrono::Local::now());
         let asks = "who won the cup in February 2019";
-        assert_eq!(a_year_from_nowhere(asks, "who took it home last feb"), Some(2019));
+        assert_eq!(
+            a_year_from_nowhere(asks, "who took it home last feb"),
+            Some(2019)
+        );
         assert_eq!(a_year_from_nowhere(asks, "the 2019 cup, who won"), None);
         let this = format!("who won the cup in {now}");
         assert_eq!(a_year_from_nowhere(&this, "who won"), None);
         assert_eq!(a_year_from_nowhere("a room for 4200 people", ""), None);
+    }
+
+    #[test]
+    fn a_year_counts_from_today() {
+        let on = |month, day| chrono::NaiveDate::from_ymd_opt(2030, month, day).unwrap();
+        let cases = [
+            (
+                "who took it home last feb",
+                on(12, 30),
+                Some(When::In(2030)),
+            ),
+            ("who took it home last feb", on(1, 5), Some(When::In(2029))),
+            (
+                "how hot was it last december",
+                on(12, 30),
+                Some(When::In(2029)),
+            ),
+            ("who won this march", on(6, 1), Some(When::In(2030))),
+            ("when is easter next yr", on(6, 1), Some(When::In(2031))),
+            ("best album last year", on(6, 1), Some(When::In(2029))),
+            ("did they win there last game", on(6, 1), Some(When::Lately)),
+            ("who runs the city these days", on(6, 1), Some(When::Lately)),
+            ("who was in charge when the wall fell", on(6, 1), None),
+        ];
+        for (typed, today, when) in cases {
+            assert_eq!(when_they_mean(typed, today), when, "{typed}");
+        }
+        let asks = "who won the cup in February 2019";
+        let with = |when| with_their_year(asks, 2019, &when);
+        assert_eq!(with(When::In(2030)), "who won the cup in February 2030");
+        assert_eq!(with(When::Lately), "who won the cup in February");
+        assert_eq!(
+            with_their_year("best cars of 2019, by sales", 2019, &When::Lately),
+            "best cars by sales"
+        );
     }
 
     #[test]
