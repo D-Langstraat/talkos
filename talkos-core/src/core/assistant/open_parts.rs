@@ -945,7 +945,7 @@ impl Assistant {
             };
             let mut hits = match query.words.is_empty() {
                 true => Vec::new(),
-                false => find::search(&self.parts.home, &query, 6),
+                false => self.files_in(&self.parts.home, &query, 6),
             };
             hits.retain(|hit| !hit.path.is_dir());
             let exactly = |hit: &&find::Hit| {

@@ -442,8 +442,7 @@ impl Assistant {
     /// Returns the name of the program that opens this kind now, or None if
     /// nothing is set.
     fn opener(&self, kind: &Kind) -> Option<String> {
-        let now = self.look_up(&format!("xdg-mime query default {}", kind.types[0]));
-        let id = now.stdout.trim().trim_end_matches(".desktop").to_string();
+        let id = self.opens_now(kind.types[0]);
         if id.is_empty() {
             return None;
         }
@@ -483,27 +482,36 @@ impl Assistant {
         reply
     }
 
-    /// Makes `app` the program for this kind from now on, and writes down what
-    /// it was before.
+    /// The program that opens files of this type now, by the name of its file.
+    /// Nothing when there is none.
+    fn opens_now(&self, file_type: &str) -> String {
+        let said = self.look_up(&format!("xdg-mime query default {file_type}"));
+        let id = said.stdout.trim();
+        id.trim_end_matches(".desktop").to_string()
+    }
+
     fn opens_with(&mut self, kind: &'static Kind, app: &App) -> Reply {
-        let set = |id: &str| -> Vec<String> {
-            let id = quote(&format!("{id}.desktop"));
-            vec![format!("xdg-mime default {id} {}", kind.types.join(" "))]
-        };
-        let before = self
-            .look_up(&format!("xdg-mime query default {}", kind.types[0]))
-            .stdout
-            .trim()
-            .trim_end_matches(".desktop")
-            .to_string();
-        if before == app.id {
+        // Each type may have had a program of its own.
+        let before: Vec<String> = kind.types.iter().map(|one| self.opens_now(one)).collect();
+        if before.iter().all(|one| *one == app.id) {
             return Reply::say(t!(
                 "defaults.already_open_in",
                 what = kind.shown(),
                 name = app.name
             ));
         }
-        let outcome = self.run_quietly(&set(&app.id)[0]);
+        let back: Vec<String> = kind
+            .types
+            .iter()
+            .zip(&before)
+            .filter(|(_, id)| !id.is_empty() && **id != app.id)
+            .map(|(one, id)| format!("xdg-mime default {} {one}", quote(&format!("{id}.desktop"))))
+            .collect();
+        let outcome = self.run_quietly(&format!(
+            "xdg-mime default {} {}",
+            quote(&format!("{}.desktop", app.id)),
+            kind.types.join(" ")
+        ));
         if !outcome.success() {
             return Reply::sorry(t!("defaults.didnt_take_that", name = app.name))
                 .details(outcome.stderr);
@@ -513,14 +521,14 @@ impl Assistant {
             what = kind.shown(),
             name = app.name
         );
-        if before.is_empty() {
+        if back.is_empty() {
             return Reply::say(says);
         }
         self.remember_change(
             &says,
             format!("what opens {}", lower(kind.shown())),
             Vec::new(),
-            set(&before),
+            back,
         )
     }
 

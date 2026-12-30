@@ -235,7 +235,7 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     let side = THE_SIDE.iter().find_map(|name| find_words(text, name))?;
     let said_bookmark = low.contains("bookmark");
     let order = off_the_front(text, POLITE);
-    let first = order.split(' ').next()?.to_lowercase();
+    let first = order.split(' ').next()?.to_ascii_lowercase();
     match first.as_str() {
         "what" | "which" | "show" | "list" | "do" | "see" | "what's" | "whats" => {
             // "Show the music folder in the sidebar" adds one.
@@ -267,9 +267,11 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         }
         "rename" | "call" | "change" => {
             let rest = off_the_front(&order[first.len()..], &["the name of", "the", "my"]);
-            let by = [" to ", " into ", " as "]
-                .iter()
-                .find_map(|to| rest.to_lowercase().find(to).map(|at| (at, at + to.len())));
+            let by = [" to ", " into ", " as "].iter().find_map(|to| {
+                rest.to_ascii_lowercase()
+                    .find(to)
+                    .map(|at| (at, at + to.len()))
+            });
             let (what, to) = match by {
                 Some((at, end)) => {
                     let what = &rest[..at];

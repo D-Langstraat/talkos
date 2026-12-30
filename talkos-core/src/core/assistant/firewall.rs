@@ -243,6 +243,11 @@ impl Assistant {
         if wish == Wish::KeepOpen && !found.open.is_empty() {
             let allow = |port: &u16| format!("sudo ufw allow {port}/tcp");
             commands.extend(found.open.iter().map(allow));
+            // Other computers find shared folders by asking around, and that
+            // goes another way than the folders themselves.
+            if found.open.iter().any(|port| [139, 445].contains(port)) {
+                commands.push("sudo ufw allow 137,138/udp".to_string());
+            }
             done = t!("firewall.on_but", what = found.in_words());
         }
         commands.push(TURN_ON.into());

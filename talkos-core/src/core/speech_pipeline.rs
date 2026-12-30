@@ -107,7 +107,9 @@ where
         // Initialize the STT backend first so it is ready to receive frames.
         self.stt_backend
             .initialize()
-            .map_err(SpeechPipelineError::Stt)?;
+            .map_err(SpeechPipelineError::Stt)
+            // One that didn't start isn't running, so it can be tried again.
+            .inspect_err(|_| self.is_running.store(false, Ordering::SeqCst))?;
 
         let stt_backend = Arc::clone(&self.stt_backend);
         let on_text_arc: Arc<dyn Fn(String) -> bool + Send + Sync> = Arc::new(on_text);
@@ -145,7 +147,8 @@ where
                     }
                 });
             })
-            .map_err(SpeechPipelineError::Voice)?;
+            .map_err(SpeechPipelineError::Voice)
+            .inspect_err(|_| self.is_running.store(false, Ordering::SeqCst))?;
 
         // This looks at the flag once, after 100 ms. If the callback already said
         // false by then, everything is shut down here. Later it is up to the

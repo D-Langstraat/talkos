@@ -745,7 +745,7 @@ impl Assistant {
             words: name.split_whitespace().map(str::to_string).collect(),
             ..Query::default()
         };
-        find::search(&self.parts.home, &query, 5)
+        self.files_in(&self.parts.home, &query, 5)
     }
 
     /// Whether they put right what was asked last.

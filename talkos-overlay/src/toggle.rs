@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use iced::futures::channel::mpsc;
 use talkos_core::core::assistant::windows;
+use talkos_core::core::desktop::key_list;
 use talkos_core::core::paths;
 use talkos_core::core::text::shorten;
 use talkos_core::t;
@@ -34,6 +35,8 @@ pub enum Press {
     Over(Option<Vec<String>>),
     /// A key of the person's own: these words, as if they were typed.
     Say(String),
+    /// Words from somewhere else. They wait in the line for Enter.
+    Write(String),
     /// From the menu on the taco: what was copied, and whether it goes right
     /// away. `None` when there was nothing, or only a picture.
     Paste(Option<String>, Then),
@@ -82,6 +85,18 @@ pub enum Then {
     IsAPicture,
 }
 
+/// What a key of theirs says goes at once, since that key was their own idea.
+/// The same words from any other program wait in the line, and so does what
+/// asks for the rights of an administrator.
+pub fn by_a_key(words: String) -> Press {
+    let printed = said_by("sh", &["-c", key_list::OWN_ONES]);
+    let is_admin = words.split_whitespace().any(|word| word == "sudo");
+    match !is_admin && key_list::a_key_says(&printed, &words) {
+        true => Press::Say(words),
+        false => Press::Write(words),
+    }
+}
+
 /// If a window is open, tell it what is wanted and return `None`: it closes
 /// for the key when it can be typed in. Otherwise become the window, and hear
 /// about later presses.
@@ -92,6 +107,7 @@ pub fn first_or_tell(press: &Press) -> Option<mpsc::UnboundedReceiver<Press>> {
         Press::Settings => Some(SETTINGS.to_string()),
         Press::Here(files) => Some(format!("{HERE}\n{}", files.join("\n"))),
         Press::Say(words) => Some(format!("{SAY}\n{words}")),
+        Press::Write(words) => Some(format!("{WRITE}\n{words}")),
         // Only the desktop says these, and to a window that is there.
         Press::Over(_) | Press::Paste(..) | Press::Ask(_) => None,
     };
@@ -232,6 +248,7 @@ fn anyway(what: &str) -> bool {
 const SETTINGS: &str = "settings";
 const HERE: &str = "here";
 const SAY: &str = "say";
+const WRITE: &str = "write";
 /// Both come from the desktop, which is the only one to know of a drag.
 const OVER: &str = "over";
 const NOT_OVER: &str = "not over";
@@ -278,6 +295,7 @@ fn wanted(caller: std::io::Result<UnixStream>) -> Press {
         Some(ASK) => Press::Nothing,
         Some(PICTURE) => Press::Paste(None, Then::IsAPicture),
         Some(NOTHING) => Press::Paste(None, Then::Wait),
+        Some(WRITE) => Press::Write(lines.collect::<Vec<_>>().join(" ")),
         Some(SAY) => Press::Say(lines.collect::<Vec<_>>().join(" ")),
         _ => Press::Key,
     }

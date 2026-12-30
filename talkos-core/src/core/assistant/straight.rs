@@ -135,6 +135,7 @@ impl Assistant {
                 Pending::Job(_)
                     | Pending::Plan(_)
                     | Pending::Offered(_)
+                    | Pending::OfferedWhole(_)
                     | Pending::Then(..)
                     | Pending::First(..)
             )
@@ -206,7 +207,9 @@ impl Assistant {
             return;
         };
         let order = order.trim();
-        if !reply.ok || !only.went_well || !self.knows(order) {
+        // What others wrote may have been behind it.
+        let read = reply.used.iter().any(super::others_words::was_brought);
+        if !reply.ok || !only.went_well || !self.knows(order) || read {
             return;
         }
         // "And in London" means something else after another line.

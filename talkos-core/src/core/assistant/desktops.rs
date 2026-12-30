@@ -698,10 +698,16 @@ impl Assistant {
         let own = now.space(number).map_or("", |space| space.name.as_str());
         let again = format!(" make {} {} false", as_text(&after), as_text(own));
         let mut undo = vec![call("Desktops", &again)];
+        // A new one gets the first number that is free, and with a gap that
+        // isn't the one it had.
+        let others: Vec<u32> = now.in_use().map(|space| space.number).collect();
+        let comes_back_as = (1..)
+            .find(|n| *n == number || !others.contains(n))
+            .unwrap_or(number);
         undo.extend(
             moved
                 .iter()
-                .map(|id| call("Send", &format!(" {id} {number}"))),
+                .map(|id| call("Send", &format!(" {id} {comes_back_as}"))),
         );
         let beside = now.called(beside);
         let name = capital(&name);

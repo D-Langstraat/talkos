@@ -87,6 +87,8 @@ impl OllamaClient {
             .connect_timeout(Duration::from_secs(3))
             // A local address must never be sent through a proxy.
             .no_proxy()
+            // Nor on to a computer that nobody named.
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("failed to build HTTP client for OllamaClient");
         Self {
@@ -285,6 +287,7 @@ impl OllamaClient {
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(3))
             .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| failed(e.to_string()))?;
         let request = http.post(format!("{}{path}", self.endpoint)).json(body);

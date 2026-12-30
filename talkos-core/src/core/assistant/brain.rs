@@ -545,7 +545,10 @@ impl Brain {
                         as_it_came: answer.as_it_came,
                     });
                 }
-                Err(reason) if self.mode == AiMode::Local || stays || self.here_this_time => {
+                // Whoever says stop wants no other one to go on with it.
+                Err(reason)
+                    if self.mode == AiMode::Local || stays || self.here_this_time || stopping() =>
+                {
                     return Err(NoAnswer::Unavailable(reason))
                 }
                 Err(reason) => why_not_local = Some(reason),

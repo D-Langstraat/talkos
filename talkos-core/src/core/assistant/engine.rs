@@ -191,13 +191,14 @@ use crate::core::semantic_search::{chat_indexer, SemanticSearchService};
 use crate::core::settings::{
     AiMode, CloudSettings, Housekeeping, Keep, Settings, Showing, Typos, VoiceSettings,
 };
+use crate::core::settings_file;
 use crate::core::stores;
 use crate::core::system_record::SystemRecord;
 use crate::core::text::shorten;
 use crate::core::theme::Theme;
 use crate::core::timers::{Timer, Timers};
 use crate::core::todos::{Todo, Todos};
-use crate::core::undo::{Change, Done, Hand, Place, PutBack, Set, UndoLog, NEWEST};
+use crate::core::undo::{Change, Done, Hand, Place, PutBack, Set, UndoLog, NEWEST, OWN};
 use crate::core::ways::How;
 
 /// A fact should be quick to read; a stuck probe must not hold up the answer.
@@ -348,7 +349,9 @@ fn whose_look(command: &str) -> lock::For {
         "dbus-send",
         "&",
     ];
-    match OPENS.iter().any(|one| command.contains(one)) {
+    // A name of theirs stands in single quotes, and a "&" in it starts nothing.
+    let without_names: String = command.split('\'').step_by(2).collect();
+    match OPENS.iter().any(|one| without_names.contains(one)) {
         true => lock::For::Them,
         false => lock::For::ALook,
     }
@@ -481,6 +484,9 @@ pub(super) enum Pending {
     ReadIn(PathBuf, Option<String>),
     /// Something I offered to do, as they would ask for it.
     Offered(String),
+    /// The same with a name in it that someone else came up with, like that of
+    /// a file. Whatever stands in the name, it is one order.
+    OfferedWhole(String),
     /// Keep this many commands, or none of those there are.
     Commands(Option<Keep>),
     /// The hidden box is open, for a key.
@@ -490,9 +496,14 @@ pub(super) enum Pending {
         question: Question,
         private: bool,
     },
+    /// Files with chats from elsewhere, to be read.
+    OldChats(Vec<PathBuf>),
+    /// It was drawn up and shown, and nothing of it has run.
+    SelfTry(super::self_repair::Proposal),
     SelfChange(super::self_repair::Proposal),
     UndoSelfChange,
-    PutBack,
+    /// The change with this time, and none that came after the question.
+    PutBack(chrono::DateTime<chrono::Local>),
     /// What belongs to this setup?
     Setup(String),
     /// What these words should do.
@@ -668,6 +679,16 @@ pub struct Assistant {
     /// What this "why" is about, as it was asked.
     pub(super) why_about: Option<why::About>,
     pub(super) counts_to_24: bool,
+    /// That the lock on folders is off was said since this program started.
+    pub(super) told_of_the_lock: bool,
+    /// The same for a line in the settings file that can't be read.
+    told_of_the_settings: std::cell::Cell<bool>,
+    /// One of TalkOS's own settings was just put back.
+    own_settings_went_back: bool,
+    /// The cloud wasn't to see this question and what came of it.
+    pub(super) said_no_to_the_cloud: bool,
+    /// Something was deleted for good in this turn.
+    just_emptied: bool,
     /// This request is part of the chat, and not only about the window.
     pub(super) kept_request: bool,
     /// It was picked in the menu.
@@ -715,6 +736,9 @@ pub struct Assistant {
     pub(super) was_picked: bool,
     /// What stands on a button is one order, whatever name is in it.
     pub(super) on_a_button: Option<String>,
+    /// An AI wants this order done. What only a press or a typed word of theirs
+    /// may do, it can't.
+    pub(super) by_an_ai: bool,
     /// Typed in the line of the settings menu.
     pub(super) in_the_menu: bool,
     /// A button was pressed, and what it does is known word for word. Then
@@ -941,10 +965,16 @@ impl Assistant {
             brought_up: RefCell::default(),
             verdict: None,
             counts_to_24: false,
+            told_of_the_lock: false,
+            told_of_the_settings: std::cell::Cell::new(false),
+            own_settings_went_back: false,
+            said_no_to_the_cloud: false,
+            just_emptied: false,
             kept_request: true,
             by_menu: false,
             was_picked: false,
             on_a_button: None,
+            by_an_ai: false,
             in_the_menu: false,
             pressed: false,
             spoke_already: false,
@@ -1258,6 +1288,32 @@ impl Assistant {
         name.map_or(String::new(), |name| t!("engine.hey", name = name))
     }
 
+    /// A mistake in the settings file, once per start: which line it is, and
+    /// what counts instead.
+    fn lines_i_cant_read(&self) -> Option<String> {
+        let unread = Settings::unread();
+        if unread.is_empty() || self.told_of_the_settings.replace(true) {
+            return None;
+        }
+        let lines: Vec<String> = unread
+            .iter()
+            .map(|one| match one.key.is_empty() {
+                true => one.line.to_string(),
+                false => format!("{} ({})", one.line, one.key),
+            })
+            .collect();
+        let file = crate::core::paths::friendly(&Settings::path());
+        let lines = lines.join(", ");
+        Some(match unread.iter().any(|one| one.is_strict_now) {
+            true => t!(
+                "engine.lines_i_cant_read_strict",
+                file = file,
+                lines = lines
+            ),
+            false => t!("engine.lines_i_cant_read", file = file, lines = lines),
+        })
+    }
+
     /// What he knows without looking around.
     fn at_hand(&self) -> Option<String> {
         if self.is_new_here() {
@@ -1278,6 +1334,9 @@ impl Assistant {
         }
         let hey = |says: String| Some([self.hey(), says].concat());
         if let Some(news) = self.went_back() {
+            return hey(news);
+        }
+        if let Some(news) = self.lines_i_cant_read() {
             return hey(news);
         }
         if let Some(news) = self.trouble_to_tell() {
@@ -1537,7 +1596,9 @@ impl Assistant {
         // Another chat may begin in here, in the same window.
         let (is_a_window, from_elsewhere) = (session.is_a_window, session.is_from_elsewhere);
         let seconds = lasts.seconds().filter(|_| is_a_window);
+        let (was, since) = (self.settings.clone(), chrono::Local::now());
         let (mut reply, opened) = open.through(seconds, || self.handle_it(session, text, progress));
+        self.own_settings_can_go_back(&was, since, text);
         session.open = open;
         session.is_a_window = is_a_window;
         session.is_from_elsewhere = from_elsewhere;
@@ -1547,6 +1608,51 @@ impl Assistant {
             one_password::is_enough(lasts, &mut reply);
         }
         reply
+    }
+
+    /// A setting of TalkOS itself goes on the list of what can be undone, like
+    /// one of the desktop. Else "undo that" would mean what came before it.
+    fn own_settings_can_go_back(
+        &mut self,
+        was: &Settings,
+        since: chrono::DateTime<chrono::Local>,
+        asked: &str,
+    ) {
+        let undid = std::mem::take(&mut self.own_settings_went_back);
+        // Where the file is gone, they had their settings deleted.
+        if undid || *was == self.settings || !Settings::path().exists() {
+            return;
+        }
+        let Some(back) = settings_file::what_was(was, &self.settings) else {
+            return;
+        };
+        // Something that was written down in this turn brings its own way back.
+        let has_one = |change: &Change| change.when >= since;
+        if self.parts.undo.all().last().is_some_and(has_one) {
+            return;
+        }
+        let about = t!("engine.my_setting").to_string();
+        // A press in the menu is no line of the chat, so it is said here.
+        self.stood_for = Some(asked.to_string());
+        let kept = self.write_down(about, Vec::new(), vec![[OWN, &back].concat()]);
+        self.stood_for = None;
+        if let Err((why, _)) = kept {
+            self.log("WARN", &format!("no way back for a setting: {why}"));
+        }
+    }
+
+    fn own_settings_back(&mut self, back: &str) {
+        self.own_settings_went_back = true;
+        let then = match settings_file::as_it_was(&self.settings, back) {
+            Ok(then) => then,
+            Err(e) => return self.log("WARN", &format!("a setting stays: {e}")),
+        };
+        if let Err(e) = then.save() {
+            return self.log("WARN", &format!("a setting stays: {e}"));
+        }
+        self.settings = then;
+        self.has_to_read = true;
+        self.thinks_by_the_settings();
     }
 
     fn handle_it(&mut self, session: &mut Session, text: &str, progress: OnProgress) -> Reply {
@@ -1808,6 +1914,9 @@ impl Assistant {
             }
             false => reply.details.is_some() || !reply.evidence.is_empty(),
         };
+        // They said no to the cloud for this one, and that no doesn't end with
+        // the next question.
+        let private = std::mem::take(&mut self.said_no_to_the_cloud) || private;
         // What the AI answered it goes on from, also when that was a list of
         // chats. "Delete that one?" has its name in it, and is about to go.
         let goes_on = reply.source != Source::BuiltIn && !reply.asks;
@@ -1826,6 +1935,7 @@ impl Assistant {
             self.last_answer = Some((reply.text.clone(), reply.details.clone()));
         }
         let level = if reply.ok { "INFO" } else { "WARN" };
+        let just_emptied = std::mem::take(&mut self.just_emptied);
         if was_private {
             return reply;
         }
@@ -1836,7 +1946,11 @@ impl Assistant {
                 reply.source.label(),
                 reply.ok,
                 reply.took_ms,
-                shorten(&reply.text.replace(['"', '\n'], " "), 160)
+                // Right after something was deleted, its name has no place here.
+                match just_emptied {
+                    true => String::new(),
+                    false => shorten(&reply.text.replace(['"', '\n'], " "), 160),
+                }
             ),
         );
         reply
@@ -2153,7 +2267,9 @@ impl Assistant {
         self.has_seen_the_news();
         self.says_what_he_reads.set(false);
         self.says_its_back.set(false);
-        if let Some(offer) = self.in_the_hello.take() {
+        // A question that came after the greeting is the one that they answer.
+        let of_the_hello = self.in_the_hello.take();
+        if let Some(offer) = of_the_hello.filter(|_| session.pending.is_none()) {
             match offer.answered(text) {
                 Some(whole) if offer.is_left_alone(whole) => {
                     return Some(Reply::say(t!("engine.okay")));
@@ -2400,7 +2516,9 @@ impl Assistant {
                     if session.choices.iter().filter(|c| !takes_it_back(c)).count() == 1
                         || session.choices.iter().any(|c| c.say == "no") =>
                 {
-                    let only = session.choices.remove(0).say;
+                    // An "Undo" may stand before it, and is never meant by a yes.
+                    let first = session.choices.iter().position(|c| !takes_it_back(c));
+                    let only = session.choices.remove(first.unwrap_or(0)).say;
                     return Some(self.press(session, &only, progress));
                 }
                 // I did ask, in my own words, and a yes goes on from there.
@@ -3139,6 +3257,15 @@ impl Assistant {
             Intent::Command(command) => self.propose_command(session, &command, progress),
             Intent::Recipe { summary, command } => {
                 let command = self.where_it_is(command);
+                // Into a folder of its own, so that nothing that is there
+                // already gets written over.
+                if let Some(file) = recipes::spills(&command) {
+                    let place = self.cwd(session).join(paths::expand_home(&file));
+                    return match place.is_file() {
+                        true => self.unpack(session, &place),
+                        false => Reply::missed(t!("recipes.not_there", what = file)),
+                    };
+                }
                 // Packing nothing makes an empty file and no complaint.
                 if let Some(what) = recipes::packs(&command) {
                     if !self.look_up(&format!("test -e {what}")).success() {
@@ -3261,7 +3388,7 @@ impl Assistant {
             if let Pending::GoesAlong(asked) = pending {
                 return self.after_going_along(session, &asked, false, progress);
             }
-            if let Pending::SelfChange(proposal) = &pending {
+            if let Pending::SelfTry(proposal) | Pending::SelfChange(proposal) = &pending {
                 proposal.discard();
             }
             // Without the list, the number will do.
@@ -3288,6 +3415,10 @@ impl Assistant {
         match pending {
             Pending::SeeTerminal => self.see_the_terminal(See::Always),
             Pending::Offered(request) => self.as_settled(session, &request, progress),
+            Pending::OfferedWhole(request) => {
+                self.on_a_button = Some(request.clone());
+                self.as_settled(session, &request, progress)
+            }
             Pending::OldTalk(asked) => self.after_old_talk(session, &asked, true, progress),
             Pending::GoesAlong(asked) => self.after_going_along(session, &asked, true, progress),
             Pending::HotKey(combo, does) => self.take_the_key(session, combo, does),
@@ -3371,9 +3502,18 @@ impl Assistant {
                 progress(Progress::Doing(t!("engine.asking_the_cloud").into()));
                 self.finish_answer(session, question, true, private, progress)
             }
+            Pending::OldChats(files) => self.read_old_chats(&files, progress),
+            Pending::SelfTry(proposal) => self.test_self_change(session, proposal, progress),
             Pending::SelfChange(proposal) => self.apply_self_change(proposal, progress),
             Pending::UndoSelfChange => self.do_undo_self_change(progress),
-            Pending::PutBack => self.do_put_back(1, None),
+            Pending::PutBack(when) => {
+                let all = self.parts.undo.all();
+                let newest = all.iter().rev().find(|change| !change.undone);
+                match newest.is_some_and(|change| change.when == when) {
+                    true => self.do_put_back(1, None),
+                    false => Reply::say(t!("engine.something_else_came")),
+                }
+            }
             Pending::Blank(start) => {
                 session.pending = Some(Pending::Blank(start));
                 Reply::ask_back(t!("engine.which_one_say_its_name"))
@@ -3701,6 +3841,9 @@ impl Assistant {
                 .any(|line| self.models_lines.borrow().contains(line));
         self.with_a_snapshot_first(&mut plan);
         if plan.by_a_model {
+            if !by_hand {
+                rating.is_only_read();
+            }
             plan.around = around(&plan, rating.risk);
             // What is known to only look may do so there without a question.
             plan.show_first |= plan.around.is_some() && rating.risk > Risk::ReadOnly;
@@ -4016,7 +4159,11 @@ impl Assistant {
             ),
             false => plan.summary.clone(),
         }));
-        let mut cwd = self.cwd(session);
+        // The folder that it was shown for. They may have gone on to another
+        // one since, and there the same name is another file.
+        let now_in = self.cwd(session);
+        let folder = plan.folder.clone().unwrap_or_else(|| now_in.clone());
+        let mut cwd = folder.clone();
         self.ran.borrow_mut().extend(plan.commands.iter().cloned());
         let before = match plan.undo.is_none() && !plan.for_good {
             true => match self.look_first(&plan.commands, &cwd, &plan.assess()) {
@@ -4054,7 +4201,8 @@ impl Assistant {
             self.parts.undo.happened_now();
         }
         let after = before.map(|before| self.look_after(before));
-        session.cwd = Some(cwd);
+        // A plan that didn't go anywhere leaves them where they are.
+        session.cwd = Some(if cwd == folder { now_in } else { cwd });
         if desktop_part.is_some() && desktop_part != installers::desktop_part(plan) {
             self.needs_a_new_sign_in.set(true);
         }
@@ -4624,6 +4772,16 @@ impl Assistant {
                         }
                     };
                     let command = plan.commands.join("\n");
+                    // The same limits as for all that a model wants to run.
+                    if let Some(no) = self.kept_out(session, &plan) {
+                        return no.details(command);
+                    }
+                    if let Some(fallen) = self.under_the_floor(session, &plan) {
+                        return Reply::sorry(fallen.why()).details(command);
+                    }
+                    if self.reaches_the_copies(session, &plan) {
+                        return Reply::sorry(t!("safe.never_the_copies")).details(command);
+                    }
                     if plan.assess().is_forbidden() {
                         return Reply::sorry(t!("engine.the_fix_the_model_came_up"))
                             .details(command);
@@ -4820,7 +4978,7 @@ impl Assistant {
             words: name.split_whitespace().map(str::to_string).collect(),
             ..Query::default()
         };
-        find::search(&self.parts.home, &query, 5)
+        self.files_in(&self.parts.home, &query, 5)
             .into_iter()
             .find(|hit| !hit.is_folder)
             .map(|hit| hit.path)
@@ -4856,7 +5014,8 @@ impl Assistant {
                 let name = hit.path.file_name().map(|n| n.to_string_lossy());
                 !hit.is_folder && name.is_some_and(|n| documents::is_a_paper(&n))
             };
-            let hit = find::search(&self.parts.home, &query, 5)
+            let hit = self
+                .files_in(&self.parts.home, &query, 5)
                 .into_iter()
                 .find(paper)?;
             let words = self.words_in(&hit.path)?;
@@ -5042,7 +5201,7 @@ impl Assistant {
                     kind: Some(Kind::Folder),
                     ..Query::default()
                 };
-                let hits = find::search(&self.parts.home, &query, 5);
+                let hits = self.files_in(&self.parts.home, &query, 5);
                 FoundFiles { hits, sure: false }
             }
             false => self.find_the_file(&wanted),
@@ -5613,14 +5772,14 @@ impl Assistant {
         match self.write_down(about.clone(), set.clone(), undo.clone()) {
             Ok(()) => Reply::say(says).choice(t!("engine.undo"), "undo that"),
             // Something that can't be taken back later is taken back now.
-            Err((why, change)) => {
+            Err((why, mut change)) => {
                 self.log("WARN", &format!("change not written down: {why}"));
                 let hand = Hand {
                     runner: self.parts.runner.as_ref(),
                     home: &self.parts.home,
                     copies: &self.parts.copies,
                 };
-                match hand.put_back(&change) {
+                match hand.put_back(&mut change) {
                     Ok(done) if done.left.is_empty() => {
                         Reply::sorry(t!("engine.i_put_it_back_because", why = why))
                     }
@@ -5652,6 +5811,7 @@ impl Assistant {
             part_of: self.part_of,
             own_code: false,
             undone: false,
+            tried: false,
             unwritten: false,
         };
         let saved = self.parts.undo.add(change.clone());
@@ -5678,6 +5838,7 @@ impl Assistant {
                     .to_string();
                 let about = last.about.clone();
                 let own_code = last.own_code;
+                let its_time = last.when;
                 // "Undo that" after something else would undo the wrong thing.
                 // What was undone in the meantime is nothing else.
                 let gone_again = |record: &Record| {
@@ -5702,7 +5863,7 @@ impl Assistant {
                     session.pending = Some(if own_code {
                         Pending::UndoSelfChange
                     } else {
-                        Pending::PutBack
+                        Pending::PutBack(its_time)
                     });
                     return Reply::ask(
                         t!(
@@ -5765,6 +5926,7 @@ impl Assistant {
         let (mut done, mut left, mut beside) = (Vec::new(), Vec::new(), Vec::new());
         let mut any_step = false;
         let mut asked = String::new();
+        let mut trouble = None;
         // All that one ask came to is one thing to take back.
         let only_last = how_many == 1 && about.is_none();
         let mut open = all.iter().rev().filter(|c| !c.undone && !c.own_code);
@@ -5787,6 +5949,10 @@ impl Assistant {
                     self.log("WARN", &format!("order of messages not kept: {e}"));
                 }
             }
+            for back in change.undo.iter().filter_map(|c| c.strip_prefix(OWN)) {
+                self.own_settings_back(back);
+            }
+            let had_steps = !change.undo.is_empty();
             match self.hand().put_back(change) {
                 Ok(Done {
                     left: others,
@@ -5799,8 +5965,8 @@ impl Assistant {
                             clock.before.as_ref().is_some_and(|b| b.contains("24h"));
                         said_at::count_to_24(self.counts_to_24);
                     }
-                    any_step |= !change.undo.is_empty();
-                    if others.len() < change.set.len() || !change.undo.is_empty() {
+                    any_step |= had_steps;
+                    if others.len() < change.set.len() || had_steps {
                         asked.clone_from(&change.asked);
                         done.push(change.about.clone());
                     }
@@ -5808,23 +5974,40 @@ impl Assistant {
                 }
                 Err(why) => {
                     let why = why.trim_end_matches('.');
-                    return Reply::sorry(if change.undo.is_empty() {
-                        t!(
+                    let mut says = match had_steps {
+                        false => t!(
                             "engine.i_couldnt_put_the_back",
                             about = change.about,
                             why = why
-                        )
-                    } else {
-                        t!("engine.i_couldnt_undo_that", why = why)
-                    });
+                        ),
+                        true => t!("engine.i_couldnt_undo_that", why = why),
+                    };
+                    // It doesn't stand in the way of what was done before it.
+                    if std::mem::replace(&mut change.tried, true) {
+                        change.undone = true;
+                        says = [&says, " ", t!("engine.i_leave_that_one")].concat();
+                    }
+                    trouble = Some(says);
+                    break;
                 }
             }
         }
-        if done.is_empty() && left.is_empty() {
+        if done.is_empty() && left.is_empty() && trouble.is_none() {
             return Reply::say(t!("engine.theres_nothing_like_that_for_me"));
         }
         if let Err(e) = self.parts.undo.save(all) {
             self.log("WARN", &format!("undo not written down: {e}"));
+        }
+        if let Some(trouble) = trouble {
+            done.dedup();
+            return Reply::sorry(match done.is_empty() {
+                true => trouble,
+                false => t!(
+                    "engine.back_and_then",
+                    done = done.join(", "),
+                    trouble = trouble
+                ),
+            });
         }
         done.sort();
         done.dedup();
@@ -6342,6 +6525,12 @@ impl Assistant {
     }
 
     /// A folder by everyday name, path, or a name somewhere under home.
+    /// Their home folder, or one around it, also when a link leads there.
+    pub(super) fn is_the_whole_home(&self, path: &Path) -> bool {
+        let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        real(&self.parts.home).starts_with(real(path))
+    }
+
     pub(super) fn folder(&self, said: &str) -> Option<PathBuf> {
         let lower = said.trim().to_lowercase();
         if let Some(path) = self.known_folder(&lower) {
@@ -6376,12 +6565,16 @@ impl Assistant {
         if direct.is_dir() {
             return Some(direct);
         }
+        // Written out as a path, it is that folder in any case or none at all.
+        if said.contains('/') {
+            return paths::in_any_case(&direct).filter(|path| path.is_dir());
+        }
         let query = Query {
             words: said.split_whitespace().map(str::to_string).collect(),
             kind: Some(Kind::Folder),
             ..Query::default()
         };
-        find::search(&self.parts.home, &query, 1)
+        self.files_in(&self.parts.home, &query, 1)
             .pop()
             .map(|hit| hit.path)
     }
@@ -6404,11 +6597,11 @@ impl Assistant {
             largest_first: request.largest_first,
             ..Query::default()
         };
-        let mut hits = find::search(&root, &query, 9);
+        let mut hits = self.files_in(&root, &query, 9);
         if hits.is_empty() && query.kind.is_some() && !query.words.is_empty() {
             // People say file for a folder, and document for a sheet.
             query.kind = None;
-            hits = find::search(&root, &query, 9);
+            hits = self.files_in(&root, &query, 9);
         }
         if hits.is_empty() {
             let what = match (request.words.join(" "), request.kind) {
@@ -6458,6 +6651,12 @@ impl Assistant {
             Some(Err(e)) => return Reply::sorry(t!("engine.i_couldnt_search_your_files", e = e)),
             None => Vec::new(),
         };
+        // A list of logins isn't opened for anybody, so no piece of it is
+        // shown or handed on either.
+        let hits: Vec<_> = hits
+            .into_iter()
+            .filter(|hit| !super::stays_here::may_hold_one(&hit.path))
+            .collect();
         if hits.is_empty() {
             return Reply::sorry(t!(
                 "engine.nothing_in_mentions",
@@ -6776,13 +6975,13 @@ impl Assistant {
                     kind: kind.map(|(kind, _)| kind),
                     ..Query::default()
                 };
-                find::search(&root, &query, usize::MAX)
+                self.files_in(&root, &query, usize::MAX)
                     .into_iter()
                     .map(|h| h.path)
                     .collect()
             }
             Some(ext) => {
-                let everything = find::search(&root, &Query::default(), usize::MAX);
+                let everything = self.files_in(&root, &Query::default(), usize::MAX);
                 let ending = format!(".{ext}");
                 everything
                     .into_iter()
@@ -6803,7 +7002,7 @@ impl Assistant {
                 root = paths::friendly(&root)
             ));
         }
-        if files.iter().any(|p| self.parts.home.starts_with(p)) {
+        if files.iter().any(|p| self.is_the_whole_home(p)) {
             return Reply::sorry(t!("engine.thats_your_whole_home_folder_i"));
         }
         let summary = match files.as_slice() {
@@ -6890,7 +7089,7 @@ impl Assistant {
             kind,
             ..Query::default()
         };
-        let mut hits = find::search(root.unwrap_or(&self.parts.home), &query, 4);
+        let mut hits = self.files_in(root.unwrap_or(&self.parts.home), &query, 4);
         if is_a_file {
             hits.retain(|hit| !hit.is_folder);
         }
@@ -6928,7 +7127,7 @@ impl Assistant {
             words: words.into_iter().map(str::to_string).collect(),
             ..Query::default()
         };
-        let mut hits = find::search(root.unwrap_or(&self.parts.home), &query, 500);
+        let mut hits = self.files_in(root.unwrap_or(&self.parts.home), &query, 500);
         hits.retain(|hit| {
             let has_it = hit
                 .path
@@ -6966,7 +7165,8 @@ impl Assistant {
                 inside.map(|e| e.path()).partition(|path| kind.fits(path));
             !fit.is_empty() && fit.len() > other.len()
         };
-        let mut hits = find::search(&self.parts.home, &query, 6)
+        let mut hits = self
+            .files_in(&self.parts.home, &query, 6)
             .into_iter()
             .map(|hit| hit.path)
             .filter(full);
@@ -7062,9 +7262,10 @@ impl Assistant {
             .map(|f| paths::expand_home(f))
             .collect();
         self.has_to_read = false;
+        let closed = self.closed_ones();
         match self.parts.files.as_mut() {
             Some(index) => {
-                index.update(&roots)?;
+                index.update_outside(&roots, &closed)?;
                 Ok(index.len())
             }
             None => Err("the file index isn't available".to_string()),
@@ -7096,7 +7297,7 @@ impl Assistant {
             }
             Care::Never => {
                 // It was said, so it is in the chat already. Take it out.
-                self.erase_from_chats(&lesson);
+                let _ = self.erase_from_chats(&lesson);
                 Reply::sorry(t!("engine.i_dont_keep_passwords_keys_or"))
             }
             Care::Ask => {
@@ -7255,9 +7456,12 @@ impl Assistant {
     fn told_it_is_forgotten(&mut self, gone: Result<Vec<Lesson>, String>) -> Reply {
         match gone {
             Ok(gone) => {
-                for lesson in &gone {
-                    self.erase_from_chats(lesson);
-                }
+                // They leave the old chats too, and where that failed it's said.
+                let is_in_chats = gone.iter().any(|one| matches!(one, Lesson::Note(_)));
+                let trouble = gone
+                    .iter()
+                    .filter_map(|lesson| self.erase_from_chats(lesson).err())
+                    .next_back();
                 // A phrase is named, since it is theirs to say again. What they
                 // told about themselves is gone, also from what he says now.
                 let phrases: Vec<String> = gone
@@ -7266,11 +7470,13 @@ impl Assistant {
                     .map(|one| format!("\"{}\"", one.said()))
                     .collect();
                 let facts = gone.iter().filter(|one| one.is_a_way().is_none()).count();
-                Reply::say(match (facts, phrases.len()) {
-                    (0, 1..=5) => {
+                Reply::say(match (trouble, facts, phrases.len()) {
+                    (Some(e), ..) => t!("voice.forgotten_only_here", e = e),
+                    (None, 0, 1..=5) => {
                         t!("engine.no_special_meaning", all = phrases.join(", "))
                     }
-                    _ => voice::forgotten().to_string(),
+                    (None, ..) if is_in_chats => voice::forgotten().to_string(),
+                    (None, ..) => t!("voice.forgotten_here").to_string(),
                 })
             }
             Err(e) => Reply::sorry(t!("engine.i_couldnt_do_that", e = e)),
@@ -7283,6 +7489,7 @@ impl Assistant {
         if went.is_empty() {
             return;
         }
+        self.just_emptied = true;
         let has = |kind| went.contains(&kind);
         if has(Kind::Chats) {
             self.conversation = self.parts.memory.get_or_create_active_conversation().ok();
@@ -7312,10 +7519,7 @@ impl Assistant {
         if has(Kind::Settings) {
             self.settings = Settings::load().unwrap_or_default();
             self.has_to_read = false;
-            self.brain.mode = self.settings.ai.mode;
-            self.brain.thinking = self.settings.ai.thinking;
-            self.brain.share_personal = self.settings.cloud.share_personal_context;
-            self.brain.asks_first = self.settings.cloud.ask_first;
+            self.thinks_by_the_settings();
             self.parts.files = FileIndex::open_default().ok();
         }
         if has(Kind::Settings) || has(Kind::CloudKey) {
@@ -7325,10 +7529,13 @@ impl Assistant {
 
     /// Forgetting a fact means the chats that mention it lose it too, or
     /// search would bring it straight back.
-    fn erase_from_chats(&mut self, lesson: &Lesson) {
+    ///
+    /// Out: what went wrong, if anything did. The rest is cleaned all the same.
+    fn erase_from_chats(&mut self, lesson: &Lesson) -> Result<(), String> {
         let Lesson::Note(text) = lesson else {
-            return;
+            return Ok(());
         };
+        let mut trouble = Ok(());
         for wording in [text.clone(), lesson.describe()] {
             let wording = wording.trim_end_matches('.');
             let erased = self
@@ -7340,6 +7547,7 @@ impl Assistant {
                 .and_then(|()| stores::scrub_records(wording).map_err(|e| e.to_string()));
             if let Err(e) = erased {
                 self.log("WARN", &format!("old chats not cleaned: {e}"));
+                trouble = Err(e);
             }
             let lower = wording.to_lowercase();
             let inside = as_in_json(&lower);
@@ -7353,6 +7561,7 @@ impl Assistant {
                 turn.as_read.take_if(|read| read.has(&lower));
             }
         }
+        trouble
     }
 
     pub(super) fn set_voice(&mut self, change: impl Fn(&mut VoiceSettings), said: &str) -> Reply {
@@ -7565,6 +7774,13 @@ impl Assistant {
             });
         }
         reply
+    }
+
+    pub(super) fn thinks_by_the_settings(&mut self) {
+        self.brain.mode = self.settings.ai.mode;
+        self.brain.thinking = self.settings.ai.thinking;
+        self.brain.share_personal = self.settings.cloud.share_personal_context;
+        self.brain.asks_first = self.settings.cloud.ask_first;
     }
 
     /// Think here or in the cloud from now on.

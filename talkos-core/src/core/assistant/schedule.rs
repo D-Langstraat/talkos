@@ -200,6 +200,8 @@ pub struct Draft {
 
 /// Where a plan comes from that rings when it is time.
 const ALARM: &str = "alarm";
+/// A plan in words that they typed.
+const THEIRS: &str = "in their own words";
 
 /// The time in these words, for an alarm. What else they say is its name.
 /// Nobody asks to be woken in the evening without saying so.
@@ -1039,6 +1041,8 @@ impl Assistant {
         let mut todo = Todo::new(kind, &draft.request);
         if draft.rings {
             todo.origin = ALARM.to_string();
+        } else if kind == Kind::Do && self.they_said(&draft.request) {
+            todo.origin = THEIRS.to_string();
         }
         if draft.signed_in {
             todo.repeat = Some(draft.sign_in());
@@ -1122,7 +1126,7 @@ impl Assistant {
 
     /// Nobody is there to say yes at that time, so what needs one is refused
     /// now rather than then.
-    fn cannot_do_alone(&self, draft: &Draft) -> Option<Reply> {
+    pub(super) fn cannot_do_alone(&self, draft: &Draft) -> Option<Reply> {
         let request = draft.request.as_str();
         let reminder = format!("remind me to {request}{}", draft.time_in_words());
         let reminder = |reply: Reply| match draft.when_away || draft.signed_in {
@@ -1335,7 +1339,7 @@ impl Assistant {
                 (State::Waiting, missed)
             }
             Kind::Do => {
-                let reply = self.do_alone(&todo.text);
+                let reply = self.do_alone(&todo);
                 self.note_run(&todo, reply.ok && !reply.asks, &reply.text);
                 if reply.asks {
                     let says = t!("schedule.it_was_time_for_but_that", request = todo.text);
@@ -1389,7 +1393,22 @@ impl Assistant {
     }
 
     /// With the same rules as when they ask in person.
-    pub(super) fn do_alone(&mut self, request: &str) -> Reply {
+    /// What lets him do more is only done where they said it themselves, and
+    /// not where an AI put it into a plan.
+    pub(super) fn do_alone(&mut self, todo: &Todo) -> Reply {
+        let was = self.as_it_is();
+        let reply = self.do_as_planned(&todo.text);
+        if todo.origin == THEIRS {
+            return reply;
+        }
+        match self.opened_more_and_went_back(was) {
+            Ok(false) => reply,
+            Ok(true) => Reply::sorry(t!("schedule.only_you_say_that", request = todo.text)),
+            Err(e) => Reply::sorry(e),
+        }
+    }
+
+    fn do_as_planned(&mut self, request: &str) -> Reply {
         let mut session = Session::default();
         // It isn't typed, so it is no part of the chat.
         let by_menu = std::mem::replace(&mut self.by_menu, true);

@@ -479,7 +479,7 @@ impl Assistant {
             if self.is_open_already(thing_of(&todo)) {
                 return Some(false);
             }
-            let reply = self.do_alone(&todo.text);
+            let reply = self.do_alone(&todo);
             let ok = reply.ok && !reply.asks;
             // Kept as what happened, and the words only when it went wrong.
             let done = Todo {

@@ -222,10 +222,9 @@ impl Assistant {
         if !others.is_empty() {
             evidence.push(Evidence::new("other open windows", others.join("\n")));
         }
-        let ask = format!(
-            "The user is looking at the window \"{}\" and asks: {ask}",
-            front.label()
-        );
+        // The title of a window is written by whoever made the page, so it
+        // stays with what was read and never gets into the question.
+        let ask = format!("The user is looking at the window that is shown first, and asks: {ask}");
         self.explain_evidence(session, &ask, evidence, progress)
     }
 }

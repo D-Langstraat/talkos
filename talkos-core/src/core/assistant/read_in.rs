@@ -14,6 +14,7 @@ use super::reply::{Choice, Progress, Reply};
 use super::said_at;
 use crate::core::paths;
 use crate::core::settings::{AiMode, Allowed, May};
+use crate::core::web_page::is_this_computer;
 use crate::t;
 use std::path::{Path, PathBuf};
 
@@ -238,7 +239,7 @@ impl Assistant {
         let Some(path) = self.folder(said) else {
             return Reply::missed(t!("engine.i_cant_find_a_folder_called_2", said = said));
         };
-        if path == self.parts.home || self.parts.home.starts_with(&path) {
+        if self.is_the_whole_home(&path) {
             return Reply::sorry(t!("engine.thats_your_whole_home_folder_pick"));
         }
         if self.is_the_private_one(&path) {
@@ -266,6 +267,11 @@ impl Assistant {
             );
         }
         let cloud = match (self.status().mode, self.settings.voice.cloud) {
+            // The address of the model can be another computer, and then this
+            // would be no true word.
+            (AiMode::Local, _) if !is_this_computer(&self.settings.local.endpoint) => {
+                t!("read_in.goes_to_your_model")
+            }
             (AiMode::Local, _) => t!("read_in.stays_here"),
             (AiMode::Cloud, _) if !self.settings.cloud.ask_first => t!("read_in.may_go_out"),
             _ if self.settings.cloud.share_personal_context => t!("read_in.may_go_out"),
@@ -383,6 +389,15 @@ impl Assistant {
             false => self.on_the_list(said).into_iter().collect(),
         };
         if gone.is_empty() {
+            // The last time it may have been taken off and still be in there.
+            let path = self.folder(said);
+            let index = self.parts.files.as_ref().zip(path);
+            let left = index.is_some_and(|(index, path)| index.count_in(&path) > 0);
+            if left || self.has_to_read {
+                if let Err(e) = self.drop_what_is_closed() {
+                    return Reply::sorry(t!("engine.i_couldnt_drop_what_i_had", e = e));
+                }
+            }
             return self.wasnt_on_the_list(said, all);
         }
         // What the files are called, before that is gone too.
@@ -399,19 +414,16 @@ impl Assistant {
             _ => None,
         };
         files.allowed.retain(|f, _| !gone.contains(f));
-        files.may.retain(|f, _| !gone.contains(f));
+        // Not read any more is no leave to change it.
+        let by_a_press = self.by_menu;
+        files
+            .may
+            .retain(|f, may| !gone.contains(f) || *may != May::Change && !by_a_press);
         if let Err(e) = self.settings.save() {
             // Not read any more from now on, but it would be after a restart.
             return Reply::sorry(t!("engine.i_couldnt_save_that", e = e));
         }
-        self.brain.forget_answers();
-        let dropped = self
-            .update_files()
-            .and_then(|_| match self.parts.files.as_ref() {
-                Some(index) => index.wipe(),
-                None => Ok(()),
-            });
-        if let Err(e) = dropped {
+        if let Err(e) = self.drop_what_is_closed() {
             return Reply::sorry(t!("engine.i_couldnt_drop_what_i_had", e = e));
         }
         let still: Vec<PathBuf> = self

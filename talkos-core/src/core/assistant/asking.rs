@@ -28,7 +28,7 @@ pub(super) fn leans_on_the_last(text: &str) -> bool {
 }
 
 /// "Open my folder", said by him.
-fn as_he_asks(request: &str) -> String {
+pub(super) fn as_he_asks(request: &str) -> String {
     // "Don't let apps know where I am" is "not let apps know where you are".
     let request = match request.strip_prefix("don't ") {
         Some(rest) => format!("not {rest}"),

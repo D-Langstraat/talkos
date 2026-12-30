@@ -383,13 +383,26 @@ fn editor(home: &Path) -> Option<Sender> {
         return None;
     }
     let text = fs::read_to_string(&file).unwrap_or_default();
+    // A line behind "//" is only a note there and sets nothing.
+    let text: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    let text = text.join("\n");
     let place = quote(&file.to_string_lossy());
     let key = format!("\"{EDITOR_KEY}\"");
     let level = text.split_once(&key).and_then(|(_, after)| {
         let after = after.trim_start().strip_prefix(':')?.trim_start();
         after.strip_prefix('"')?.split('"').next()
     });
-    let set = |to: &str| format!("sed -i 's/{key}: *\"[a-z]*\"/{key}: \"{to}\"/' {place}");
+    let set = |to: &str| {
+        let any = "[[:space:]]*";
+        format!("sed -i '/^{any}\\/\\//!s/{key}{any}:{any}\"[a-zA-Z]*\"/{key}: \"{to}\"/' {place}")
+    };
+    // Looked at once more, so that nobody says "off" when it isn't.
+    let is_off = format!(
+        "grep -v '^[[:space:]]*//' {place} | grep -Eq '{key}[[:space:]]*:[[:space:]]*\"off\"'"
+    );
     let empty = text
         .trim()
         .trim_matches(['{', '}'])
@@ -415,6 +428,7 @@ fn editor(home: &Path) -> Option<Sender> {
         ),
     };
     let on = level != Some("off");
+    let off = [off, vec![is_off]].concat();
     Some(Sender {
         does: t!("sends.editor_does").into(),
         name: t!("sends.editor").into(),
@@ -697,6 +711,8 @@ mod tests {
             "{}\n",
             "{\n    // big letters\n    \"editor.fontSize\": 20\n}\n",
             "{\n    \"telemetry.telemetryLevel\": \"error\",\n    \"a\": {}\n}\n",
+            "{\n    \"telemetry.telemetryLevel\" : \"all\"\n}\n",
+            "{\n    // \"telemetry.telemetryLevel\": \"off\",\n    \"a\": 1\n}\n",
         ] {
             fs::write(&file, before).unwrap();
             let sender = editor(home.path()).unwrap();

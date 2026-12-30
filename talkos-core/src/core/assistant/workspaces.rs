@@ -344,8 +344,8 @@ impl Assistant {
         // where we are. A monitor is counted from 101.
         let numbers: Vec<u32> = sent
             .stdout
+            .replace("uint32", "")
             .split(|c: char| !c.is_ascii_digit())
-            .filter(|n| !n.is_empty() && *n != "32")
             .filter_map(|n| n.parse().ok())
             .collect();
         let [was, now, here] = numbers[..] else {

@@ -2310,7 +2310,7 @@ impl Assistant {
             kind: Some(kind),
             ..Query::default()
         };
-        let mut found = find::search(&folder, &query, usize::MAX);
+        let mut found = self.files_in(&folder, &query, usize::MAX);
         let shown = paths::friendly(&folder);
         if found.is_empty() {
             return Reply::say(t!(
@@ -2538,7 +2538,8 @@ impl Assistant {
             changed_since: SystemTime::now().checked_sub(Duration::from_secs(60 * 86_400)),
             ..Query::default()
         };
-        let newest = find::search(&self.parts.home, &query, 200)
+        let newest = self
+            .files_in(&self.parts.home, &query, 200)
             .into_iter()
             .filter(|hit| !hit.is_folder)
             .max_by_key(|hit| hit.changed);
@@ -2572,7 +2573,7 @@ impl Assistant {
         let plan = Plan::new(
             t!("everyday.pack_into", from = from, to = to),
             vec![format!(
-                "python3 -m zipfile -c {packed} {}",
+                "python3 -I -m zipfile -c {packed} {}",
                 quote(&folder.to_string_lossy())
             )],
         )
@@ -2605,7 +2606,8 @@ impl Assistant {
             changed_since: start,
             ..Query::default()
         };
-        let mut files: Vec<_> = find::search(&self.parts.home, &query, 400)
+        let mut files: Vec<_> = self
+            .files_in(&self.parts.home, &query, 400)
             .into_iter()
             .filter(|hit| !hit.is_folder && on_that_day(hit.changed))
             .collect();

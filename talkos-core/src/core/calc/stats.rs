@@ -511,13 +511,19 @@ pub fn gap_between_shares(one: Share, other: Share, sure: f64) -> Is<Interval> {
     interval(p - q, error, Curve::Normal, sure)
 }
 
-/// Returns how many values are needed for the average to be off by no more than
-/// `off`, rounded up.
+/// Nobody can ask half a person, so what is needed goes up to the next whole
+/// one. What is over by the last digits of the machine is over by nothing.
+pub fn up_to_a_whole(needed: f64) -> f64 {
+    (needed - 1e-9).ceil()
+}
+
+/// How many are needed to be off by no more than this, before going up to a
+/// whole one.
 pub fn needed_for_mean(off: f64, spread: f64, sure: f64) -> Is<f64> {
     if off <= 0.0 || spread <= 0.0 || !(sure > 0.0 && sure < 1.0) {
         return Err(Cant::OutOfRange);
     }
-    Ok((Curve::Normal.reach(sure) * spread / off).powi(2).ceil())
+    Ok((Curve::Normal.reach(sure) * spread / off).powi(2))
 }
 
 /// Returns how many are needed for a share to be off by no more than `off`,
@@ -528,7 +534,7 @@ pub fn needed_for_share(off: f64, part: f64, sure: f64) -> Is<f64> {
         return Err(Cant::OutOfRange);
     }
     let z = Curve::Normal.reach(sure);
-    Ok((z * z * part * (1.0 - part) / (off * off)).ceil())
+    Ok(z * z * part * (1.0 - part) / (off * off))
 }
 
 // ============================================================================
@@ -854,8 +860,10 @@ mod tests {
         .unwrap();
         close(one.at, 1.6);
         close(one.chance, 0.109_598_58);
-        assert_eq!(needed_for_share(0.03, 0.5, 0.95).unwrap(), 1068.0);
-        assert_eq!(needed_for_mean(2.0, 15.0, 0.95).unwrap(), 217.0);
+        let share = needed_for_share(0.03, 0.5, 0.95).unwrap();
+        assert!(share.fract() != 0.0 && up_to_a_whole(share) == 1068.0);
+        let mean = needed_for_mean(2.0, 15.0, 0.95).unwrap();
+        assert!(mean.fract() != 0.0 && up_to_a_whole(mean) == 217.0);
         // Two by two: the same as two shares, squared.
         let square = table(&[vec![30.0, 20.0], vec![15.0, 35.0]]).unwrap();
         let (one, other) = (

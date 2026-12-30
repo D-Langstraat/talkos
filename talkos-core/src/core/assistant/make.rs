@@ -11,7 +11,7 @@ use super::office;
 use super::reply::{Progress, Reply};
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::exec::plan::{quote, Plan};
-use crate::core::files::find::{self, Kind, Query};
+use crate::core::files::find::{Kind, Query};
 use crate::core::paths;
 use crate::t;
 use serde::{Deserialize, Serialize};
@@ -627,7 +627,8 @@ impl Assistant {
             kind: Some(Kind::Folder),
             ..Query::default()
         };
-        let mut found: Vec<PathBuf> = find::search(&self.parts.home, &query, 50)
+        let mut found: Vec<PathBuf> = self
+            .files_in(&self.parts.home, &query, 50)
             .into_iter()
             .map(|hit| hit.path)
             .filter(|p| {

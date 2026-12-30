@@ -512,8 +512,9 @@ fn a_fact_is_kept_when_they_said_it_themselves() {
         );
         let all = known(&mut s);
         assert!(!all.contains("Ines") && all.contains("Bo"), "{all}");
-        // Whoever answers can miss it. It is kept all the same, and said.
-        let (reply, _) = does(&mut s, "my brother's name is Oskar", &["Nice name.".into()]);
+        // Whoever answers can miss an order. It holds all the same, and is said.
+        let order = "remember that my brother's name is Oskar";
+        let (reply, _) = does(&mut s, order, &["Nice name.".into()]);
         assert!(reply.text.starts_with("Nice name.\n\n"), "{reply:?}");
         assert!(reply.text.contains("Oskar"), "{reply:?}");
         assert!(known(&mut s).contains("Oskar"));

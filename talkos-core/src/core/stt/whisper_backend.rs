@@ -359,9 +359,11 @@ impl SpeechToTextBackend for WhisperSTTBackend {
             (0, 0)
         };
 
-        // Load the model
+        // Load the model (debug output will be suppressed if suppress_output is true)
+        // A model that doesn't load is told further down: what is printed has to
+        // go to the terminal again in any case.
         let ctx = WhisperContext::new_with_params(model_path_str, ctx_params)
-            .map_err(|e| STTError::EngineFailure(format!("Failed to load model: {}", e)))?;
+            .map_err(|e| STTError::EngineFailure(format!("Failed to load model: {}", e)));
 
         // Point stdout and stderr back at what they were
         if suppress_output {
@@ -388,6 +390,8 @@ impl SpeechToTextBackend for WhisperSTTBackend {
                 }
             }
         }
+
+        let ctx = ctx?;
 
         // Store context
         let mut context_lock = self

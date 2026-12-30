@@ -240,7 +240,9 @@ fn detect_temperature_unit(user_text: &str) -> Option<String> {
 /// Returns what stands behind the first " in ", or else " at ", or else " for
 /// ", without a closing question mark or period. None when there is nothing.
 fn extract_location_segment(user_text: &str) -> Option<String> {
-    let lower = user_text.to_lowercase();
+    // Places found in here are used on the text itself, so it has to keep its
+    // length. Turkish letters get longer in lower case.
+    let lower = user_text.to_ascii_lowercase();
 
     for conn in [" in ", " at ", " for "].iter() {
         if let Some(i) = lower.find(conn) {

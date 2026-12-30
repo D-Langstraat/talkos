@@ -214,7 +214,7 @@ impl Assistant {
         let tries = wanted.tries();
         let there = wanted.place.iter().map(|(_, folder)| folder.as_path());
         for root in there.chain([self.parts.home.as_path()]) {
-            let mut hits = find::first_of(root, &tries, 50);
+            let mut hits = self.first_files_in(root, &tries, 50);
             if hits.is_empty() {
                 continue;
             }

@@ -232,7 +232,8 @@ impl Assistant {
                 );
                 plan.sets = Some(Box::new(Upkeep {
                     paco: settings.paco,
-                    parts: Vec::new(),
+                    // With the permission the trash stops emptying itself.
+                    parts: vec![Part::CleanUp],
                     how: Housekeeping::AskFirst,
                 }));
                 self.propose(session, plan, progress)

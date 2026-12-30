@@ -182,6 +182,14 @@ impl Assistant {
 
     pub(super) fn open_by_name(&mut self, session: &mut Session, input: &Value) -> Ran {
         let what = text_in(input, "what")?;
+        let is_strange = self.is_a_strange_address(&what);
+        if is_strange && (!self.may_do || self.others_words_stand_here()) {
+            let order = ["open ", &what].concat();
+            return Ok(Found {
+                asks: Some(Box::new(self.ask_whether(&order, order.clone()))),
+                ..Found::default()
+            });
+        }
         let reply = self.act(session, Intent::Open(what.clone()), &mut |_| {});
         if reply.asks || reply.choices.len() > 1 {
             // Several have that name, and the chat may say which one.

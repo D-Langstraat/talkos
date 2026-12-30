@@ -6,7 +6,7 @@
 use super::engine::{Assistant, Session};
 use super::explain::Evidence;
 use super::reply::Reply;
-use crate::core::files::find::{self, Hit, Query};
+use crate::core::files::find::{Hit, Query};
 use crate::core::paths;
 use crate::t;
 use std::path::Path;
@@ -136,7 +136,7 @@ impl Assistant {
             words: name.split_whitespace().map(str::to_string).collect(),
             ..Query::default()
         };
-        let mut hits = find::search(&self.parts.home, &query, 9);
+        let mut hits = self.files_in(&self.parts.home, &query, 9);
         if !certain {
             // "Where is Lisbon" is only about a file when there is one. Two
             // words that a name begins with are no accident either: the price

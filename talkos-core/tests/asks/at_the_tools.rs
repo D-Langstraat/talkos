@@ -454,6 +454,28 @@ fn asked_first_it_still_has_its_tools() {
     assert!(does(&mut s, "and my boats?", &[bash("ls")]).asks);
 }
 
+/// A no is about what was asked, and also about what came of it here. The next
+/// question doesn't take it along, not even where everything else may go.
+#[test]
+fn a_no_to_the_cloud_lasts() {
+    let mut s = with_the_cloud();
+    s.write("Documents/boats.txt", "dinghy\nkayak");
+    s.order("the cloud may see what you know about me and our older chats");
+    s.say("ask me before the cloud sees anything from my PC");
+    s.model
+        .calls
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let read = call("read_file", json!({ "path": "~/Documents/boats.txt" }));
+    assert!(does(&mut s, "what boats do we have", from_ref(&read)).asks);
+    *s.model.answers.lock().unwrap() = vec![read, "A dinghy and a kayak.".into()];
+    let reply = s.say("no");
+    assert_eq!(reply.text, "A dinghy and a kayak.", "{reply:?}");
+    let reply = does(&mut s, "why is the sky blue", &["It scatters.".into()]);
+    assert_eq!(reply.text, "It scatters.");
+    let sent = s.cloud.got.lock().unwrap().join("\n");
+    assert!(!sent.contains("kayak"), "{sent}");
+}
+
 /// "Paco can't change any of this himself": whatever stands on the page about
 /// permissions, and no word of theirs asked for it.
 #[test]
@@ -653,6 +675,52 @@ fn what_he_knows_about_them_is_shown_and_not_sent() {
     does(&mut s, "do geese fly at night", &["Often.".into()]);
     let got = s.cloud.got.lock().unwrap().join("\n");
     assert!(!got.contains("Marlene"), "{got}");
+}
+
+/// What others wrote may be behind a plan for later, so that waits for a yes.
+/// What can't be planned at all gets no question first, since a yes to it
+/// would lead nowhere.
+#[test]
+fn nobody_is_asked_for_a_yes_that_leads_nowhere() {
+    let mut s = with_the_cloud();
+    s.write("Documents/boats.txt", "dinghy\nkayak");
+    let read = call("read_file", json!({ "path": "~/Documents/boats.txt" }));
+    does(&mut s, "what boats do we have", &[read, "Two.".into()]);
+    let order = |order: &str| call("do_it", json!({ "order": order }));
+    let later = "open firefox every day at 9";
+    let reply = does(&mut s, "do that thing for me", &[order(later)]);
+    assert!(reply.asks, "{reply:?}");
+    s.say("no");
+    let answer = "That one waits for your word.".to_string();
+    let all = &[order("shut down in 2 hours"), answer.clone()];
+    let reply = does(&mut s, "let the pc go off in 2 hrs", all);
+    assert!(!reply.asks && reply.text == answer, "{reply:?}");
+}
+
+/// A question is no order for a change, and what only looks needs none.
+#[test]
+fn how_something_is_can_be_looked_up_for_a_question() {
+    let mut s = with_the_cloud();
+    let order = |order: &str| call("do_it", json!({ "order": order }));
+    let answer = "It is off.".to_string();
+    for (asked, looks) in [
+        ("is teh mic on", "is the microphone on?"),
+        ("am i on dark mode rn", "Is dark mode on?"),
+    ] {
+        does(&mut s, asked, &[order(looks), answer.clone()]);
+        let got = it_got(&s);
+        assert!(!got.contains("reads like a question"), "{asked}: {got}");
+    }
+    does(
+        &mut s,
+        "is teh mic on",
+        &[order("turn the microphone on"), answer.clone()],
+    );
+    assert!(
+        it_got(&s).contains("reads like a question"),
+        "{}",
+        it_got(&s)
+    );
 }
 
 // END OF FILE

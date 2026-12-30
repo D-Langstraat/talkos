@@ -308,10 +308,26 @@ impl Assistant {
                 }
             }
         };
-        // A whole path is what they picked in the window for it.
-        let picked = to.starts_with('/');
+        // A whole path is what they picked in the window for it. An AI can
+        // write one as well, so for it the same goes as for a command.
+        let picked = to.starts_with('/') && !self.by_an_ai;
         if let Some(no) = self.shut_out(&folder, false).filter(|_| !picked) {
             return Some(no);
+        }
+        if self.by_an_ai {
+            if let Some(no) = self.shut_out(&from, true) {
+                return Some(no);
+            }
+            let hidden = |path: &Path| {
+                let below = path.strip_prefix(&self.parts.home).unwrap_or(path);
+                below.components().any(|part| {
+                    let name = part.as_os_str().to_string_lossy();
+                    name.starts_with('.') && name != ".." && name != "."
+                })
+            };
+            if hidden(&folder.join(&name)) || hidden(&from) {
+                return Some(Reply::sorry(t!("tools.a_hidden_place")));
+            }
         }
         let copy = a_free_name(&folder, &name)?;
         if let Err(e) = copy_to(&from, &copy) {

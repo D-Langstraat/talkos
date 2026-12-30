@@ -156,7 +156,9 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     {
         return private.then_some(Wish::More);
     }
-    if has(&["leave", "keep", "don't", "dont", "not"]) {
+    // "It's not working" says nothing about leaving it.
+    let no = has(&["don't", "dont", "not"]) && has(&["change", "touch", "switch", "set"]);
+    if has(&["leave", "keep"]) || no {
         return Some(Wish::LeaveIt);
     }
     let asks = [

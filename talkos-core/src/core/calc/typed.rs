@@ -667,13 +667,13 @@ fn of_an_ask(out: &mut Figures, ask: &Ask, like: Like) -> Result<(), Cant> {
         Ask::NeededForMean { off, spread, sure } => {
             let needed = stats::needed_for_mean(*off, *spread, sure.unwrap_or(SURE))?;
             out.put("needed, before rounding up", needed);
-            out.put("needed", needed.ceil());
+            out.put("needed", stats::up_to_a_whole(needed));
         }
         Ask::NeededForShare { off, part, sure } => {
             let part = part.unwrap_or(0.5);
             let needed = stats::needed_for_share(*off, part, sure.unwrap_or(SURE))?;
             out.put("needed, before rounding up", needed);
-            out.put("needed", needed.ceil());
+            out.put("needed", stats::up_to_a_whole(needed));
         }
         Ask::Pick(of, pick) => {
             let ways = super::curves::ways_to_pick(*of, *pick);

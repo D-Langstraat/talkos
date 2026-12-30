@@ -928,7 +928,7 @@ impl Assistant {
                 Some(self.rename_dropped(session, &from, name))
             }
             Deed::Trash => {
-                if files.iter().any(|p| self.parts.home.starts_with(p)) {
+                if files.iter().any(|p| self.is_the_whole_home(p)) {
                     return Some(Reply::sorry(t!("engine.thats_your_whole_home_folder_i")));
                 }
                 let commands = over_all(&files, |names| format!("gio trash -- {names}"));
@@ -1168,7 +1168,7 @@ impl Assistant {
         };
         let place = quote(&zip.to_string_lossy());
         let names: Vec<String> = files.iter().map(|p| quote(&p.to_string_lossy())).collect();
-        let command = format!("python3 -m zipfile -c {place} {}", names.join(" "));
+        let command = format!("python3 -I -m zipfile -c {place} {}", names.join(" "));
         let shown = names_of(files);
         let zip_name = name_of(&zip);
         let plan = Plan::new(
@@ -1184,7 +1184,7 @@ impl Assistant {
     }
 
     /// Into a folder of its own beside it, so nothing gets mixed up.
-    fn unpack(&mut self, session: &mut Session, one: &Path) -> Reply {
+    pub(super) fn unpack(&mut self, session: &mut Session, one: &Path) -> Reply {
         let name = name_of(one);
         let stem = [".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tgz"]
             .iter()
@@ -1205,9 +1205,9 @@ impl Assistant {
             quote(&folder.to_string_lossy()),
         );
         let command = if ends_with(one, &["zip"]) {
-            format!("mkdir -- {to} && python3 -m zipfile -e {from} {to}")
+            format!("mkdir -- {to} && python3 -I -m zipfile -e {from} {to}")
         } else if name.contains(".tar") || ends_with(one, &["tgz"]) {
-            format!("mkdir -- {to} && tar -xf {from} -C {to}")
+            format!("mkdir -- {to} && tar --force-local -xf {from} -C {to}")
         } else {
             return Reply::sorry(t!("dropped.cant_unpack", name = name))
                 .choice(t!("dropped.open_it"), "open it");

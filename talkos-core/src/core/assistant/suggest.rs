@@ -586,7 +586,7 @@ impl Assistant {
             true => format!("play {}", item.of),
             false => format!("play {}", item.path.display()),
         };
-        session.pending = Some(Pending::Offered(play));
+        session.pending = Some(Pending::OfferedWhole(play));
         Reply::ask(says, "yes").choice(t!("suggest.another"), ANOTHER)
     }
 

@@ -845,7 +845,8 @@ impl Assistant {
             if !may || !web_page::is_out_there(address) || address.ends_with(".pdf") {
                 return None;
             }
-            let got = web_page::get_within(address, &[], Follow::Anywhere, MOST_BYTES, FOR_A_PAGE);
+            let got =
+                web_page::get_within(address, &[], Follow::OnlyOutThere, MOST_BYTES, FOR_A_PAGE);
             read_page::words_on(&got.ok()?).ok().map(|read| read.text)
         }
     }

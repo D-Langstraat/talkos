@@ -524,7 +524,7 @@ impl Assistant {
             );
         }
         let folder = match (&wish.place, wish.saves && !wish.background) {
-            (_, false) => match a_place_to_show() {
+            (_, false) => match a_place_to_show(self.is_private()) {
                 Ok(folder) => Some(folder),
                 Err(e) => return Reply::sorry(t!("get_picture.not_saved", e = e)),
             },
@@ -736,16 +736,37 @@ impl Picture {
     }
 }
 
+/// In front of a folder that goes with its private chat.
+const PRIVATE: &str = "private-";
+
+/// What was shown in a private chat is gone when the chat is.
+pub(super) fn forget_private_ones() {
+    let all = std::fs::read_dir(stores::at("shown"));
+    for one in all.into_iter().flatten().flatten() {
+        if one.file_name().to_string_lossy().starts_with(PRIVATE) {
+            let _ = std::fs::remove_dir_all(one.path());
+        }
+    }
+}
+
 /// A new folder of my own, so that a picture has a plain name in it. Those
 /// from long ago go first.
-fn a_place_to_show() -> std::io::Result<PathBuf> {
+fn a_place_to_show(private: bool) -> std::io::Result<PathBuf> {
     let all = stores::at("shown");
     paths::create_private_dir(&all)?;
     tidy(&all, DAYS, MOST_BYTES);
+    if !private {
+        // Left by one that was cut off.
+        forget_private_ones();
+    }
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default();
-    let folder = all.join(now.as_millis().to_string());
+    let name = now.as_millis().to_string();
+    let folder = all.join(match private {
+        true => [PRIVATE, &name].concat(),
+        false => name,
+    });
     paths::create_private_dir(&folder)?;
     Ok(folder)
 }

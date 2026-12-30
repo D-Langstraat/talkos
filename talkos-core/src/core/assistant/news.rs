@@ -47,7 +47,7 @@ pub(super) fn understand(text: &str) -> bool {
 }
 
 /// What each version brought, the newest first and the most useful on top.
-fn all() -> [(&'static str, Vec<&'static str>); 19] {
+fn all() -> [(&'static str, Vec<&'static str>); 20] {
     let long = vec![
         t!("news.long_pages"),
         t!("news.where_from"),
@@ -210,8 +210,16 @@ fn all() -> [(&'static str, Vec<&'static str>); 19] {
         t!("news.louder"),
         t!("news.left_and_right"),
         t!("news.settings_meanwhile"),
+        t!("news.low_or_high"),
+    ];
+    let holds = vec![
+        t!("news.no_orders_from_a_page"),
+        t!("news.keys_anywhere"),
+        t!("news.stays_by_hand"),
+        t!("news.only_looks"),
     ];
     [
+        ("0.5.27", holds),
         ("0.5.26", looks_up),
         ("0.5.25", the_web),
         ("0.5.24", pictures),

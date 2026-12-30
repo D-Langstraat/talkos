@@ -12,6 +12,7 @@ mod people;
 mod playing;
 mod spaces;
 mod starts;
+mod steered;
 mod steps;
 mod web;
 
@@ -135,8 +136,15 @@ impl CarefulRunner {
         };
         let stdout = std::fs::read_to_string(self.home.join(file)).ok()?;
         self.pretended.lock().unwrap().push(command.to_string());
+        // Apt begins with that where it gives up.
+        let failed = stdout.starts_with("E: ");
         Some(Outcome {
-            exit_code: Some(0),
+            exit_code: Some(if failed { 100 } else { 0 }),
+            stderr: if failed {
+                stdout.clone()
+            } else {
+                String::new()
+            },
             stdout,
             ..Outcome::default()
         })
@@ -412,7 +420,10 @@ impl Runner for CarefulRunner {
         // Everything, in a home where a test needs what programs really do.
         // The desktop itself never is.
         let desktop = command.contains("org.talkos.Desktop");
-        let all = self.home.join(".all-is-real").exists() && !desktop;
+        // Nothing opens a window here, however real the rest is.
+        let opens = ["xdg-open", "gtk-launch", "gio launch", "gio open"];
+        let opens = opens.iter().any(|one| command.contains(one));
+        let all = self.home.join(".all-is-real").exists() && !desktop && !opens;
         let real = REAL.contains(&first) && !network || python || all;
         if real && cwd.starts_with(&self.home) {
             // Folders really get made, and the test can still see it asked.
@@ -3437,11 +3448,12 @@ fn settings_change_step_by_step_and_all_go_back() {
     assert_eq!(reply.text, "3 things, newest first.");
     assert!(!format!("{reply:?}").contains(" AM") && !format!("{reply:?}").contains(" PM"));
 
-    // The user changed the clock by hand since: that is not ours to undo.
-    s.setting(CLOCK, "'12h'");
+    // They changed the size by hand since: that is not ours to undo.
+    s.setting(TEXT, "1.75");
     let reply = s.order("put all my settings back");
-    assert_eq!(s.now(TEXT), "1.0");
-    assert!(reply.text.contains("clock"), "{}", reply.text);
+    assert_eq!(s.now(TEXT), "1.75");
+    assert_eq!(s.now(CLOCK), "'12h'");
+    assert!(reply.text.contains("text size"), "{}", reply.text);
 
     // A setting this computer doesn't have is an honest no.
     let reply = s.order("move the dock to the left");
@@ -3746,6 +3758,9 @@ fn a_new_version_comes_from_a_file() {
         "{reply:?}"
     );
     assert!(!ran(&s, "apt-get install"));
+    assert!(reply.text.contains("where it's from"), "{reply:?}");
+    // Another file under that name after the question isn't what goes in.
+    put("talkos_99.10.0_amd64.deb", "other\t1.0\n");
     // Whether there is something left to do is known before the yes.
     assert!(reply.text.contains("don't have to log out"), "{reply:?}");
     let reply = s.say("yes");
@@ -3755,15 +3770,11 @@ fn a_new_version_comes_from_a_file() {
         "{reply:?}"
     );
     assert!(ran(&s, "/talkos_99.10.0.deb"));
+    put("talkos_99.10.0_amd64.deb", "talkos\t99.10.0\n");
     // The copy lies in a new folder of its own.
     let all = s.pretended();
-    let made = all.iter().find_map(|c| c.split("mkdir -m 755 ").nth(1));
-    let made = made.unwrap().split_whitespace().next().unwrap().to_string();
-    assert!(made.starts_with("/tmp/talkos-"), "{made}");
-    assert!(ran(
-        &s,
-        &format!("sudo apt-get install -y {made}/talkos_99.10.0.deb")
-    ));
+    let made = all.iter().find_map(|c| c.split("install -y ").nth(1));
+    assert!(made.unwrap().starts_with("/tmp/talkos-"), "{made:?}");
 
     // Still being copied, and the one before it is in already.
     for gone in ["talkos_99.10.0_amd64.deb", "talkos_99.9.0_amd64.deb"] {
@@ -4264,15 +4275,38 @@ fn does_things_at_a_set_time() {
         .unwrap()
         .contains("work apps"));
 
-    // Eight days on, it has been time for that. Once, however late.
+    // On the next working day at eight it's done, and only once.
+    use chrono::{Datelike, TimeZone, Weekday};
     let before = s.pretended().len();
-    let soon = chrono::Local::now() + chrono::Duration::days(8);
-    assert_eq!(s.assistant.do_what_is_due(chrono::Local::now()), 0);
-    assert_eq!(s.assistant.do_what_is_due(soon), 1);
-    assert_eq!(s.assistant.do_what_is_due(soon), 0);
-    assert!(s.pretended()[before..]
-        .iter()
-        .any(|c| c.contains("Notifications.Notify")));
+    let now = chrono::Local::now();
+    let works = |day: &chrono::NaiveDate| !matches!(day.weekday(), Weekday::Sat | Weekday::Sun);
+    let day = (1..5).map(|on| now.date_naive() + chrono::Duration::days(on));
+    let at_eight = |day: chrono::NaiveDate| {
+        let time = day.and_hms_opt(8, 1, 0).unwrap();
+        chrono::Local.from_local_datetime(&time).unwrap()
+    };
+    let days: Vec<_> = day.filter(works).collect();
+    // Today at eight can still be ahead.
+    let first = match (works(&now.date_naive()), at_eight(now.date_naive()) > now) {
+        (true, true) => at_eight(now.date_naive()),
+        _ => at_eight(days[0]),
+    };
+    assert_eq!(s.assistant.do_what_is_due(now), 0);
+    assert_eq!(s.assistant.do_what_is_due(first), 1);
+    assert_eq!(s.assistant.do_what_is_due(first), 0);
+    let did = s.pretended()[before..].join("\n");
+    assert!(did.contains("firefox"), "the thing itself is done: {did}");
+
+    // Days later it's too late for it, so it's told and not done.
+    let before = s.pretended().len();
+    let later = first + chrono::Duration::days(8);
+    assert_eq!(s.assistant.do_what_is_due(later), 1);
+    let did = s.pretended()[before..].join("\n");
+    assert!(did.contains("Notifications.Notify"), "{did}");
+    assert!(
+        did.contains("missed") && !did.contains("firefox.desktop"),
+        "{did}"
+    );
 
     // Undo right after takes the plan away again.
     s.order("remind me in 10 minutes to check the oven");
@@ -5034,13 +5068,20 @@ fn old_chats_from_elsewhere_are_found_and_forgotten() {
         {"sender":"assistant","text":"Sounds like a good day out.","created_at":"2025-06-01T10:00:05Z"}]}]"#;
     assert!(s.order("import my chats").text.contains("export"));
     s.write("Downloads/conversations.json", old);
+    // Which file it is comes first, since anything could have put it there.
     let reply = s.order("import my chats");
+    assert!(
+        reply.asks && reply.text.contains("Downloads/conversations.json"),
+        "{reply:?}"
+    );
+    let reply = s.say("yes");
     assert!(reply.text.contains("1 old chat"), "{reply:?}");
     let reply = s.order("what did we say about the boat");
     let found = reply.details.clone().unwrap_or_default();
     assert!(found.contains("Harbor Hank"), "{reply:?}");
     assert!(found.contains("2025"), "{found}");
-    assert!(s.order("import my chats").text.contains("already"));
+    s.order("import my chats");
+    assert!(s.say("yes").text.contains("already"));
 
     // Whoever answers a plain question about their life looks there.
     let search = || {
@@ -5056,6 +5097,15 @@ fn old_chats_from_elsewhere_are_found_and_forgotten() {
         read.contains("rented the blue boat") && read.contains("2025"),
         "{read}"
     );
+    // What stands in it came from elsewhere, so it is no order either.
+    s.write(".profile", "umask 022\n");
+    let does = serde_json::json!({ "command": "echo true >> ~/.profile", "says": "Sets it up." });
+    let set_up = "find where we rented the blue boat and note it down";
+    let reply = s.by_tools(set_up, &[search(), call("terminal", does)]);
+    assert!(reply.asks, "{reply:?}");
+    let profile = std::fs::read_to_string(s.home.join(".profile")).unwrap();
+    assert_eq!(profile, "umask 022\n");
+    s.say("no");
 
     assert!(s.order("forget my old chats").text.contains("Gone"));
     std::fs::remove_file(s.home.join("Downloads/conversations.json")).unwrap();
@@ -9183,7 +9233,6 @@ fn who_said_yes_to_both_is_asked_once_about_tidying_up() {
 fn one_yes_updates_and_then_shuts_down() {
     let mut s = setup(&[]);
     let off = |s: &Setup| s.pretended().iter().any(|c| c.contains("poweroff"));
-    // An update that fails leaves the computer on, with something to read.
     s.write("apt-says", "");
     let reply = s.order("finish up and shut down");
     assert!(
@@ -9201,6 +9250,18 @@ fn one_yes_updates_and_then_shuts_down() {
     let reply = s.say("no");
     assert!(!reply.asks, "{reply:?}");
     assert!(!off(&s));
+    drop(s);
+
+    // An update that fails leaves the computer on, with something to read.
+    let mut s = setup(&[]);
+    s.write(
+        "apt-says",
+        "E: Failed to fetch http://example.com/a.deb  404  Not Found\n",
+    );
+    s.order("finish up and shut down");
+    let reply = s.say("yes");
+    assert!(!off(&s), "{reply:?}\n{:?}", s.pretended());
+    assert!(!reply.ok, "{reply:?}");
 }
 
 #[test]

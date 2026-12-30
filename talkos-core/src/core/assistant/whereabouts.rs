@@ -27,8 +27,14 @@ use std::path::{Path, PathBuf};
 const MOST: usize = 5;
 
 /// Everything with exactly this name, the nearest to the home folder first.
-/// "taxes/2024" has to be in a folder "taxes".
-pub(super) fn named(name: &str, home: &Path, others: &[PathBuf]) -> Vec<PathBuf> {
+/// "taxes/2024" has to be in a folder "taxes". Nothing is told of the `closed`
+/// folders, where he may not look.
+pub(super) fn named(
+    name: &str,
+    home: &Path,
+    others: &[PathBuf],
+    closed: &[PathBuf],
+) -> Vec<PathBuf> {
     let wanted = Path::new(name.trim_end_matches('/'));
     let Some(last) = wanted.file_name().map(|n| n.to_string_lossy().into_owned()) else {
         return Vec::new();
@@ -54,7 +60,7 @@ pub(super) fn named(name: &str, home: &Path, others: &[PathBuf]) -> Vec<PathBuf>
     };
     let mut found: Vec<PathBuf> = Vec::new();
     for place in std::iter::once(home).chain(others.iter().map(PathBuf::as_path)) {
-        let hits = find::search(place, &query, 300);
+        let hits = find::first_outside(place, std::slice::from_ref(&query), 300, closed);
         let mut here: Vec<PathBuf> = hits
             .into_iter()
             .map(|hit| hit.path)
@@ -249,7 +255,7 @@ impl Assistant {
             return None;
         }
         let home = self.parts.home.clone();
-        let found: Vec<PathBuf> = named(&name, &home, &plugged_in())
+        let found: Vec<PathBuf> = named(&name, &home, &plugged_in(), &self.closed_ones())
             .into_iter()
             .filter(|path| !path.starts_with(here.join(&name)))
             .collect();
@@ -354,7 +360,7 @@ impl Assistant {
             let to = to.text.as_str();
             let is_name = !to.starts_with(['/', '~', '.']) && to != name;
             if is_name && !here.join(to).exists() {
-                let folders: Vec<PathBuf> = named(to, &self.parts.home, &[])
+                let folders: Vec<PathBuf> = named(to, &self.parts.home, &[], &self.closed_ones())
                     .into_iter()
                     .filter(|p| p.is_dir())
                     .collect();
@@ -421,7 +427,7 @@ mod tests {
             std::fs::write(at, "x").unwrap();
         }
         let get = |name: &str| -> Vec<String> {
-            named(name, &home, &[])
+            named(name, &home, &[], &[])
                 .iter()
                 .map(|p| p.strip_prefix(&home).unwrap().display().to_string())
                 .collect()
@@ -431,7 +437,7 @@ mod tests {
         assert_eq!(get("boat/plan.txt"), ["Documents/boat/plan.txt"]);
         assert_eq!(get("boat"), ["Documents/boat", "Pictures/boat"]);
         assert_eq!(get("seeds.csv"), ["seeds.csv", "Garden/seeds.csv"]);
-        assert_eq!(nearest(&named("seeds.csv", &home, &[])).len(), 1);
+        assert_eq!(nearest(&named("seeds.csv", &home, &[], &[])).len(), 1);
         assert!(get("nothing.txt").is_empty() && get("../x").is_empty());
         assert!(
             is_one_command("mv a b") && !is_one_command("cat a | wc") && !is_one_command("a\nb")

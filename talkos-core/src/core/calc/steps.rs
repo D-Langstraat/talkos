@@ -1632,7 +1632,7 @@ fn bell_at(part: f64, mean: f64, spread: f64) -> Result<Worked, Cant> {
 /// than `off`.
 fn needed_for_mean(off: f64, spread: f64, sure: Option<f64>) -> Result<Worked, Cant> {
     let (sure, took) = took(sure);
-    let n = stats::needed_for_mean(off, spread, sure)?;
+    let n = stats::up_to_a_whole(stats::needed_for_mean(off, spread, sure)?);
     let z = curves::normal_at(f64::midpoint(1.0, sure));
     let steps = vec![
         t!("calc.reach_z", sure = percent(sure), reach = figure(z)),
@@ -1663,7 +1663,7 @@ fn needed_for_mean(off: f64, spread: f64, sure: Option<f64>) -> Result<Worked, C
 fn needed_for_share(off: f64, part: Option<f64>, sure: Option<f64>) -> Result<Worked, Cant> {
     let (sure, took) = took(sure);
     let expected = part.unwrap_or(0.5);
-    let n = stats::needed_for_share(off, expected, sure)?;
+    let n = stats::up_to_a_whole(stats::needed_for_share(off, expected, sure)?);
     let z = curves::normal_at(f64::midpoint(1.0, sure));
     let mut steps = vec![t!("calc.reach_z", sure = percent(sure), reach = figure(z))];
     if part.is_none() {

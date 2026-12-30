@@ -202,6 +202,7 @@ pub mod calc;
 pub mod day_by_day;
 /// User settings.
 pub mod settings;
+pub mod settings_file;
 pub mod stores;
 pub mod system_record;
 

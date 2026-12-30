@@ -624,6 +624,12 @@ impl Assistant {
         if same {
             return Reply::say(t!("hot_keys.does_already", keys = keys));
         }
+        // Another job on the key that opens this window: one other way in has to
+        // be left.
+        let opens_us = has_it.iter().any(|key| key.opens_us());
+        if opens_us && !self.key_is_ours("super-key") {
+            return Reply::ask_back(t!("hot_keys.the_last_one", keys = keys));
+        }
         let ours_too = combo.sup && combo.key == "Tab" && !combo.ctrl && !combo.alt && !combo.shift;
         // With the setting of TalkOS on, Super and Tab show all windows. The
         // question names that job then, and not the one from the list.
@@ -641,13 +647,7 @@ impl Assistant {
                 "yes",
             );
         }
-        // `set` holds the commands for the change, and `back` those that put
-        // everything back as it is now.
-        let mut set: Vec<String> = has_it
-            .iter()
-            .filter(|key| !key.opens_us())
-            .map(|key| key.without(&combo))
-            .collect();
+        let mut set: Vec<String> = has_it.iter().map(|key| key.without(&combo)).collect();
         let mut back: Vec<String> = has_it.iter().map(|key| key.as_it_is()).collect();
         if ours_too && self.key_is_ours("super-tab") {
             set.insert(0, "gsettings set org.talkos.desktop super-tab false".into());
@@ -805,7 +805,11 @@ impl Assistant {
                 "gsettings set org.talkos.desktop super-key false".to_string(),
                 "gsettings set org.gnome.mutter overlay-key ''".to_string(),
             ];
-            let back = vec!["gsettings reset org.gnome.mutter overlay-key".to_string()];
+            let mut back = vec!["gsettings reset org.gnome.mutter overlay-key".to_string()];
+            // It opened this window before.
+            if self.key_is_ours("super-key") {
+                back.push("gsettings set org.talkos.desktop super-key true".into());
+            }
             return match self.set_keys(&set, &back) {
                 Err(reply) => reply,
                 Ok(()) => self.remember_change(

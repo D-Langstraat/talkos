@@ -121,7 +121,7 @@ fn main() -> iced::Result {
     let press = match std::env::args().nth(1).as_deref() {
         Some("--settings") => Press::Settings,
         Some("--here") => Press::Here(std::env::args().skip(2).collect()),
-        Some("--say") => Press::Say(std::env::args().skip(2).collect::<Vec<_>>().join(" ")),
+        Some("--say") => toggle::by_a_key(std::env::args().skip(2).collect::<Vec<_>>().join(" ")),
         Some("--restart") if !toggle::start_over() => return Ok(()),
         // A file that was opened with us, in Files.
         Some(file) if !file.starts_with("--") => Press::Here(std::env::args().skip(1).collect()),
@@ -942,6 +942,7 @@ impl App {
                 Press::Here(files) => Message::Here(files),
                 Press::Over(files) => Message::Over(files),
                 Press::Say(words) => Message::Say(words),
+                Press::Write(words) => Message::FromTheTaco(Some(words), toggle::Then::Wait),
                 Press::Paste(text, then) => Message::FromTheTaco(text, then),
                 Press::Ask(asked) => Message::AskedElsewhere(asked),
                 Press::Nothing => Message::Opened,
@@ -984,6 +985,10 @@ impl App {
                 ..Status::as_set(&Settings::load().unwrap_or_default())
             },
             shown: SHOWN,
+            input: match press {
+                Press::Write(words) => words.clone(),
+                _ => String::new(),
+            },
             ..Self::default()
         };
         (
@@ -1518,6 +1523,9 @@ impl App {
                 self.say_or_run(command, true)
             }
             Message::Send if self.question.is_some() => {
+                if self.is_too_soon() {
+                    return Task::none();
+                }
                 let words = std::mem::take(&mut self.input);
                 self.answer(words)
             }
@@ -3018,7 +3026,9 @@ impl App {
         let Some((question, _)) = &self.question else {
             return Task::none();
         };
-        if question.hidden && words.is_empty() {
+        // An empty line is a yes to "[Y/n]", and nobody said that.
+        let is_no_answer = question.hidden || !question.choices.is_empty();
+        if self.is_too_soon() || words.is_empty() && is_no_answer {
             return Task::none();
         }
         let id = question.id;
@@ -3070,11 +3080,18 @@ impl App {
         }
     }
 
-    /// The number of a button under a question. Not in the first moment: that
-    /// key was meant for something else.
+    /// The question has only just come up. A key or a click in that moment was
+    /// meant for something else.
+    fn is_too_soon(&self) -> bool {
+        const A_MOMENT: Duration = Duration::from_millis(700);
+        let since = self.question.as_ref().map(|(_, since)| since.elapsed());
+        since.is_some_and(|since| since < A_MOMENT)
+    }
+
+    /// The number of a button under a question.
     fn choice_of(&self, typed: &str) -> Option<String> {
-        let (question, since) = self.question.as_ref()?;
-        if !self.input.is_empty() || since.elapsed() < Duration::from_millis(700) {
+        let (question, _) = self.question.as_ref()?;
+        if !self.input.is_empty() || self.is_too_soon() {
             return None;
         }
         let number = typed.parse::<usize>().ok()?.checked_sub(1)?;

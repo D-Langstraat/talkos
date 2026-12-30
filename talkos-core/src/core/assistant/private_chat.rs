@@ -346,6 +346,7 @@ impl Assistant {
         self.parts.journal.write_nothing(false);
         let changes = self.parts.undo.write_nothing(false);
         self.parts.copies.forget_private();
+        super::get_picture::forget_private_ones();
         self.parts.gate.write_no_words(false);
         self.brain.private = false;
         self.acted = None;

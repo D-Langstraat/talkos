@@ -192,7 +192,9 @@ fn answer_size(keep: bool) -> String {
 ///
 /// Returns `call` with 15 seconds in place of "--timeout 2".
 fn slowly(call: String) -> String {
-    call.replacen("--timeout 2 ", "--timeout 15 ", 1)
+    let longer = call.replacen("--timeout 5 ", "--timeout 15 ", 1);
+    debug_assert_ne!(longer, call, "the call has another time by now");
+    longer
 }
 
 // ============================================================================

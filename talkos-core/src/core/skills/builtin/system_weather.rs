@@ -35,6 +35,10 @@ use serde_json::{json, Value};
 use std::time::Duration;
 
 use crate::core::skills::skill::{SkillBackend, SkillResult};
+use crate::core::web_page;
+
+/// More than any forecast has.
+const MOST_BYTES: u64 = 4 * 1024 * 1024;
 
 // ============================================================================
 // Initialization: Constants
@@ -331,7 +335,8 @@ fn infer_location_from_query(query: &str) -> Option<String> {
         return None;
     }
 
-    let lower = original.to_lowercase();
+    // It keeps its length, so a place in here is the same place there.
+    let lower = original.to_ascii_lowercase();
 
     // Common patterns:
     // - "weather in X"
@@ -469,7 +474,7 @@ fn strip_trailing_location_hints(s: &str) -> String {
             changed_any = true;
         }
 
-        let lower = trimmed.to_lowercase();
+        let lower = trimmed.to_ascii_lowercase();
 
         // 2) Strip trailing time/unit hints if present at the end.
         let tails = [
@@ -723,8 +728,7 @@ fn geocode_once(
         return Err(format!("geocoding HTTP status {}", resp.status()));
     }
 
-    let body: GeocodeResponse = resp
-        .json()
+    let body: GeocodeResponse = web_page::json_of(resp, MOST_BYTES)
         .map_err(|e| format!("geocoding JSON parse failed: {}", e))?;
 
     let mut results = match body.results {
@@ -985,8 +989,7 @@ fn fetch_forecast(
         return Err(format!("forecast HTTP status {}", resp.status()));
     }
 
-    let body: ForecastResponse = resp
-        .json()
+    let body: ForecastResponse = web_page::json_of(resp, MOST_BYTES)
         .map_err(|e| format!("forecast JSON parse failed: {}", e))?;
 
     Ok(body)

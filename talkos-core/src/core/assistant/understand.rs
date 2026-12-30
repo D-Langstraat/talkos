@@ -663,8 +663,6 @@ fn about_talkos(said: &Said) -> Option<Intent> {
             "turn off mic",
             "mute the mic",
             "mute the microphone",
-            "are you listening",
-            "is the mic on",
         ];
         if said.is_any(&off) {
             return Some(Intent::Listen(false));

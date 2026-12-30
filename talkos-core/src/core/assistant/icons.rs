@@ -690,7 +690,7 @@ impl Assistant {
             words: bare.split_whitespace().map(str::to_string).collect(),
             ..Default::default()
         };
-        crate::core::files::find::search(&self.parts.home, &query, 1)
+        self.files_in(&self.parts.home, &query, 1)
             .pop()
             .map(|hit| hit.path)
     }

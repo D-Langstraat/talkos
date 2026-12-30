@@ -113,12 +113,10 @@ impl SpeechController {
                     }
                 }
                 Ok(SpeechCommand::Stop) => {
-                    // Take out the texts that wait behind this command. The
-                    // loop ends at the first thing that is not a text.
-                    while let Ok(SpeechCommand::Speak { .. }) = rx.try_recv() {
-                        // Dropped, and never spoken.
-                    }
-                    // The flag is not changed here, only in the branch above.
+                    // Whoever gets here isn't speaking, and everything that was
+                    // said before the stop is dropped by now. So the next
+                    // sentence is heard again.
+                    stop_after_current.store(false, Ordering::SeqCst);
                 }
                 Err(_) => {
                     // The controller is gone, and nothing more can come.

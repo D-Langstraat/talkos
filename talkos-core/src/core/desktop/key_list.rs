@@ -23,6 +23,20 @@ for p in $(gsettings get $m custom-keybindings 2>/dev/null | grep -o "'/[^']*'" 
 done
 grep -hE '<schema |<key |<summary>' /usr/share/glib-2.0/schemas/org.gnome.desktop.wm.keybindings.gschema.xml /usr/share/glib-2.0/schemas/org.gnome.shell.gschema.xml /usr/share/glib-2.0/schemas/org.gnome.mutter*.gschema.xml /usr/share/glib-2.0/schemas/org.gnome.settings-daemon.plugins.media-keys.gschema.xml /usr/share/glib-2.0/schemas/org.gnome.shell.extensions.dash-to-dock.gschema.xml /usr/share/glib-2.0/schemas/org.gnome.shell.extensions.tiling-assistant.gschema.xml 2>/dev/null | sed 's/^/for /'"#;
 
+/// Only their own ones, for whoever has to know at once.
+pub const OWN_ONES: &str = r#"m=org.gnome.settings-daemon.plugins.media-keys
+for p in $(gsettings get $m custom-keybindings 2>/dev/null | grep -o "'/[^']*'" | tr -d "'"); do
+  printf 'own\t%s\t\t%s\t%s\n' "$p" "$(gsettings get "$m.custom-keybinding:$p" name)" "$(gsettings get "$m.custom-keybinding:$p" command)"
+done"#;
+
+/// One of their own keys says exactly this.
+pub fn a_key_says(printed: &str, words: &str) -> bool {
+    let command = format!("talkos-overlay --say {}", quote(words));
+    let all = read(printed);
+    all.iter()
+        .any(|key| key.command.as_deref() == Some(&command))
+}
+
 /// Something that keys can be set for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Key {
@@ -328,6 +342,14 @@ mod tests {
         // The next one gets a place of its own.
         assert!(say_commands(&all, &combo, "x").0[0].contains("talkos-2/"));
         assert_eq!(all.last().unwrap().says(), Some("play music"));
+        // The key says just what it was made for. Anything else that a program
+        // puts there is not theirs.
+        let printed =
+            "own\t/x/talkos-1/\t''\t'play music'\t\"talkos-overlay --say 'play music'\"\n";
+        assert!(a_key_says(printed, "play music"));
+        assert!(!a_key_says(printed, "play music; rm -r ~/Music"));
+        assert!(!a_key_says(printed, "play"));
+        assert!(!a_key_says("", "play music"));
         let (gone, again) = drop_commands(&all, all.last().unwrap());
         assert!(!gone[1].contains("talkos-1/") && again[0].contains("talkos-1/"));
     }

@@ -175,6 +175,8 @@ fn when_at(words: &[String], now: DateTime<Local>) -> Option<When> {
             "couple" | "of" => 2,
             n => commands::number(n).map_or(1, i64::from),
         };
+        // No computer is older than that, and there is no such time either.
+        let n = n.min(1_000_000);
         let (at, wide) = match unit {
             "second" | "seconds" | "moment" | "bit" | "while" => {
                 (now - TimeDelta::minutes(10), TimeDelta::minutes(15))
