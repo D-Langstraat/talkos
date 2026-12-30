@@ -666,8 +666,11 @@ fn claims_too_much(answer: &str, used: &[Used]) -> bool {
     if did_something(used) || super::claims::is_a_whole_answer(answer) {
         return false;
     }
+    let looked = used.iter().any(|one| one.went_well);
     let all = super::claims::says_what_he_did(answer);
-    all.iter().any(|one| super::claims::reports_an_act(one))
+    all.iter()
+        .filter(|one| !(looked && super::claims::only_looked(one)))
+        .any(|one| super::claims::reports_an_act(one))
 }
 
 /// What an answer goes back for.
@@ -1528,15 +1531,24 @@ impl Assistant {
             messages.append(&mut to_see);
         };
         // It was told that nothing came of it, and still says that it's done.
+        // What it says stays the answer. What the check knows stands after it.
         let in_vain = sent_back > 0 && self.still_says_so(session, &answer.text, &used);
-        let says = match in_vain {
-            true => self.what_really_was(session, &answer.text, &used),
+        let says = match here && !answer.calls.is_empty() {
             // What stands before a call says what comes next, and nothing does.
-            false if here && !answer.calls.is_empty() => String::new(),
+            true => String::new(),
             false => super::engine::not_to_himself(&answer.text),
         };
-        // What he wrote isn't lost. It stands under what really is.
-        let wrote = in_vain.then(|| super::engine::not_to_himself(&answer.text));
+        let says = match in_vain {
+            true => {
+                let really = self.what_really_was(session, &answer.text, &used);
+                let really = t!("work.my_check", what = really);
+                [says.as_str(), really.as_str()]
+                    .join("\n\n")
+                    .trim()
+                    .to_string()
+            }
+            false => says,
+        };
         if here {
             messages.push(LlmChatMessage {
                 as_it_came: answer.as_it_came,
@@ -1553,12 +1565,6 @@ impl Assistant {
                 false => Reply::say(says),
             }
         };
-        if let Some(wrote) = wrote {
-            shown.push(Shown {
-                text: t!("work.what_i_wrote", text = wrote),
-                when_used: false,
-            });
-        }
         // Only what this answer rests on stands under it.
         let rests = |one: &&Shown| {
             !one.when_used || super::engine::comes_from(&reply.text, &one.text, text)
@@ -1679,7 +1685,7 @@ impl Assistant {
     }
 
     /// Before an answer that says it's done when it isn't: what stands in the
-    /// way, or that nothing has changed. His own words stand under it.
+    /// way, or that nothing has changed. It stands after his own words.
     fn what_really_was(&self, session: &Session, answer: &str, used: &[Used]) -> String {
         const OF_A_REASON: usize = 200;
         let failed = used.iter().rev().find(|one| !one.went_well);

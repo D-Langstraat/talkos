@@ -59,8 +59,9 @@ fn a_file_that_is_only_said_to_be_there_gets_made() {
     assert_eq!(undos(&reply), 1, "{reply:?}");
 }
 
+/// His words stay the answer, and what the disk says stands right after them.
 #[test]
-fn whoever_goes_on_saying_so_is_not_believed() {
+fn whoever_goes_on_saying_so_gets_the_check_after_it() {
     for (ask, answer) in [
         (
             "did you make it",
@@ -77,12 +78,11 @@ fn whoever_goes_on_saying_so_is_not_believed() {
     ] {
         let mut s = lives_here();
         let reply = says(&mut s, ask, &[answer; 4]);
-        assert!(!reply.text.contains("is there."), "{ask}: {reply:?}");
-        let tells = talkos_core::t!("work.it_isnt_there", file = "oregon.txt");
-        assert_eq!(reply.text, tells, "{ask}: {reply:?}");
-        // What was written is still there for whoever wants to see it.
-        let under = reply.details.clone().unwrap_or_default();
-        assert!(under.contains(answer), "{ask}: {reply:?}");
+        assert!(!reply.ok, "{ask}: {reply:?}");
+        assert!(reply.text.starts_with(&answer[..3]), "{ask}: {reply:?}");
+        let really = talkos_core::t!("work.it_isnt_there", file = "oregon.txt");
+        let check = talkos_core::t!("work.my_check", what = really);
+        assert!(reply.text.ends_with(&check), "{ask}: {reply:?}");
         assert!(!s.home.join("Desktop/oregon.txt").exists());
     }
 }

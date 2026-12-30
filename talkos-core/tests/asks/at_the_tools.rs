@@ -528,6 +528,28 @@ fn what_opens_slowly_is_no_failure() {
     assert!(!got.contains("This didn't work"), "{got}");
 }
 
+/// A check on what he says may add what it knows. It never takes his words
+/// away, and it leaves an answer alone that only tells what was looked up.
+#[test]
+fn a_check_adds_a_note_and_replaces_nothing() {
+    let mut s = with_the_cloud();
+    let look = call("search_files", json!({ "words": ["party"] }));
+    let found = "I searched your files for a party and found none.";
+    let reply = does(
+        &mut s,
+        "is there anything about a party in my files",
+        &[look, found.into(), found.into()],
+    );
+    assert!(reply.text.contains(found), "{reply:?}");
+    assert!(!reply.text.contains("isn't done"), "{reply:?}");
+
+    let says = "I saved the list in your documents.";
+    let answers = vec![says.to_string(); 4];
+    let reply = does(&mut s, "save a list of cakes in documents", &answers);
+    assert!(reply.text.starts_with(says), "{reply:?}");
+    assert!(reply.text.contains("My own check"), "{reply:?}");
+}
+
 /// What is wrong with the computer is looked at as a whole, whatever words the
 /// question has.
 #[test]

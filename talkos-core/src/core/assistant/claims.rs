@@ -144,6 +144,11 @@ const MADE: &[&str] = &[
     "them",
 ];
 
+/// What somebody does who only looks something up.
+const LOOKING: &[&str] = &[
+    "search", "check", "look", "found", "find", "scan", "count", "review", "went", "read",
+];
+
 const POSSIBLE: &[&str] = &["may", "might", "could", "would", "should", "must"];
 
 /// Words in "-ing" that name a thing or start something else.
@@ -353,6 +358,20 @@ pub(super) fn reports_an_act(sentence: &str) -> bool {
     }
 }
 
+/// "I searched your files and found two." True when he did look, and nothing
+/// had to change for it. "I found two files and deleted them" is more than that.
+pub(super) fn only_looked(sentence: &str) -> bool {
+    let low = plain(&without_what_they_quote(sentence));
+    let mut words = low
+        .split_whitespace()
+        .skip_while(|w| !["i", "i've"].contains(w))
+        .skip(1)
+        .filter(|w| !["have", "just", "also", "already", "now"].contains(w));
+    let does = |word: &str, all: &[&str]| all.iter().any(|stem| word.starts_with(stem));
+    words.next().is_some_and(|verb| does(verb, LOOKING))
+        && !words.any(|word| word.ends_with("ed") && does(word, ON_A_COMPUTER))
+}
+
 /// "I don't know how to center icons yet."
 pub(super) fn gives_up(sentence: &str) -> bool {
     let low = sentence.to_lowercase().replace('\u{2019}', "'");
@@ -515,6 +534,25 @@ mod tests {
             "I compared the two of them.",
         ] {
             assert!(!sentences(said).iter().any(|s| reports_an_act(s)), "{said}");
+        }
+    }
+
+    /// Looking is no change, and what comes with it is.
+    #[test]
+    fn looking_something_up_is_told_apart() {
+        for one in [
+            "I searched your files for mentions of a party.",
+            "I've checked your folders and found two.",
+            "I found the lease in Documents.",
+        ] {
+            assert!(only_looked(one), "{one}");
+        }
+        for one in [
+            "I saved it to your documents.",
+            "I found two copies and deleted them.",
+            "I've moved the folder.",
+        ] {
+            assert!(!only_looked(one), "{one}");
         }
     }
 }
