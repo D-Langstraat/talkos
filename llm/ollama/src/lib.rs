@@ -6,6 +6,7 @@
 //! otherwise.
 
 use std::collections::HashSet;
+use std::future::Future;
 use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -20,6 +21,7 @@ use talkos_core::core::exec::runner::stopping;
 use talkos_core::core::semantic_search::meaning::Embedder;
 use talkos_core::core::settings::LocalSettings;
 
+mod at_work;
 mod written;
 
 use written::{written, Coming, ANSWER, A_CALL, END, THINKS, THOUGHT};
@@ -34,8 +36,10 @@ pub struct OllamaClient {
     default_temperature: f32,
     default_context_tokens: Option<u32>,
     http: Client,
-    /// The longest wait for the next piece of an answer.
+    /// The longest wait for the next piece of an answer while nothing happens.
     patience: Duration,
+    /// Whether the model is busy. One on another computer can't be looked at.
+    is_at_work: fn() -> bool,
     ready: Mutex<Ready>,
     /// What each model can do, as far as that was asked.
     can: Mutex<Vec<(String, Vec<String>)>>,
@@ -91,14 +95,22 @@ impl OllamaClient {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("failed to build HTTP client for OllamaClient");
+        let endpoint = endpoint.into().trim_end_matches('/').to_string();
+        let here = ["127.0.0.1", "localhost", "[::1]"];
+        let is_here = here.iter().any(|name| endpoint.contains(name));
         Self {
-            endpoint: endpoint.into().trim_end_matches('/').to_string(),
+            endpoint,
             default_model: default_model.into(),
             default_max_tokens,
             default_temperature,
             default_context_tokens: None,
             http,
             patience: timeout.unwrap_or(Duration::from_secs(24 * 60 * 60)),
+            is_at_work: if is_here {
+                at_work::is_at_work
+            } else {
+                || false
+            },
             ready: Mutex::default(),
             can: Mutex::default(),
         }
@@ -291,20 +303,18 @@ impl OllamaClient {
             .build()
             .map_err(|e| failed(e.to_string()))?;
         let request = http.post(format!("{}{path}", self.endpoint)).json(body);
-        let too_long = || LlmError::Timeout("no answer in time".into());
         let answer = async {
-            let sent = tokio::time::timeout(self.patience, request.send()).await;
-            let mut response = sent.map_err(|_| too_long())?.map_err(connection_error)?;
+            let sent = self.with_patience(request.send()).await?;
+            let mut response = sent.map_err(connection_error)?;
             let status = response.status();
             if !status.is_success() {
                 return Err(refused(status, &response.text().await.unwrap_or_default()));
             }
             let mut rest: Vec<u8> = Vec::new();
             loop {
-                let next = tokio::time::timeout(self.patience, response.chunk()).await;
-                let piece = next
-                    .map_err(|_| too_long())?
-                    .map_err(|e| LlmError::Transport(format!("answer cut off: {e}")))?;
+                let next = self.with_patience(response.chunk()).await?;
+                let piece =
+                    next.map_err(|e| LlmError::Transport(format!("answer cut off: {e}")))?;
                 let ended = piece.is_none();
                 rest.extend(piece.iter().flatten());
                 if ended {
@@ -334,6 +344,19 @@ impl OllamaClient {
                 answer = answer => answer,
             }
         })
+    }
+
+    /// Wait for something, and as long as the model is at work go on waiting.
+    async fn with_patience<T>(&self, what: impl Future<Output = T>) -> Result<T, LlmError> {
+        let since = Instant::now();
+        let mut what = std::pin::pin!(what);
+        loop {
+            match tokio::time::timeout(self.patience, &mut what).await {
+                Ok(came) => return Ok(came),
+                Err(_) if since.elapsed() < at_work::FAR_LIMIT && (self.is_at_work)() => {}
+                Err(_) => return Err(LlmError::Timeout("no answer in time".into())),
+            }
+        }
     }
 
     /// What Ollama says that this model can do. `None` while it says nothing.
@@ -777,6 +800,24 @@ mod tests {
         };
         let answer = runner::quietly(|| client.stream(request, &mut |_| {}));
         assert!(answer.is_err() && started.elapsed() < Duration::from_secs(3));
+    }
+
+    /// Reading a long chat takes longer than anybody would wait for a server
+    /// that hangs.
+    #[test]
+    fn a_slow_one_gets_its_time_and_one_that_hangs_does_not() {
+        let mut client = OllamaClient::new("tiny");
+        client.patience = Duration::from_millis(50);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let late = || async { tokio::time::sleep(Duration::from_millis(220)).await };
+        client.is_at_work = || true;
+        assert!(runtime.block_on(client.with_patience(late())).is_ok());
+        client.is_at_work = || false;
+        let hangs = runtime.block_on(client.with_patience(late()));
+        assert!(matches!(hangs, Err(LlmError::Timeout(_))), "{hangs:?}");
     }
 
     #[test]
