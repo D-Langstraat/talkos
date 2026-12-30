@@ -94,16 +94,34 @@ pub fn read<T: DeserializeOwned + Default>(path: &Path) -> T {
             Err(e) => e.to_string(),
         },
     };
-    let aside = beside(path, UNREADABLE);
     log::warn!("{} can't be read: {why}", path.display());
-    if std::fs::rename(path, &aside).is_ok() {
-        let mut all = SET_ASIDE.lock().unwrap_or_else(|e| e.into_inner());
-        all.push(aside);
-    }
+    let _ = put_aside(path);
     T::default()
 }
 
-/// Returns the path with `ending` added to the file name, in the same folder.
+/// Moves a file out of the way that can't be read, so a new one can begin, and
+/// notes it for the next time that something is said to them.
+pub fn put_aside(path: &Path) -> std::io::Result<()> {
+    let aside = beside(path, UNREADABLE);
+    std::fs::rename(path, &aside)?;
+    let mut all = SET_ASIDE.lock().unwrap_or_else(|e| e.into_inner());
+    all.push(aside);
+    Ok(())
+}
+
+/// The same for a database, with what SQLite keeps beside it: the newest of it
+/// may only be in there.
+pub fn put_a_database_aside(path: &Path) -> std::io::Result<()> {
+    let old = beside(path, UNREADABLE);
+    for ending in ["-wal", "-shm"] {
+        let to = beside(&old, ending);
+        // One of an earlier time doesn't belong to this database.
+        let _ = std::fs::remove_file(&to);
+        let _ = std::fs::rename(beside(path, ending), to);
+    }
+    put_aside(path)
+}
+
 fn beside(path: &Path, ending: &str) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(ending);
@@ -137,8 +155,23 @@ mod tests {
         assert!(!dir.path().join("full.new").exists());
     }
 
-    /// A broken file gives an empty list, and its text is still there under
-    /// another name after the next write.
+    /// Only a broken one is called broken, and it is still there afterwards.
+    #[test]
+    fn a_damaged_database_is_moved_aside() {
+        use crate::core::memory::{is_damaged, MemoryCache};
+        let dir = tempfile::tempdir().unwrap();
+        let place = dir.path().join("memory.db");
+        assert!(!is_damaged(&place), "none at all");
+        MemoryCache::at(place.clone()).unwrap();
+        assert!(!is_damaged(&place), "a new one");
+        std::fs::write(&place, "no database ".repeat(400)).unwrap();
+        assert!(is_damaged(&place) && MemoryCache::at(place.clone()).is_err());
+        put_a_database_aside(&place).unwrap();
+        MemoryCache::at(place).unwrap();
+        let old = std::fs::read_to_string(dir.path().join("memory.db.unreadable"));
+        assert!(old.unwrap().starts_with("no database"));
+    }
+
     #[test]
     fn what_cannot_be_read_is_set_aside_and_not_lost() {
         let dir = tempfile::tempdir().unwrap();

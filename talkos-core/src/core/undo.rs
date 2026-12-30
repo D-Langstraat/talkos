@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use crate::core::exec::copies::Copies;
 use crate::core::exec::floor;
+use crate::core::exec::lexer;
 use crate::core::exec::plan::quote;
 use crate::core::exec::runner::Runner;
 use crate::core::theme::Theme;
@@ -30,6 +31,8 @@ pub const COPY: &str = "put back copy ";
 
 /// Followed by whether the newest message was at the bottom.
 pub const NEWEST: &str = "newest at the bottom ";
+/// Before a list of TalkOS's own settings, each with what it was.
+pub const OWN: &str = "talkos settings ";
 
 /// Another one: the Smart Terminal looks as it did. The look itself follows.
 pub const LOOK: &str = "put back look ";
@@ -104,6 +107,9 @@ pub struct Change {
     pub own_code: bool,
     #[serde(default)]
     pub undone: bool,
+    /// It was tried once, and a step of it didn't work.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tried: bool,
     /// From a private chat, so it is never written to the file.
     #[serde(skip)]
     pub unwritten: bool,
@@ -282,7 +288,11 @@ impl Hand<'_> {
             .rev()
             .filter(|change| !change.undone && !change.set.is_empty())
         {
-            self.put_back(change)?;
+            if let Err(why) = self.put_back(change) {
+                // What is back already is written down as that.
+                log.save(all)?;
+                return Err(why);
+            }
             change.undone = true;
         }
         if all.is_empty() {
@@ -293,7 +303,18 @@ impl Hand<'_> {
 
     /// Put a change back. Returns what was left alone because it has been
     /// changed again since.
-    pub fn put_back(&self, change: &Change) -> Result<Done, String> {
+    ///
+    /// It ends at the first step that doesn't work, since the next one may
+    /// count on it. The steps before it are done and aren't done again: only
+    /// what is left stays in the change.
+    pub fn put_back(&self, change: &mut Change) -> Result<Done, String> {
+        let whole = change.undo.clone();
+        let done = self.put_it_back(change)?;
+        change.undo = whole;
+        Ok(done)
+    }
+
+    fn put_it_back(&self, change: &mut Change) -> Result<Done, String> {
         let mut done = Done::default();
         for set in change.set.iter().rev() {
             match self.read(&set.place) {
@@ -303,39 +324,68 @@ impl Hand<'_> {
                 _ => done.left.push(set.what.clone()),
             }
         }
-        for command in &change.undo {
-            if let Some(look) = command.strip_prefix(LOOK) {
-                Theme::put_back(look)?;
-                continue;
-            }
-            if let Some(back) = command.strip_prefix(TODOS) {
-                let back: Back = serde_json::from_str(back).map_err(|e| e.to_string())?;
-                back.go(&Todos::default())?;
-                continue;
-            }
-            if command.starts_with(NEWEST) {
-                continue;
-            }
-            if let Some(name) = command.strip_prefix(COPY) {
-                done.beside.extend(self.copies.put_back(name)?.beside);
-                continue;
-            }
-            if let Some(fallen) = floor::under(command, self.home, self.home) {
-                return Err(fallen.why());
-            }
-            let outcome = self
-                .runner
-                .run(command, self.home, Duration::from_secs(15 * 60));
-            if !outcome.success() {
-                return Err(match outcome.stderr.trim().lines().last() {
-                    Some(why) => why.to_string(),
-                    None => "that didn't work".to_string(),
-                });
-            }
+        while let Some(command) = change.undo.first().cloned() {
+            self.one_step_back(&command, &mut done)?;
+            change.undo.remove(0);
         }
         done.left.dedup();
         Ok(done)
     }
+
+    fn one_step_back(&self, command: &str, done: &mut Done) -> Result<(), String> {
+        if let Some(look) = command.strip_prefix(LOOK) {
+            Theme::put_back(look)?;
+            return Ok(());
+        }
+        if let Some(back) = command.strip_prefix(TODOS) {
+            let back: Back = serde_json::from_str(back).map_err(|e| e.to_string())?;
+            back.go(&Todos::default())?;
+            return Ok(());
+        }
+        // Whoever holds the settings puts these back.
+        if command.starts_with(NEWEST) || command.starts_with(OWN) {
+            return Ok(());
+        }
+        if let Some(name) = command.strip_prefix(COPY) {
+            done.beside.extend(self.copies.put_back(name)?.beside);
+            return Ok(());
+        }
+        if let Some(fallen) = floor::under(command, self.home, self.home) {
+            return Err(fallen.why());
+        }
+        let outcome = self
+            .runner
+            .run(command, self.home, Duration::from_secs(15 * 60));
+        if !outcome.success() && !takes_nothing_away(command, self.home) {
+            return Err(match outcome.stderr.trim().lines().last() {
+                Some(why) => why.to_string(),
+                None => "that didn't work".to_string(),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// It only had to take something away that is gone already, so it is done.
+fn takes_nothing_away(command: &str, home: &Path) -> bool {
+    let Ok(script) = lexer::parse(command) else {
+        return false;
+    };
+    let [one] = script.commands.as_slice() else {
+        return false;
+    };
+    let words: Vec<&str> = one.words.iter().map(|word| word.text.as_str()).collect();
+    let named = match words.as_slice() {
+        ["rm" | "rmdir", rest @ ..] | ["gio", "trash", rest @ ..] => rest,
+        _ => return false,
+    };
+    let mut paths = named.iter().filter(|word| !word.starts_with('-'));
+    let is_gone = |path: &&str| {
+        let path = home.join(crate::core::paths::expand_home(path));
+        path.symlink_metadata().is_err()
+    };
+    let plain = one.words.iter().all(|word| !word.expands);
+    plain && named.iter().any(|word| !word.starts_with('-')) && paths.all(is_gone)
 }
 
 /// A key with its value: where the key starts, and the value's two ends.

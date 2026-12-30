@@ -144,7 +144,15 @@ pub const STORES: &[Store] = &[
 
 /// SQLite keeps recent writes in files next to the database, and a list that
 /// couldn't be read lies beside the new one.
-const BESIDE: [&str; 5] = ["-wal", "-shm", "-journal", keep::UNREADABLE, keep::NEW];
+const BESIDE: [&str; 7] = [
+    "-wal",
+    "-shm",
+    "-journal",
+    keep::UNREADABLE,
+    ".unreadable-wal",
+    ".unreadable-shm",
+    keep::NEW,
+];
 
 /// The place of a store.
 ///

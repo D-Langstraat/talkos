@@ -69,6 +69,22 @@ pub enum MemoryError {
     DataDirUnavailable,
 }
 
+/// Whether SQLite itself says that this file is no database, or a broken one.
+/// Any other trouble, like no right to read it, is not that.
+pub fn is_damaged(place: &std::path::Path) -> bool {
+    use rusqlite::{Connection, ErrorCode, OpenFlags};
+    if !place.is_file() {
+        return false;
+    }
+    let look = || -> rusqlite::Result<i64> {
+        let db = Connection::open_with_flags(place, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        db.busy_timeout(std::time::Duration::from_secs(2))?;
+        db.query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get(0))
+    };
+    let broken = [ErrorCode::DatabaseCorrupt, ErrorCode::NotADatabase];
+    look().is_err_and(|e| e.sqlite_error_code().is_some_and(|c| broken.contains(&c)))
+}
+
 impl std::fmt::Display for MemoryError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -212,8 +228,20 @@ impl MemoryCache {
     ///   - Ensure talkos/ directory exists
     ///   - Create memory.db if missing
     ///   - Initialize tables
+    ///
+    /// A database that is damaged can't be opened again, and then nothing would
+    /// start any more. So it's moved aside, a new one begins, and they hear
+    /// that. One that only somebody else is using right now stays where it is.
     pub fn new() -> Result<Self, MemoryError> {
-        Self::at(resolve_db_path()?)
+        let place = resolve_db_path()?;
+        Self::at(place.clone()).or_else(|why| {
+            if !is_damaged(&place) {
+                return Err(why);
+            }
+            super::keep::put_a_database_aside(&place)
+                .map_err(|e| MemoryError::OpenDbFailed(e.to_string()))?;
+            Self::at(place)
+        })
     }
 
     /// Open or create the database at a given place.
@@ -1103,6 +1131,15 @@ impl MemoryCache {
             Ok(new)
         };
         add().map_err(|e| MemoryError::SqlFailed(e.to_string()))
+    }
+
+    /// Whether this chat came in from a file.
+    pub fn is_from_elsewhere(&self, conversation: i64) -> bool {
+        let found = self.ids(
+            "SELECT conversation_id FROM old_chats WHERE conversation_id = ?1",
+            params![conversation],
+        );
+        found.is_ok_and(|found| !found.is_empty())
     }
 
     /// Delete every chat that came from somewhere else, and say which.

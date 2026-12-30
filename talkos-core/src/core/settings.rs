@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::str::FromStr;
 
 use super::exec::consent::{Approved, Asking};
-use super::paths;
+use super::{paths, settings_file};
 
 /// Which AI may answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -818,52 +818,38 @@ impl Settings {
     }
 }
 
-const FILE_HEADER: &str = "\
-# TalkOS settings. Every line is optional; delete one to get its default.
-# The cloud key does not belong here: say \"use the cloud voice\" and paste it
-# into the hidden box.
-
-";
-
 impl Settings {
     pub fn path() -> PathBuf {
         paths::config_dir().join("config.toml")
     }
 
-    /// Read the settings. A file that cannot be read or understood is reported
-    /// and never overwritten; the caller decides whether to go on with defaults.
+    /// Reads the settings. A mistake in there costs the one value it is in, and
+    /// [`Self::unread`] names its line. Only a file that can't be opened at all
+    /// is an error.
     pub fn load() -> Result<Self, String> {
-        let path = Self::path();
-        match std::fs::read_to_string(&path) {
-            Ok(text) => toml::from_str(&text)
-                .map(|mut read: Self| {
-                    if read.ai.max_answer_tokens == AiSettings::LONGEST_ONCE {
-                        read.ai.max_answer_tokens = AiSettings::LONGEST;
-                    }
-                    if read.local.context_tokens == LocalSettings::USUAL_ROOM_ONCE {
-                        read.local.context_tokens = LocalSettings::USUAL_ROOM;
-                    }
-                    read
-                })
-                .map_err(|e| format!("{} is not valid: {}", path.display(), e.message())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(format!("cannot read {}: {}", path.display(), e)),
-        }
+        settings_file::load(&Self::path())
     }
 
-    /// Write the settings through a temporary file, so an interrupted save
-    /// leaves the old ones intact.
+    /// The lines that couldn't be read the last time.
+    pub fn unread() -> Vec<settings_file::Unread> {
+        settings_file::unread(&Self::path())
+    }
+
+    /// Writes what is different now. All else in the file stays as it stands
+    /// there, also what somebody wrote by hand meanwhile.
     pub fn save(&self) -> Result<(), String> {
-        let path = Self::path();
-        let dir = paths::config_dir();
-        let body = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
-        paths::create_private_dir(&dir)
-            .and_then(|()| {
-                let temporary = dir.join(".config.toml.new");
-                std::fs::write(&temporary, format!("{FILE_HEADER}{body}"))?;
-                std::fs::rename(&temporary, &path)
-            })
-            .map_err(|e| format!("cannot save {}: {}", path.display(), e))
+        settings_file::save(self, &Self::path())
+    }
+
+    /// Some usual values are others today than when every one of them was
+    /// written into the file, and nobody chose the old ones.
+    pub(super) fn usual_ones_of_today(&mut self) {
+        if self.ai.max_answer_tokens == AiSettings::LONGEST_ONCE {
+            self.ai.max_answer_tokens = AiSettings::LONGEST;
+        }
+        if self.local.context_tokens == LocalSettings::USUAL_ROOM_ONCE {
+            self.local.context_tokens = LocalSettings::USUAL_ROOM;
+        }
     }
 }
 

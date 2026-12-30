@@ -69,6 +69,27 @@ pub fn expand_home(path: &str) -> PathBuf {
     }
 }
 
+/// The path as it is on the disk, whichever letters somebody wrote small. With
+/// two that differ only in that, nobody can tell which one was meant.
+pub fn in_any_case(path: &Path) -> Option<PathBuf> {
+    let mut found = PathBuf::new();
+    for part in path.components() {
+        let next = found.join(part);
+        if next.exists() {
+            found = next;
+            continue;
+        }
+        let said = part.as_os_str().to_string_lossy().to_lowercase();
+        let names = std::fs::read_dir(&found).ok()?.flatten();
+        let mut same = names.filter(|e| e.file_name().to_string_lossy().to_lowercase() == said);
+        found = same.next()?.path();
+        if same.next().is_some() {
+            return None;
+        }
+    }
+    Some(found)
+}
+
 /// Show a path the way people write it, with `~` for the home folder.
 ///
 /// This is for showing only. `expand_home` turns it back into a real path.
@@ -116,6 +137,18 @@ mod tests {
         assert_eq!(friendly(&path), "~/Documents/plan.md");
         assert_eq!(expand_home(&friendly(&path)), path);
         assert_eq!(friendly(&home_dir()), "~");
+    }
+
+    #[test]
+    fn a_path_is_found_in_any_case() {
+        let dir = tempfile::tempdir().unwrap();
+        let attic = dir.path().join("Documents/Attic");
+        std::fs::create_dir_all(&attic).unwrap();
+        let said = dir.path().join("documents/attic");
+        assert_eq!(in_any_case(&said), Some(attic));
+        assert_eq!(in_any_case(&dir.path().join("documents/cellar")), None);
+        std::fs::create_dir_all(dir.path().join("Documents/ATTIC")).unwrap();
+        assert_eq!(in_any_case(&said), None, "it could be either");
     }
 }
 

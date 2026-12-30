@@ -509,12 +509,23 @@ fn first_up(word: &str) -> String {
     })
 }
 
-/// Returns the facts in a text, each in two forms: as a sentence with the name
-/// in it, to be kept, and the way one says it to the user ("They're from Cedar
-/// Falls").
-///
-/// `about` is who was spoken of before. It is what "they" means until the text
-/// names someone itself.
+/// "It's a boat, not a bar" is about a boat. "She is not at home" and "it is
+/// not a boat" say something with their "not", so they stay whole.
+fn without_what_it_isnt(clause: &str) -> &str {
+    let says_enough = |before: &&str| {
+        let words: Vec<&str> = before.split_whitespace().collect();
+        verb_at(&words, 0).is_some_and(|at| at + 1 < words.len())
+    };
+    let parts = [" not a ", " not an "].into_iter();
+    let before = parts.filter_map(|not| Some(clause.split_once(not)?.0));
+    before
+        .map(|before| before.trim_end_matches([',', ' ']))
+        .find(says_enough)
+        .unwrap_or(clause)
+}
+
+/// The facts in a text that tells something, one sentence for each.
+/// `about` is who was spoken of before.
 fn facts_in(text: &str, about: Option<&str>) -> Vec<(String, String)> {
     // `main` is who the text is about, and the form of "to be" that goes with
     // that name.
@@ -522,8 +533,7 @@ fn facts_in(text: &str, about: Option<&str>) -> Vec<(String, String)> {
     let mut all = Vec::new();
     for clause in clauses(&in_full(text)) {
         let clause = clause.trim();
-        // "a boat not a bar"
-        let clause = clause.split(" not a").next().unwrap_or(clause).trim();
+        let clause = without_what_it_isnt(clause);
         let words: Vec<&str> = clause.split_whitespace().collect();
         let Some(at) = verb_at(&words, 0).filter(|at| *at <= 6) else {
             continue;
@@ -798,6 +808,25 @@ mod tests {
     /// The ask is found in any place of the sentence, and each fact becomes a
     /// sentence with the name. Sentences that only have such words in them give
     /// nothing.
+    #[test]
+    fn a_not_that_says_something_stays() {
+        for (clause, left) in [
+            ("it is a boat not a bar", "it is a boat"),
+            ("the Mill is a pub, not a bakery", "the Mill is a pub"),
+            (
+                "my aunt is not at home on fridays",
+                "my aunt is not at home on fridays",
+            ),
+            (
+                "the red ones are not all mine",
+                "the red ones are not all mine",
+            ),
+            ("Otto is not a baker", "Otto is not a baker"),
+        ] {
+            assert_eq!(without_what_it_isnt(clause), left, "{clause}");
+        }
+    }
+
     #[test]
     fn an_ask_to_remember_is_heard_anywhere() {
         for (text, notes) in [
