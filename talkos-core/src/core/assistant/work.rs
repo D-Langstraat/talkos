@@ -31,6 +31,7 @@ use crate::core::exec::harmless;
 use crate::core::exec::how_far::how_far;
 use crate::core::exec::in_the_text::files_in;
 use crate::core::exec::journal::{redact, Record};
+use crate::core::exec::known_names;
 use crate::core::exec::lexer;
 use crate::core::exec::mistakes::known_mistake_unattended;
 use crate::core::exec::package_work;
@@ -143,6 +144,8 @@ pub struct Job {
     /// It wanted to install something nobody asked for.
     told_to_make_do: bool,
     told_whose_rules: bool,
+    /// It knows that somebody is typing in that very file.
+    told_of_typing: bool,
     /// Changes that failed.
     tried: Vec<String>,
     /// What came of the last of those.
@@ -230,6 +233,12 @@ impl Job {
 
     pub(super) fn did_nothing(&self) -> bool {
         self.did_nothing
+    }
+
+    /// One number for all that is done for this ask.
+    pub(super) fn number(&self) -> Option<i64> {
+        let since = self.since?.duration_since(SystemTime::UNIX_EPOCH).ok()?;
+        Some(since.as_millis() as i64)
     }
 
     /// It tried, and nothing came of any of it.
@@ -739,7 +748,8 @@ impl Assistant {
         command: &str,
         progress: OnProgress,
     ) -> Step {
-        let (say, command) = (whole_sentence(say), command.to_string());
+        let command = known_names::filled_in(command, &self.parts.home);
+        let say = whole_sentence(say);
         let mut plan = Plan::new(say.clone(), vec![command.clone()]);
         plan.by_a_model = true;
         // What can't work here goes back to the model with the reason,
@@ -810,6 +820,15 @@ impl Assistant {
         }
         // His own look and habits aren't changed with commands. What was
         // wished for may still be done another way, or not at all.
+        // Whoever types there would have to choose between the two.
+        if rating.risk > Risk::ReadOnly && !job.told_of_typing {
+            if let Some(name) = self.is_typed_in(&plan.commands, &self.cwd(session)) {
+                job.told_of_typing = true;
+                job.turn_down(&command, &t!("work.is_typed_in", name = name));
+                job.turned_down = None;
+                return Step::Went;
+            }
+        }
         if self.reaches_his_rules(session, &plan) && !job.told_whose_rules {
             job.told_whose_rules = true;
             job.turn_down(&command, t!("permissions.not_with_commands"));
@@ -909,6 +928,8 @@ impl Assistant {
                     &t!("work.it_only_reads_there", host = one.host)
                 } else if rating.sudo && rating.risk == Risk::ReadOnly {
                     t!("work.it_only_looks_but_it_needs")
+                } else if !brings.is_empty() {
+                    t!("work.it_can_be_uninstalled")
                 } else if undoable || cover.is_safe() {
                     t!("work.undo_should_work_for_it")
                 } else if let Some(what) = &only_again {
@@ -950,6 +971,7 @@ impl Assistant {
         command: &str,
         progress: OnProgress,
     ) -> Result<Result<String, String>, Box<Reply>> {
+        let command = &known_names::filled_in(command, &self.parts.home);
         if let Some(file) = self.shows_a_secret(session, command) {
             return Ok(Err(stays_with_them(&file)));
         }
@@ -1001,6 +1023,19 @@ impl Assistant {
         reply
     }
 
+    /// What the commands did so far is written down before something else
+    /// changes, so that all of it goes back in the right order.
+    pub(super) fn note_what_ran(&mut self) {
+        let Some(job) = self.open_job.as_mut().filter(|job| !job.no_way_back) else {
+            return;
+        };
+        let back = std::mem::take(&mut job.way_back);
+        let goal = job.goal.clone();
+        if !back.is_empty() {
+            self.remember_change("", goal, Vec::new(), back);
+        }
+    }
+
     /// The answer with the way back for what was done on the way, and with the
     /// commands under it.
     pub(super) fn with_the_job(&mut self, job: &Job, mut reply: Reply) -> Reply {
@@ -1017,7 +1052,20 @@ impl Assistant {
         }
         let there = |_: &Choice| job.changed || job.updated.is_some();
         let undo: Vec<Choice> = done.choices.into_iter().filter(there).collect();
-        reply.choices.splice(0..0, undo);
+        // One ask, one way back, whatever else it made on the way.
+        for one in undo.into_iter().rev() {
+            reply.choices.retain(|other| other.say != one.say);
+            reply.choices.insert(0, one);
+        }
+        // What was written down on the way has its way back, too.
+        let has_one = reply.choices.iter().any(|one| one.say == "undo that");
+        let number = job.number().filter(|_| !has_one && !job.no_way_back);
+        let all = self.parts.undo.all();
+        let newest = all.iter().rev().find(|c| !c.undone && !c.own_code);
+        if number.is_some() && newest.is_some_and(|c| c.part_of == number) {
+            let undo = Choice::new(t!("engine.undo"), "undo that");
+            reply.choices.insert(0, undo);
+        }
         let under = [reply.details.take(), done.details].into_iter().flatten();
         reply.details = Some(under.collect::<Vec<_>>().join("\n\n"));
         reply.folded = true;
@@ -1230,6 +1278,7 @@ impl Assistant {
         // Part of it can't come back, so don't promise any of it.
         job.no_way_back |= lost;
         if let Some(traces) = traces {
+            self.show_what_changed(&traces.lost);
             let words = traces.in_words();
             if !words.is_empty() {
                 job.touched = words;

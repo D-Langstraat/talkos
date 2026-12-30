@@ -25,6 +25,7 @@ pub mod in_the_text;
 pub mod journal;
 #[cfg(unix)]
 pub mod keeper;
+pub mod known_names;
 pub mod lexer;
 pub mod mistakes;
 pub mod one_bar;

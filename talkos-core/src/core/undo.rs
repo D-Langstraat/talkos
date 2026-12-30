@@ -95,6 +95,10 @@ pub struct Change {
     /// For something other than a setting: the commands that take it back.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub undo: Vec<String>,
+    /// Everything that was done for one ask has the same number here, and goes
+    /// back with one press.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part_of: Option<i64>,
     /// A change to TalkOS's own code, which has a history of its own.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub own_code: bool,

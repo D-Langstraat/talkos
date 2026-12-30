@@ -35,8 +35,14 @@ const OPENERS: &[&str] = &[
     "then",
 ];
 
-/// Verbs of the head and the mouth. "I've thought about it" is talk.
+/// Verbs of the head and the mouth. "I've thought about it" is talk, and so is
+/// "I got that from the second page".
 const NO_ACT: &[&str] = &[
+    "got",
+    "gotten",
+    "meant",
+    "read",
+    "compar",
     "agree",
     "appreciat",
     "ask",
@@ -67,7 +73,6 @@ const NO_ACT: &[&str] = &[
     "liv",
     "look",
     "lov",
-    "made",
     "mean",
     "mention",
     "miss",
@@ -121,6 +126,22 @@ const FINISHED: &[&str] = &["sent", "wrote", "took", "threw"];
 const ON_A_COMPUTER: &[&str] = &[
     "add", "clos", "copi", "creat", "delet", "download", "empti", "install", "mov", "mut", "open",
     "renam", "remov", "sav", "switch", "turn", "updat",
+];
+
+/// What somebody makes here.
+const MADE: &[&str] = &[
+    "it",
+    "file",
+    "files",
+    "folder",
+    "folders",
+    "document",
+    "note",
+    "list",
+    "copy",
+    "spreadsheet",
+    "backup",
+    "them",
 ];
 
 const POSSIBLE: &[&str] = &["may", "might", "could", "would", "should", "must"];
@@ -209,6 +230,28 @@ fn plain(sentence: &str) -> String {
         .to_string()
 }
 
+/// Without what stands between quotes: the words in a file aren't the ones
+/// that he says about it. And a dash parts them like a comma.
+fn without_what_they_quote(sentence: &str) -> String {
+    let mut out = String::new();
+    let mut inside = false;
+    let sentence = sentence.replace(['\u{2014}', '\u{2013}'], ", ");
+    let is_quote = |c: char| matches!(c, '"' | '\u{201c}' | '\u{201d}');
+    // One that never ends would swallow the rest.
+    if sentence.chars().filter(|c| is_quote(*c)).count() % 2 == 1 {
+        return sentence;
+    }
+    for c in sentence.chars() {
+        if is_quote(c) {
+            inside = !inside;
+            out.push('"');
+        } else if !inside {
+            out.push(c);
+        }
+    }
+    out
+}
+
 fn no_act(verb: &str) -> bool {
     NO_ACT.iter().any(|stem| {
         verb.strip_prefix(stem).is_some_and(|end| {
@@ -226,7 +269,7 @@ pub(super) fn reports_an_act(sentence: &str) -> bool {
     if sentence.trim().ends_with('?') {
         return false;
     }
-    let mut low = plain(sentence);
+    let mut low = plain(&without_what_they_quote(sentence));
     // "Done, Ines."
     let first = low.split([',', '!', ':']).next().unwrap_or_default().trim();
     if [
@@ -259,6 +302,10 @@ pub(super) fn reports_an_act(sentence: &str) -> bool {
     let has = |w: &str| words.contains(&w);
     let past = |w: &str| (w.ends_with("ed") && w.len() > 3) || PAST.contains(&w);
     match words.as_slice() {
+        // "I made a mistake" is talk.
+        ["i've" | "i", "made", rest @ ..] | ["i", "have", "made", rest @ ..] => rest
+            .iter()
+            .any(|w| MADE.contains(w) || w.contains(['.', '/'])),
         ["i've" | "i", verb, ..] if past(verb) => !no_act(verb),
         ["i", "have", verb, ..] if past(verb) => !no_act(verb),
         ["i'm", verb, ..] | ["i", "am", verb, ..] if verb.ends_with("ing") => {
@@ -428,6 +475,10 @@ mod tests {
             "Deleted 3 files.",
             "Okay, added milk to your list.",
             "Created folder Trips.",
+            "Created chile.txt on your desktop, containing \"The capital of Chile is Santiago.\"",
+            "Yes\u{2014}I made chile.txt on your desktop with the capital in it.",
+            "I made it.",
+            "I made the folder you wanted.",
         ] {
             assert!(sentences(said).iter().any(|s| reports_an_act(s)), "{said}");
         }
@@ -457,6 +508,11 @@ mod tests {
             "I live in this computer.",
             "Let me know how it went.",
             "Walking is good for you.",
+            "I made a mistake there.",
+            "I made that joke before.",
+            "I got that from page 6, which says that Oslo comes out on top.",
+            "I read it on the page about harbors.",
+            "I compared the two of them.",
         ] {
             assert!(!sentences(said).iter().any(|s| reports_an_act(s)), "{said}");
         }
