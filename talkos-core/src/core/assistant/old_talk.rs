@@ -23,6 +23,7 @@ use super::understand::understand;
 use super::with_tools::{does_something, text_in, Found, Ran};
 use crate::core::exec::journal::redact;
 use crate::core::memory::ConversationMessage;
+use crate::core::paths;
 use crate::core::semantic_search::meaning::Embedder;
 use crate::core::semantic_search::service::{Fit, Passage};
 use crate::core::semantic_search::tokenizer;
@@ -69,6 +70,9 @@ pub(super) struct OldTalk {
     pub(super) written_there: bool,
     /// When reading for the meaning took too long.
     slow: Option<Instant>,
+    /// The question for which whoever answers knows that they are asked before
+    /// anything of theirs goes out.
+    told_that_we_ask: Option<String>,
 }
 
 /// Reads for the meaning, and gives up after a while. The model for it can be
@@ -193,9 +197,64 @@ fn is_a_secret(text: &str) -> bool {
     Lesson::Note(text.to_string()).care() == Care::Never
 }
 
-/// "Yes", "new chat" and the like say nothing to anybody later.
+/// "Yes", "new chat", "hey" and the like say nothing to anybody later.
 fn is_only_a_button(text: &str) -> bool {
-    is_housekeeping(text) || confirmation(text).is_some() || may_it_go(text).is_some()
+    is_housekeeping(text)
+        || confirmation(text).is_some()
+        || may_it_go(text).is_some()
+        || tokenizer::is_a_hello(text)
+}
+
+/// A line that he says at one time of the day and at no other.
+fn is_about_the_hour(text: &str) -> bool {
+    let all = crate::core::lang::list("paco.greetings");
+    let mut lines = all.iter().filter_map(|line| line.split_once(". "));
+    lines.any(|(_, line)| text.contains(line))
+}
+
+/// "Five PM" and "17:00" at half past eight. Which half of the day it is only
+/// counts where it's said.
+fn names_another_hour(text: &str, now: chrono::NaiveTime) -> bool {
+    use chrono::Timelike;
+    const HOURS: [&str; 12] = [
+        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven",
+        "twelve",
+    ];
+    const AN_HOUR: i64 = 60;
+    let low = text
+        .to_lowercase()
+        .replace("a.m", "am")
+        .replace("p.m", "pm");
+    let words: Vec<&str> = low
+        .split(|c: char| !c.is_alphanumeric() && c != ':')
+        .filter(|word| !word.is_empty())
+        .collect();
+    let now = i64::from(now.hour() * 60 + now.minute());
+    let is_off = |minutes: i64| {
+        let apart = (minutes - now).rem_euclid(24 * 60);
+        apart.min(24 * 60 - apart) > AN_HOUR
+    };
+    (0..words.len()).any(|at| {
+        let word = words[at];
+        let bare = word.trim_end_matches(['a', 'p', 'm']);
+        let half = match word.len() - bare.len() {
+            2 => &word[bare.len()..],
+            _ => words.get(at + 1).copied().unwrap_or_default(),
+        };
+        let (hour, minute) = bare.split_once(':').unwrap_or((bare, "0"));
+        let by_name = HOURS.iter().position(|name| *name == word);
+        let hour = by_name.map(|at| at as i64 + 1).or(hour.parse().ok());
+        let (Some(hour), Ok(minute)) = (hour, minute.parse::<i64>()) else {
+            return false;
+        };
+        match half {
+            "am" if hour <= 12 => is_off(hour % 12 * 60 + minute),
+            "pm" if hour <= 12 => is_off((hour % 12 + 12) * 60 + minute),
+            _ if !bare.contains(':') || hour > 23 => false,
+            _ if hour > 12 => is_off(hour * 60 + minute),
+            _ => is_off(hour * 60 + minute) && is_off((hour + 12) * 60 + minute),
+        }
+    })
 }
 
 /// The part of something long that has most of the words in it.
@@ -278,8 +337,13 @@ impl Piece {
     fn in_words(&self, words: &[String], letters: usize) -> String {
         let lines = self.said.iter().map(|m| {
             let text = redact(&best_part(&m.message, words, letters));
+            let shown = things_in(m).pictures.into_iter().map(|one| {
+                let path = paths::friendly(std::path::Path::new(&one.path));
+                t!("old_talk.with_a_picture", path = path) + "\n"
+            });
             match m.role.as_str() {
-                "user" => t!("old_talk.they_said", text = text),
+                "user" => shown.collect::<String>() + &t!("old_talk.they_said", text = text),
+                _ if text == t!("old_talk.he_said_here") => text,
                 _ => t!("old_talk.he_said", text = text),
             }
         });
@@ -348,8 +412,16 @@ impl Assistant {
         let said: Vec<ConversationMessage> = said
             .into_iter()
             .filter(|m| Some(m.id) != now && m.message != "[forgotten]")
-            .filter(|m| !there || m.role == "user" || things_in(m).goes)
+            .map(|mut m| {
+                // That there was an answer is no secret, only what is in it.
+                if there && m.role != "user" && !things_in(&m).goes {
+                    m.message = t!("old_talk.he_said_here").to_string();
+                    m.things = None;
+                }
+                m
+            })
             .filter(|m| !is_a_secret(&m.message) && !is_only_a_button(&m.message))
+            .filter(|m| m.role == "user" || !is_about_the_hour(&m.message))
             .collect();
         let theirs = said.iter().any(|m| m.role == "user");
         theirs.then(|| Piece {
@@ -378,7 +450,7 @@ impl Assistant {
         /// This much further off than the best one is about something else.
         const NEAR_THE_BEST: f32 = 0.08;
         let asked: String = text.chars().take(LETTERS_TO_GO_BY).collect();
-        if telling_words(&asked).is_empty() {
+        if telling_words(&asked).is_empty() || tokenizer::is_a_hello(&asked) {
             return Vec::new();
         }
         let found = self.passages(&asked, LOOKED_AT);
@@ -502,6 +574,9 @@ impl Assistant {
                     return Err(t!("old_talk.they_said_no").to_string());
                 }
             } else if !facts.is_empty() || !pieces.iter().all(free) {
+                if !self.knows_that_we_ask() {
+                    return Err(t!("old_talk.is_it_needed").to_string());
+                }
                 let shown = [facts, self.told(&pieces, &words, &share)].join("\n\n");
                 return Ok(self.ask_for_old_talk(session, shown.trim()));
             }
@@ -525,6 +600,8 @@ impl Assistant {
     /// The best pieces for these words, and whether they are about them or only
     /// the nearest there are.
     fn look_for(&mut self, words: &str, span: Option<Span>, most: usize) -> (Vec<Piece>, bool) {
+        /// What they are asked for a yes to has to be about it.
+        const TO_BE_ASKED_FOR: f32 = 0.6;
         const LOOKED_AT: usize = 40;
         const NEAR_THE_BEST: f32 = 0.15;
         const ONLY_NEAREST: usize = 2;
@@ -543,6 +620,12 @@ impl Assistant {
         }
         let mut seen = HashSet::new();
         found.retain(|hit| seen.insert((hit.path.clone(), hit.start_line)));
+        if !self.may_know() {
+            found.retain(|hit| {
+                let near = hit.fit.meaning.is_some_and(|near| near >= TO_BE_ASKED_FOR);
+                near || hit.fit.by_words()
+            });
+        }
         let fits = found.iter().any(Passage::fits);
         if fits {
             found.retain(Passage::fits);
@@ -587,6 +670,23 @@ impl Assistant {
                 fit: Fit::default(),
             });
         hits.filter_map(|hit| self.piece_of(&hit)).collect()
+    }
+
+    /// Whether whoever answers was told already that they would be asked first.
+    /// A question about the world needs nothing of theirs, and only the one who
+    /// answers can tell which kind it is. A second call says that it's needed.
+    fn knows_that_we_ask(&mut self) -> bool {
+        let asked = self.was_read.clone().unwrap_or_default();
+        let told = self.old_talk.told_that_we_ask.replace(asked.clone());
+        told == Some(asked)
+    }
+
+    /// What to tell whoever answered a hello with a line about another hour.
+    pub(super) fn is_another_hour(&self, answer: &str) -> Option<String> {
+        let now = Local::now();
+        let asked = self.was_read.as_deref().unwrap_or_default();
+        let off = tokenizer::is_a_hello(asked) && names_another_hour(answer, now.time());
+        off.then(|| t!("old_talk.another_hour", now = now.format("%-I:%M %p")))
     }
 
     /// Before it goes to the cloud they see what it is, and say whether.
@@ -646,7 +746,7 @@ impl Assistant {
 
     /// Whether they said this themselves in this chat: every name and number of
     /// it, and most of the rest. What stands in a file is no word of theirs.
-    fn they_said(&self, fact: &str) -> bool {
+    fn they_told(&self, fact: &str) -> bool {
         let theirs = self.turns.iter().filter(|turn| turn.role == "user");
         let theirs: Vec<String> = theirs
             .flat_map(|turn| tokenizer::telling(&turn.text))
@@ -678,7 +778,7 @@ impl Assistant {
                 Some(Intent::Forget(what)) if !what.is_empty() => what,
                 _ => fact.to_string(),
             };
-            let reply = self.forget_matching(&what);
+            let reply = self.forget_matching(session, &what);
             return self.found_by_doing(reply);
         }
         let low = fact.to_lowercase();
@@ -688,7 +788,7 @@ impl Assistant {
         {
             return Err(t!("old_talk.in_their_words").to_string());
         }
-        if !self.they_said(fact) {
+        if !self.they_told(fact) {
             return Err(t!("old_talk.not_said").to_string());
         }
         let reply = self.learn(session, as_a_lesson(fact));
@@ -799,6 +899,34 @@ mod tests {
             &["large".into()],
             30,
         );
+    }
+
+    #[test]
+    fn a_line_about_another_hour_is_noticed() {
+        let at = |hour, minute| chrono::NaiveTime::from_hms_opt(hour, minute, 0).unwrap();
+        for off in [
+            "Hey Sam. Five PM. Wrap it up.",
+            "It's 17:05.",
+            "5pm already?",
+        ] {
+            assert!(names_another_hour(off, at(20, 39)), "{off}");
+            assert!(!names_another_hour(off, at(17, 10)), "{off}");
+        }
+        for fine in [
+            "Hey Sam. What's up?",
+            "8:30 already.",
+            "One more thing.",
+            "Give me five.",
+        ] {
+            assert!(!names_another_hour(fine, at(20, 39)), "{fine}");
+        }
+        assert!(!names_another_hour("Midnight, 12:10 AM", at(23, 58)));
+        // Every line that he has for an hour is known as one.
+        for line in crate::core::lang::list("paco.greetings") {
+            let said = crate::core::assistant::voice::without_clock(line, Some("Sam"));
+            assert!(is_about_the_hour(&said), "{said}");
+        }
+        assert!(!is_about_the_hour("Pasta with peppers, as you said."));
     }
 
     #[test]

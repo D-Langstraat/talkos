@@ -71,6 +71,37 @@ pub fn says_something(text: &str) -> bool {
     words.any(|w| !small.contains(w))
 }
 
+/// Words that people meet each other with.
+const GREETS: &str = "hey hi hiya hello howdy yo sup greetings morning afternoon evening night";
+
+/// "Hey Paco", "good morning", "heyyy": a hello and nothing else. It is over
+/// once it is said, and so is the answer to it.
+pub fn is_a_hello(text: &str) -> bool {
+    const MOST: usize = 6;
+    // "Heyyy" and "hellooo".
+    let once = |word: &str| {
+        let mut letters: Vec<char> = word.chars().collect();
+        letters.dedup();
+        letters.into_iter().collect::<String>()
+    };
+    let greets: HashSet<String> = GREETS.split_whitespace().map(once).collect();
+    let small: HashSet<&str> = HOLDS_TOGETHER
+        .split_whitespace()
+        .chain(["good", "paco", "talkos", "buddy", "friend", "man"])
+        .collect();
+    let low = text.to_lowercase();
+    let words: Vec<&str> = low
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let greets = |word: &&str| greets.contains(&once(word));
+    words.len() <= MOST
+        && words.iter().any(greets)
+        && words
+            .iter()
+            .all(|word| greets(word) || small.contains(word))
+}
+
 /// The words of a question that say what it is about, without their plural.
 /// All of its words when it has no others.
 pub fn telling(text: &str) -> Vec<String> {
@@ -231,6 +262,28 @@ mod tests {
         assert!(!tokens.contains(&"b".to_string()));
         assert!(!tokens.contains(&"c".to_string()));
         assert!(tokens.contains(&"hello".to_string()));
+    }
+
+    #[test]
+    fn a_hello_is_told_from_a_question() {
+        for hello in [
+            "hey paco",
+            "Heyyy",
+            "helloo there",
+            "good morning!",
+            "hi, its me",
+        ] {
+            assert!(is_a_hello(hello), "{hello}");
+        }
+        for more in [
+            "",
+            "thanks",
+            "hey open the mail",
+            "what was my hello text",
+            "paco",
+        ] {
+            assert!(!is_a_hello(more), "{more}");
+        }
     }
 
     #[test]

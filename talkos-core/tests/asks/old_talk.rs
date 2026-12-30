@@ -353,7 +353,7 @@ fn the_cloud_gets_none_of_it_before_they_said_so() {
         does(
             s,
             "what did the big sofa cost at Holloway's?",
-            &[look("sofa"), "890.".into()],
+            &[look("sofa"), look("sofa"), "890.".into()],
         )
     };
     let (reply, got) = asks(&mut s);
@@ -411,6 +411,65 @@ fn the_cloud_gets_none_of_it_before_they_said_so() {
     s.say("keep what you know about me and our older chats out of the cloud");
     new_chat(&mut s);
     assert!(asks(&mut s).0.asks);
+}
+
+/// "Always" is until they take it back, and thinking here for a while in
+/// between doesn't.
+#[test]
+fn always_holds_when_the_cloud_was_off_for_a_while() {
+    let mut s = in_the_cloud();
+    let always = "the cloud may see what you know about me and our older chats";
+    s.say(always);
+    s.say("use the ai on this computer");
+    assert!(Settings::load().unwrap().cloud.share_personal_context);
+    s.restart();
+    assert!(Settings::load().unwrap().cloud.share_personal_context);
+}
+
+/// Something in an old chat or a fact fits a question about the world: they
+/// still aren't asked, unless whoever answers has a reason and calls again.
+#[test]
+fn a_question_about_the_world_asks_for_nothing_of_theirs() {
+    let mut s = in_the_cloud();
+    s.say("remember that my cousin plays for Vell");
+    long_ago(5, &["did vell win their last match", "They lost 2 to 3."]);
+    new_chat(&mut s);
+    let says = [look("vell match"), "They won 4 to 1.".into()];
+    let (reply, got) = does(&mut s, "hey did vell win thier last match", &says);
+    assert!(!reply.asks && reply.text.contains("4 to 1"), "{reply:?}");
+    let got = got.join("\n");
+    assert!(got.contains("needs nothing of theirs"), "{got}");
+    assert!(!got.contains("cousin") && !got.contains("2 to 3"), "{got}");
+    new_chat(&mut s);
+    let says = [look("vell match"), look("vell cousin"), "Fine.".into()];
+    let (reply, _) = does(&mut s, "who plays for vell", &says);
+    assert!(reply.asks, "{reply:?}");
+}
+
+/// What he said to a hello was about that hour. It isn't brought back at
+/// another one, to whichever model.
+#[test]
+fn an_old_hello_stays_where_it_was() {
+    // One home at a time.
+    for start in [in_the_cloud, here] {
+        let mut s = start();
+        open_to_it(&mut s, "");
+        let old = "Hey Sam. Five PM. Golden hour. Wrap it up like a burrito.";
+        long_ago(3, &["hey paco", old]);
+        long_ago(
+            2,
+            &["hey", old, "the ferry leaves at noon on fridays", "Noted."],
+        );
+        new_chat(&mut s);
+        let (_, got) = does(&mut s, "hey paco", &["Hey. What's up?".into()]);
+        assert!(!got.join("\n").contains("Golden hour"), "{got:?}");
+        new_chat(&mut s);
+        let says = [look("hey paco golden hour ferry"), "At noon.".into()];
+        let (_, got) = does(&mut s, "when does my ferry leave", &says);
+        let got = got.join("\n");
+        assert!(got.contains("at noon on fridays"), "{got}");
+        assert!(!got.contains("Golden hour"), "{got}");
+    }
 }
 
 #[test]

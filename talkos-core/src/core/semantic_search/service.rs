@@ -703,6 +703,16 @@ fn by_rare_words(
             (1.0 + all / (having as f64 + 1.0)).ln()
         })
         .collect();
+    // A word that nobody ever used here can't tell one chat from another. It
+    // would weigh the most, and "the picture about pasta" would miss the pasta.
+    let is_used = |at: usize| with.iter().any(|(_, has)| has[at]);
+    let least = (0..words.len()).filter(|at| is_used(*at));
+    let least = least.map(|at| weights[at]).fold(f64::MAX, f64::min);
+    let weights: Vec<f64> = weights
+        .iter()
+        .enumerate()
+        .map(|(at, weight)| if is_used(at) { *weight } else { least / 2.0 })
+        .collect();
     let whole: f64 = weights.iter().sum();
     let scores = with.into_iter().map(|(id, has)| {
         let there = has.iter().zip(&weights).filter(|(has, _)| **has);

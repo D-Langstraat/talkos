@@ -15,9 +15,10 @@ use rusqlite::{params, Connection, OptionalExtension};
 const MOST: usize = 8;
 /// One pasted wall of text must not drown the rest of its chunk.
 const MESSAGE_CHARS: usize = 1_500;
-const LAST_ID_KEY: &str = "chat.last_indexed_message";
-/// The same, from when a chunk was any four messages in a row.
-const OLD_KEY: &str = "chat.last_indexed_message_id";
+const LAST_ID_KEY: &str = "chat.last_indexed_line";
+/// The same, from when a chunk was any four messages in a row, and from when a
+/// picture began none.
+const OLD_KEYS: [&str; 2] = ["chat.last_indexed_message_id", "chat.last_indexed_message"];
 
 /// Chats have no project: they belong to the user.
 const WORKSPACE: &str = "global";
@@ -35,7 +36,7 @@ struct Chunk {
 pub fn index_chats(conn: &mut Connection, memory: &MemoryCache) -> Result<usize, String> {
     let text = |e: rusqlite::Error| e.to_string();
     let old = conn
-        .execute("DELETE FROM meta WHERE key = ?1", [OLD_KEY])
+        .execute("DELETE FROM meta WHERE key IN (?1, ?2)", OLD_KEYS)
         .map_err(text)?;
     if old > 0 {
         conn.execute(
@@ -202,7 +203,8 @@ fn chunks(conversation_id: i64, messages: &[ConversationMessage], after: i64) ->
             .iter()
             .map(|(_, m)| {
                 let body = crate::core::text::shorten(m.message.trim(), MESSAGE_CHARS);
-                format!("{}: {}", m.role, body)
+                let picture = if has_a_picture(m) { " (picture)" } else { "" };
+                format!("{}{picture}: {}", m.role, body)
             })
             .collect();
         Chunk {
@@ -222,8 +224,16 @@ fn chunks(conversation_id: i64, messages: &[ConversationMessage], after: i64) ->
         }
     };
 
-    let (summaries, talk): (Vec<_>, Vec<_>) =
+    let (summaries, mut talk): (Vec<_>, Vec<_>) =
         numbered.into_iter().partition(|(_, m)| m.role == "summary");
+    // Nobody looks for a hello, and what he said to it was about that hour.
+    let mut greets = false;
+    talk.retain(|(_, m)| {
+        if m.role == "user" {
+            greets = tokenizer::is_a_hello(&m.message) && !has_a_picture(m);
+        }
+        !greets
+    });
     for summary in summaries.iter().filter(|(_, m)| m.id > after) {
         out.push(make(
             SearchSource::ChatSummary,
@@ -233,7 +243,8 @@ fn chunks(conversation_id: i64, messages: &[ConversationMessage], after: i64) ->
     let mut start = 0;
     for end in 1..=talk.len() {
         let over = talk.get(end).is_none_or(|(_, next)| {
-            end - start >= MOST || (next.role == "user" && tokenizer::says_something(&next.message))
+            let begins = tokenizer::says_something(&next.message) || has_a_picture(next);
+            end - start >= MOST || next.role == "user" && begins
         });
         if over {
             if talk[end - 1].1.id > after {
@@ -243,6 +254,16 @@ fn chunks(conversation_id: i64, messages: &[ConversationMessage], after: i64) ->
         }
     }
     out
+}
+
+/// "What does this say?" says nothing by itself. With a picture it is about
+/// something of its own.
+fn has_a_picture(message: &ConversationMessage) -> bool {
+    let things = message.things.as_deref().unwrap_or_default();
+    let things: serde_json::Value = serde_json::from_str(things).unwrap_or_default();
+    things["pictures"]
+        .as_array()
+        .is_some_and(|all| !all.is_empty())
 }
 
 fn time_ms(message: &ConversationMessage) -> Option<i64> {
@@ -312,8 +333,11 @@ mod tests {
             say(&memory, chat, "user", text);
         }
         super::super::meaning::tests::add(&conn, "old", "user: bake bread\nuser: lock the screen");
-        conn.execute("INSERT INTO meta (key, value) VALUES (?1, '2')", [OLD_KEY])
-            .unwrap();
+        conn.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, '2')",
+            [OLD_KEYS[0]],
+        )
+        .unwrap();
         index_chats(&mut conn, &memory).unwrap();
         assert_eq!(
             texts(&conn, "chat"),
@@ -326,11 +350,19 @@ mod tests {
         let (_dir, mut conn, memory) = setup();
         let chat = memory.create_conversation().unwrap();
         say(&memory, chat, "user", "hello");
-        say(&memory, chat, "summary", "They said hello.");
-        say(&memory, chat, "assistant", "hi");
+        say(&memory, chat, "assistant", "Hey. Golden hour.");
+        say(&memory, chat, "user", "the ferry leaves at noon");
+        say(&memory, chat, "summary", "They told when it leaves.");
+        say(&memory, chat, "assistant", "Noted.");
         index_chats(&mut conn, &memory).unwrap();
-        assert_eq!(texts(&conn, "chat_summary"), ["summary: They said hello."]);
-        assert_eq!(texts(&conn, "chat"), ["user: hello\nassistant: hi"]);
+        assert_eq!(
+            texts(&conn, "chat_summary"),
+            ["summary: They told when it leaves."]
+        );
+        assert_eq!(
+            texts(&conn, "chat"),
+            ["user: the ferry leaves at noon\nassistant: Noted."]
+        );
     }
 
     #[test]
