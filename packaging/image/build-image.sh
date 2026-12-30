@@ -1,5 +1,11 @@
 #!/bin/bash
-# Build a USB stick image that starts straight into TalkOS.
+# ============================================================================
+# File: packaging/image/build-image.sh
+# Module: USB Stick Image (build script)
+# ----------------------------------------------------------------------------
+# PURPOSE
+# --------
+# Builds a USB stick image that starts straight into TalkOS.
 #
 #   sudo packaging/image/build-image.sh talkos_0.5.22_amd64.deb [talkos.iso]
 #
@@ -18,8 +24,12 @@
 # KERNEL    linux-image-generic, or linux-image-virtual for a virtual machine
 # FIRMWARE  "no" leaves out the drivers' own files, about 600 MB
 # WORK      a folder with room for it
+# LEVEL     how hard the files are packed, 15 if nothing is said
+# ============================================================================
+
 set -euo pipefail
 
+# ${1:?text} ends the script with that text when no package was named.
 deb=$(realpath "${1:?Which TalkOS package? See packaging/build-deb.sh}")
 iso=$(realpath -m "${2:-talkos.iso}")
 release=${RELEASE:-resolute}
@@ -31,13 +41,19 @@ for tool in mmdebstrap mksquashfs xorriso mformat grub-mkrescue; do
     command -v "$tool" >/dev/null || { echo "$tool is missing. The list is at the top of this file." >&2; exit 1; }
 done
 
+# Everything is built in a folder of its own. The trap removes it when the
+# script ends, also after an error.
 work=$(mktemp -d "${WORK:-/var/tmp}/talkos-image.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 
+# The list is written for people, with comments and line breaks. This makes one
+# line with commas of it, which is what mmdebstrap wants.
 packages=$(sed 's/#.*//' "$here/packages.list" | xargs | tr ' ' ',')
 packages+=",${KERNEL:-linux-image-generic}"
 if [ "${FIRMWARE:-yes}" = no ]; then packages+=",linux-firmware-minimal"; else packages+=",linux-firmware"; fi
 
+# The hooks run in this order when all packages are in: first the TalkOS package
+# and our own files go into the new system, then first-steps.sh runs inside it.
 echo "== Ubuntu $release and the apps"
 mmdebstrap --variant=apt --components=main,restricted,universe \
     --aptopt='APT::Install-Recommends "false"' \
@@ -51,17 +67,26 @@ mmdebstrap --variant=apt --components=main,restricted,universe \
     "deb $mirror $release-updates main restricted universe" \
     "deb $mirror $release-security main restricted universe"
 
+# The start files of a live system have fixed places on the disc. "casper" is
+# the part of Ubuntu that starts a system from a stick.
 echo "== The disc"
 disc="$work/disc"
 mkdir -p "$disc/casper" "$disc/boot/grub" "$disc/.disk"
+# "ls -v" sorts by version number, so the last one is the newest kernel.
 mv "$(ls -v "$work"/root/boot/vmlinuz-* | tail -1)" "$disc/casper/vmlinuz"
 mv "$(ls -v "$work"/root/boot/initrd.img-* | tail -1)" "$disc/casper/initrd"
 echo "TalkOS, based on Ubuntu $release" > "$disc/.disk/info"
 cp "$here/grub.cfg" "$disc/boot/grub/grub.cfg"
+# How big the system is when it is unpacked, in the file where Ubuntu's own
+# discs keep it.
 du -sx --block-size=1 "$work/root" | cut -f1 > "$disc/casper/filesystem.size"
+# The folders that Linux fills while it runs stay on the disc as empty folders.
 mksquashfs "$work/root" "$disc/casper/filesystem.squashfs" \
     -comp zstd -Xcompression-level "${LEVEL:-15}" -noappend -no-progress -wildcards \
     -e 'proc/*' 'sys/*' 'dev/*' 'run/*' 'tmp/*'
+# Checksums of every file, so a damaged stick can be recognized.
 (cd "$disc" && find . -type f ! -name md5sum.txt -print0 | xargs -0 md5sum > md5sum.txt)
 grub-mkrescue -o "$iso" "$disc" -volid TalkOS
 echo "== $iso, $(du -h "$iso" | cut -f1)"
+
+# END OF FILE

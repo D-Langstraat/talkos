@@ -1,3 +1,18 @@
+# ============================================================================
+# File: packaging/talkos-clean-up.service
+# Module: Clean Up (system service)
+# ----------------------------------------------------------------------------
+# PURPOSE
+# --------
+# Removes the packages that nothing needs anymore. TalkOS starts it as part of
+# taking care of the computer.
+#
+#   - It does its work once and ends. Nothing starts it at boot, which is why
+#     there is no [Install] part.
+#   - It gives way to everything else that runs, and does not start on
+#     battery power.
+# ============================================================================
+
 [Unit]
 Description=Removes packages that nothing needs anymore, started by TalkOS
 Documentation=https://github.com/D-Langstraat/talkos
@@ -17,3 +32,5 @@ KillMode=process
 KillSignal=SIGCONT
 SendSIGKILL=no
 TimeoutStopSec=600
+
+# END OF FILE

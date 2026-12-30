@@ -1,17 +1,35 @@
+// ============================================================================
+// File: packaging/desktop@talkos/desktops.js
+// Module: Desktops (GNOME extension)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
 // The desktops, each one with a number that stays its own. A new one to the
 // left of all others makes no "desktop 2" out of what was desktop 1 a moment
 // ago. One that somebody made or gave a name stays when it's empty, and is
 // there again at the next sign-in, until they close it.
+//
+//   - GNOME calls a desktop a "workspace" and only knows its place in the row.
+//     What we know beyond that is written on GNOME's own objects, in fields
+//     that start with "_talkos", and saved in the settings of the extension.
+//   - "at" is always a place in the row, counted from 0. "number" is what
+//     people see, counted from 1. The two are often not the same.
+//   - A desktop can have a role: "paco" for the TalkOS window, "web" for web
+//     pages, and "work" for everything else. Only one desktop has each role.
+//   - Fits in: extension.js makes one of these and passes on what is asked.
+// ============================================================================
 
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 
+// The names of the settings that this file reads and writes.
 const KEPT = 'kept-desktops';
 const NAMES = 'workspace-names';
 // What a desktop is for: "paco", "web" or "work", and whether it was made for that.
 const ROLES = 'desktop-roles';
 const BEFORE = 'spaces-before';
+// GNOME gives names like these by itself. Nobody chose them.
 const NOT_A_NAME = /^(Desktop|Workspace) \d+$/;
 const MOST = 36;
 const A_DAY = 86400;
@@ -23,6 +41,8 @@ const manager = () => global.workspace_manager;
 const all = () => Array.from({length: manager().get_n_workspaces()},
     (_, i) => manager().get_workspace_by_index(i));
 
+// The windows that are really on this desktop, without those that are on all of
+// them or that the dock does not show.
 function windowsOn(workspace) {
     return workspace.list_windows()
         .filter(window => !window.is_on_all_workspaces() && !window.is_skip_taskbar());
@@ -33,9 +53,12 @@ function windowsOn(workspace) {
 function keep(workspace) {
     if (workspace._talkosKept)
         return;
+    // A timer that does nothing. GNOME only looks whether there is one.
     const wait = () => GLib.timeout_add_seconds(GLib.PRIORITY_LOW, A_DAY, () => true);
     let theirs = workspace._keepAliveId ?? 0;
     let ours = theirs ? 0 : wait();
+    // GNOME's own field is replaced by one with a getter and a setter, so it
+    // looks set at all times, and what GNOME writes into it still works.
     Object.defineProperty(workspace, '_keepAliveId', {
         configurable: true,
         get: () => theirs || ours,
@@ -54,6 +77,12 @@ function keep(workspace) {
     };
 }
 
+// ============================================================================
+// The Class: Start and End
+// ============================================================================
+
+// All that can be done with the desktops. The methods with a "_" in front are
+// for use in here.
 export class Desktops {
     // `ours` finds our own window.
     constructor(settings, ours) {
@@ -87,6 +116,8 @@ export class Desktops {
         this._preferences = null;
     }
 
+    // Makes the desktops of the last sign-in again, with their numbers, names
+    // and roles. It only does so once for each sign-in, see broughtBack.
     _bringBack() {
         const saved = this._settings.get_value(KEPT).deepUnpack().slice(0, MOST);
         if (broughtBack || !saved.length)
@@ -116,6 +147,7 @@ export class Desktops {
         });
     }
 
+    // Saves a moment later. Several changes at once are saved together.
     _soon() {
         this._later ||= GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
             this._later = 0;
@@ -134,11 +166,15 @@ export class Desktops {
         return this._home;
     }
 
+    // Tells whether nothing here is different from plain GNOME. Then nothing
+    // has to be saved either.
     _isPlain() {
         return all().every(one => !one._talkosNumber && !one._talkosName && !one._talkosKept &&
             !one._talkosRole);
     }
 
+    // Writes everything down for the next sign-in, and gives GNOME the names
+    // for its own overview.
     _save() {
         // The numbers say nothing new when they count from left to right.
         if (all().every((one, i) => !one._talkosNumber || one._talkosNumber === i + 1))
@@ -164,7 +200,8 @@ export class Desktops {
         this._preferences.set_strv(NAMES, desktops.map(one => one.name || `Desktop ${one.number}`));
     }
 
-    // From left to right.
+    // All desktops from left to right, as a list of plain objects. One without a
+    // number gets the lowest one that is free, and that is not written down yet.
     list() {
         const here = manager().get_active_workspace();
         const own = this._isPlain() ? this._preferences.get_strv(NAMES) : [];
@@ -190,15 +227,18 @@ export class Desktops {
         });
     }
 
-    // Counted from 0, or -1 when there is no such one.
+    // The place of the desktop with this number, counted from 0, or -1 when there
+    // is no such one.
     at(number) {
         return this.list().find(one => one.number === number)?.at ?? -1;
     }
 
+    // The other way around: the number of the desktop at this place, or 0.
     number(at) {
         return this.list()[at]?.number ?? 0;
     }
 
+    // What people see for the desktop at this place: its name, or "Desktop 2".
     label(at) {
         const one = this.list()[at];
         return one?.name || `Desktop ${one?.number ?? at + 1}`;
@@ -244,13 +284,17 @@ export class Desktops {
         this._settings.reset(BEFORE);
     }
 
-    // -- what each one is for ----------------------------------------------
+    // ============================================================================
+    // What Each One Is For
+    // ============================================================================
 
+    // The desktop with this role, or null.
     withRole(role) {
         return all().find(one => one._talkosRole === role) ?? null;
     }
 
-    // One desktop is for one thing. Another one that had it is a plain one now.
+    // Gives a desktop its role. `made` says whether it was made just for that. One
+    // desktop is for one thing, so another one that had the role is a plain one now.
     _give(workspace, role, made) {
         const before = this.withRole(role);
         if (before && before !== workspace) {
@@ -262,8 +306,9 @@ export class Desktops {
         keep(workspace);
     }
 
-    // His own beside the one with everything that is open, which stays where
-    // it is, and one for the web on his other side.
+    // Sets the three desktops up: his own beside the one with everything that is
+    // open, which stays where it is, and one for the web on his other side. The
+    // list holds the names for the three.
     layOut([web, paco, work]) {
         const plain = this._isPlain();
         const here = this._where() ?? manager().get_active_workspace();
@@ -284,6 +329,9 @@ export class Desktops {
         this._save();
     }
 
+    // Finds or makes a desktop with this name, to the left of `workspace`.
+    // Returns it together with whether it is new, or null when there is no
+    // room.
     _before(workspace, name) {
         // Somebody may have made one with that name already.
         const theirs = this.list().find(one => !one.role && !one.spare &&
@@ -294,6 +342,7 @@ export class Desktops {
         return number ? [all()[this.at(number)], true] : [null, false];
     }
 
+    // Finds or makes the desktop for web pages, to the left of his own.
     _giveTheWebOne(name) {
         const his = this.withRole('paco');
         const [pages, isNew] = his ? this._before(his, name) : [null, false];
@@ -362,6 +411,10 @@ export class Desktops {
             all().forEach(one => delete one._talkosNumber);
         this._save();
     }
+
+    // ============================================================================
+    // Changes That People Ask For
+    // ============================================================================
 
     // From here on every one keeps the number that it has now.
     _settle() {
@@ -451,6 +504,8 @@ export class Desktops {
         return one.number;
     }
 
+    // Turns "start", "end", "before 2" or "after 2" into a place in the row, or
+    // -1 when there is no desktop with that number.
     _place(where) {
         const inUse = this.list().filter(one => !one.spare).length;
         const [side, number] = where.split(' ');
@@ -462,6 +517,8 @@ export class Desktops {
         return next < 0 ? -1 : next + (side === 'after' ? 1 : 0);
     }
 
+    // Makes a desktop at `where` with this name, and shows it if `go` is true.
+    // Returns its number, or 0 when that is not possible.
     _make(where, name, go) {
         const to = this._place(where);
         if (to < 0 || manager().get_n_workspaces() >= MOST)
@@ -488,7 +545,8 @@ export class Desktops {
         return number;
     }
 
-    // No window goes with it: they move over to the one beside it.
+    // Closes one desktop. No window goes with it: they move over to the one beside
+    // it. Returns false for the only one there is and for the empty one at the end.
     _close(one) {
         const inUse = this.list().filter(it => !it.spare);
         if (inUse.length < 2 || one.spare)
@@ -505,3 +563,5 @@ export class Desktops {
         return true;
     }
 }
+
+// END OF FILE

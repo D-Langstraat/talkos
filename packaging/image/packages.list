@@ -1,4 +1,16 @@
+# ============================================================================
+# File: packaging/image/packages.list
+# Module: Packages on the Stick (list)
+# ----------------------------------------------------------------------------
+# PURPOSE
+# --------
 # What is on the TalkOS stick. Few apps, each the plain one for its job.
+#
+# build-image.sh reads this file, drops everything after a hash sign, and
+# installs the words that are left. The kernel and the firmware are not in
+# the list, because the script lets people choose those.
+# ============================================================================
+
 # Starting from a stick
 casper systemd-sysv systemd-resolved initramfs-tools zstd sudo locales login passwd plymouth
 plymouth-theme-spinner
@@ -15,3 +27,5 @@ nautilus ptyxis gnome-text-editor gnome-calculator gnome-clocks loupe papers
 epiphany-browser libreoffice-writer libreoffice-calc libreoffice-gtk3
 # What people type
 bash-completion command-not-found curl ca-certificates git zip unzip less man-db nano
+
+# END OF FILE

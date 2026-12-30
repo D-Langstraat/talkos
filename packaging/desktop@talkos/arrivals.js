@@ -1,8 +1,20 @@
+// ============================================================================
+// File: packaging/desktop@talkos/arrivals.js
+// Module: Arrivals (GNOME extension)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
 // Windows that are on their way, and where each of them belongs.
 //
 // An app can take seconds to start. What was asked for is written down before
 // it does, so its window goes to the right desktop and the right half when it
 // comes, however long that takes.
+//
+//   - Fits in: extension.js makes one of these, tells it what to expect, and
+//     gives it the function that really moves a window.
+//   - Limit: a window is matched by the name of its app. While an app or a
+//     wish has no name, the first window that comes is taken.
+// ============================================================================
 
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
@@ -12,6 +24,8 @@ import Shell from 'gi://Shell';
 // opens by hand is left alone.
 const PATIENCE = 90 * 1000000;
 
+// Holds the open wishes and watches for new windows. extension.js calls
+// destroy() when the extension is switched off.
 export class Arrivals {
     // `put(window, desktop, how)` does what was asked for.
     constructor(put) {
@@ -45,13 +59,16 @@ export class Arrivals {
         this._awaited.push({app, desktop, how, until: now + PATIENCE});
     }
 
-    // Whether somebody asked for a place for this one.
+    // Tells whether somebody asked for a place for this window: true or false. The
+    // wish stays open.
     awaits(window) {
         const now = GLib.get_monotonic_time();
         const app = Shell.WindowTracker.get_default().get_window_app(window)?.get_name() ?? '';
         return this._awaited.some(one => one.until > now && (!one.app || !app || one.app === app));
     }
 
+    // Forgets all wishes and stops watching, so that nothing of ours is left in
+    // the desktop.
     destroy() {
         this._later.forEach(id => GLib.source_remove(id));
         this._later.clear();
@@ -61,6 +78,9 @@ export class Arrivals {
         this._awaited = [];
     }
 
+    // Puts a window that has just appeared where it was asked for. A window
+    // that nobody asked about, a dialog, or the TalkOS window itself is left
+    // alone. A wish is used up by the first window that fits it.
     _came(window) {
         const now = GLib.get_monotonic_time();
         this._awaited = this._awaited.filter(one => one.until > now);
@@ -75,3 +95,5 @@ export class Arrivals {
         this._put(window, desktop, how);
     }
 }
+
+// END OF FILE

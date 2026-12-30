@@ -1,3 +1,22 @@
+# ============================================================================
+# File: packaging/20_talkos.gschema.override
+# Module: Dock Defaults (GSettings override)
+# ----------------------------------------------------------------------------
+# PURPOSE
+# --------
+# Sets where Ubuntu's dock stands for people who never chose it themselves.
+#
+#   - How it works: GLib reads override files in the order of the number at
+#     the start of their name. A later file replaces the default of an
+#     earlier one. A choice made by the user always wins over a default.
+#   - The ":ubuntu" at the end of the group means that these defaults only
+#     count in the Ubuntu desktop session.
+#   - With extend-height off the dock is as long as its icons need, and not a
+#     bar from one edge of the screen to the other.
+# ============================================================================
+
 [org.gnome.shell.extensions.dash-to-dock:ubuntu]
 dock-position='BOTTOM'
 extend-height=false
+
+# END OF FILE

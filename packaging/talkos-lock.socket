@@ -1,3 +1,19 @@
+# ============================================================================
+# File: packaging/talkos-lock.socket
+# Module: Closed Folders (socket)
+# ----------------------------------------------------------------------------
+# PURPOSE
+# --------
+# Listens for the TalkOS service, which asks here for new rules about closed
+# folders. Every connection starts one talkos-lock@.service.
+#
+#   - A socket like this costs nothing while nobody asks: systemd listens, and
+#     the program only runs when it is needed.
+#   - Everybody on the computer may connect. The program finds out who is
+#     asking, see talkos-service/src/bin/talkos-lock.rs.
+#   - Without AppArmor there are no such rules, and so there is no socket.
+# ============================================================================
+
 [Unit]
 Description=Which folders TalkOS is kept out of
 ConditionSecurity=apparmor
@@ -11,3 +27,5 @@ MaxConnectionsPerSource=2
 
 [Install]
 WantedBy=sockets.target
+
+# END OF FILE

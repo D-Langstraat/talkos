@@ -1,3 +1,17 @@
+# ============================================================================
+# File: packaging/talkos-ollama.service
+# Module: The Model Server (user service)
+# ----------------------------------------------------------------------------
+# PURPOSE
+# --------
+# Runs the copy of Ollama that TalkOS got for one person, from their own home
+# folder. "%h" stands for that folder.
+#
+#   - The service is part of the package, and does nothing until a model was
+#     asked for.
+#   - It runs with the rights of the person who is signed in, not as root.
+# ============================================================================
+
 [Unit]
 Description=Ollama, the program that runs TalkOS's model
 Documentation=https://docs.ollama.com/linux
@@ -17,3 +31,5 @@ RestartSec=3
 
 [Install]
 WantedBy=default.target
+
+# END OF FILE
