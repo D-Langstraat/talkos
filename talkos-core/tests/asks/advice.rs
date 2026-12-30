@@ -1,8 +1,18 @@
-//! Advice that fits the computer it is given on, and sums inside of
-//! sentences. Both need something looked up first.
-//!
-//! REAL_MODEL=http://127.0.0.1:11434 WAY=model PROGRAMS=(a list like that of
-//! `apt-cache search .`) cargo test --test assistant advice -- --ignored --nocapture
+// ============================================================================
+// File: talkos-core/tests/asks/advice.rs
+// Module: Advice (test)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Advice that fits the computer it is given on: an answer from the cloud
+// comes to the person whole, and a long one is still known when the next line
+// is about it.
+//
+//   - Both tests use answers that are written down here, so they need no
+//     model and run with all the others.
+//   - To run only these:
+//     cargo test --test assistant advice
+// ============================================================================
 
 use super::*;
 
@@ -44,6 +54,9 @@ fn a_whole_answer_from_the_cloud_stays_whole() {
 
 /// "Shorter" after a long answer: what it is about goes along, here as well as
 /// to the cloud.
+///
+/// It is long enough that it can not go along as a whole, so the beginning and
+/// the subject of it have to be there.
 #[test]
 fn a_long_answer_is_still_known_with_the_next_line() {
     let long = "The keeper of the light walks up the stairs and counts them. ".repeat(60);
@@ -53,6 +66,7 @@ fn a_long_answer_is_still_known_with_the_next_line() {
             s.say("use the cloud");
         }
         // A line that makes no order is read as talk.
+        // More answers than are needed, so that the list can not run out.
         *s.model.answers.lock().unwrap() = vec![long.clone(); 9];
         *s.cloud.answers.lock().unwrap() = vec![long.clone(); 3];
         s.say("tell me about the woman who kept the lighthouse of Vuurland");
@@ -70,3 +84,5 @@ fn a_long_answer_is_still_known_with_the_next_line() {
         }
     }
 }
+
+// END OF FILE

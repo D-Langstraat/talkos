@@ -1,5 +1,18 @@
-//! The model on this computer goes the same way with the same tools, and reads
-//! nothing twice.
+// ============================================================================
+// File: talkos-core/tests/asks/at_the_tools_here.rs
+// Module: At the Tools, on This Computer (test)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// The model on this computer goes the same way with the same tools as the
+// one in the cloud, and reads nothing twice.
+//
+//   - Reading twice matters here: without a graphics card, every letter that
+//     the model has to read again is a longer wait. It keeps what it has read
+//     as long as the next request begins with the very same text. So some
+//     tests compare the beginning of a request with the one before.
+//   - The model is a pretend one with answers that are written down here.
+// ============================================================================
 
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -7,22 +20,36 @@ use super::at_the_tools::{bash, call};
 use super::*;
 use serde_json::json;
 
+// ============================================================================
+// Internal Helpers
+// ============================================================================
+
+/// A test computer whose own model can use tools.
 fn with_the_one_here() -> Setup {
     let s = setup(&[]);
     s.model.calls.store(true, Relaxed);
     s
 }
 
+/// They say something, and the model does and says these one after the other.
+/// Returns what Paco says in the end.
 fn does(s: &mut Setup, say: &str, all: &[String]) -> Reply {
     s.model.asked.lock().unwrap().clear();
     *s.model.answers.lock().unwrap() = all.to_vec();
     s.say(say)
 }
 
+/// Returns every request that the model got since the last `does`.
 fn it_got(s: &Setup) -> Vec<String> {
     s.model.asked.lock().unwrap().clone()
 }
 
+// ============================================================================
+// Testing: The Same Tools
+// ============================================================================
+
+/// It changes a setting, "undo that" brings it back, and the cloud got
+/// nothing.
 #[test]
 fn it_does_what_they_say_and_nothing_goes_out() {
     const SPEED: &str = "org.gnome.desktop.peripherals.mouse speed";
@@ -68,6 +95,7 @@ fn each_question_begins_with_all_that_was_read_before() {
     }
 }
 
+/// In a private chat it can read a file too, and the cloud gets nothing.
 #[test]
 fn a_private_chat_has_the_same_tools_here() {
     let mut s = with_the_one_here();
@@ -79,6 +107,8 @@ fn a_private_chat_has_the_same_tools_here() {
     assert!(s.cloud.got.lock().unwrap().is_empty());
 }
 
+/// Deleting for good waits. After the yes it goes on from the same request,
+/// and knows that it was asked about.
 #[test]
 fn a_risky_step_waits_for_a_yes_and_then_it_goes_on() {
     let mut s = with_the_one_here();
@@ -100,6 +130,12 @@ fn a_risky_step_waits_for_a_yes_and_then_it_goes_on() {
     );
 }
 
+// ============================================================================
+// Testing: Long Chats and Detours
+// ============================================================================
+
+/// After too many steps it gets no more tools and has to answer. The same step
+/// twice is not done twice.
 #[test]
 fn one_that_goes_round_in_circles_comes_to_an_end() {
     let mut s = with_the_one_here();
@@ -161,6 +197,7 @@ fn one_that_finds_no_way_has_to_say_so() {
     assert!(got.contains("mean = 5"), "{got}");
 }
 
+/// A long file is cut, and it is told how to read on.
 #[test]
 fn what_is_long_is_cut_for_it() {
     let mut s = with_the_one_here();
@@ -188,6 +225,8 @@ fn a_long_chat_lets_go_of_a_half() {
         );
         does(&mut s, &format!("tell me more, number {nth}"), &[long]);
         let now = it_got(&s).pop().unwrap();
+        // Counts how often a request did not begin with the one before, which
+        // is how often something was let go.
         begins += usize::from(!now.starts_with(&before));
         assert!(now.len() < 26_000, "{}", now.len());
         before = now;
@@ -196,6 +235,12 @@ fn a_long_chat_lets_go_of_a_half() {
     assert!(before.contains("Answer 22.") && !before.contains("Answer 1."));
 }
 
+// ============================================================================
+// Testing: What It Knows
+// ============================================================================
+
+/// A fact stands in its requests until they say "forget", and not in the next
+/// one.
 #[test]
 fn what_they_want_forgotten_is_not_in_what_it_read() {
     let mut s = with_the_one_here();
@@ -213,6 +258,8 @@ fn what_they_want_forgotten_is_not_in_what_it_read() {
     assert!(!got.contains("4711"), "{got}");
 }
 
+/// The model says nothing here, so Paco does what the exact words say, once he
+/// got a yes.
 #[test]
 fn without_an_answer_an_exact_order_still_works_after_a_yes() {
     let mut s = with_the_one_here();
@@ -224,6 +271,7 @@ fn without_an_answer_an_exact_order_still_works_after_a_yes() {
     assert!(ran.iter().any(|one| one.contains("30%")), "{ran:?}");
 }
 
+/// A model that can not use tools does not get the note that comes with them.
 #[test]
 fn one_without_tools_gets_none() {
     let mut s = with_the_one_here();
@@ -297,3 +345,5 @@ fn what_they_said_once_goes_at_once_the_next_time() {
         "{ran:?}"
     );
 }
+
+// END OF FILE

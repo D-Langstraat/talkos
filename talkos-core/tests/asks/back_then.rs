@@ -1,5 +1,15 @@
-//! How this computer was on another day, and going back there. Everybody in
-//! here is made up.
+// ============================================================================
+// File: talkos-core/tests/asks/back_then.rs
+// Module: Back Then (test)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// How this computer was on another day, and going back there.
+//
+//   - TalkOS writes down once in a while how the settings are. The tests write
+//     such a record for days that never were, and ask about them.
+//   - The questions are given as exact orders, so no model is needed.
+// ============================================================================
 
 use std::collections::BTreeMap;
 
@@ -9,10 +19,13 @@ use talkos_core::core::system_record::SystemRecord;
 
 use super::super::{setup, Setup};
 
+/// The setting for the size of letters, as the record names it.
 const SIZE: &str = "org/gnome/desktop/interface/text-scaling-factor";
+/// The setting for the warm light at night, as the record names it.
 const LIGHT: &str = "org/gnome/settings-daemon/plugins/color/night-light-enabled";
 
-/// Ten days ago the letters were small, five days ago somebody made them big.
+/// A computer with a record: ten days ago the letters were small, and five
+/// days ago somebody made them big and turned the night light off.
 fn with_a_past() -> Setup {
     let s = setup(&[]);
     let home = s.home.clone();
@@ -44,11 +57,16 @@ fn with_a_past() -> Setup {
     s
 }
 
+/// Returns the day that was this many days ago, the way people say it: "March
+/// 8".
 fn day(ago: u64) -> String {
     let day = Local::now().checked_sub_days(Days::new(ago)).unwrap();
     day.format("%B %-d").to_string()
 }
 
+/// It tells what the setting was and is, goes back to it with a button, and
+/// "undo that" takes that back. For a day before the record it says that it
+/// does not know.
 #[test]
 fn one_setting_on_another_day() {
     let mut s = with_a_past();
@@ -67,6 +85,8 @@ fn one_setting_on_another_day() {
     assert!(reply.text.contains("I don't know"), "{reply:?}");
 }
 
+/// All settings that were different are listed, and go back after a yes and
+/// not after a no. "undo that" takes all of it back.
 #[test]
 fn all_of_them_go_back_after_a_yes() {
     let mut s = with_a_past();
@@ -92,6 +112,8 @@ fn all_of_them_go_back_after_a_yes() {
     assert_eq!(s.now(size), "1.25");
 }
 
+/// It tells a change it was asked for from one that somebody else made, and
+/// from none at all.
 #[test]
 fn who_changed_it() {
     let mut s = with_a_past();
@@ -104,6 +126,8 @@ fn who_changed_it() {
     assert!(reply.text.contains("Nobody changed"), "{reply:?}");
 }
 
+/// Without a sensor it says so. With one it tells the heat, also when it is
+/// asked how the computer is doing.
 #[test]
 fn how_warm_it_is_and_usually_is() {
     let mut s = setup(&[]);
@@ -123,3 +147,5 @@ fn how_warm_it_is_and_usually_is() {
     assert!(parts.contains("Heat: 62 °C"), "{parts}");
     assert!(parts.contains("Backup: there never was one"), "{parts}");
 }
+
+// END OF FILE

@@ -1,12 +1,23 @@
-//! Pictures that stand beside the words, and stay in the chat with them.
+// ============================================================================
+// File: talkos-core/tests/asks/in_the_chat.rs
+// Module: Pictures in the Chat (test)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Pictures that stand beside the words, and stay in the chat with them: for
+// how long, for whom, and what else goes along.
+// ============================================================================
 
 use super::*;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::Ordering::Relaxed;
 
+/// A small red picture, as the text that the bytes of its file become.
 const RED: &str = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFElEQVR4nGPcIifHgA0wYRUdtBIAwT4BAJ5wvwYAAAAASUVORK5CYII=";
 
+/// Puts that picture into the Pictures folder under this name, and returns its
+/// path.
 fn picture(s: &Setup, name: &str) -> String {
     let place = s.home.join("Pictures").join(name);
     std::fs::create_dir_all(place.parent().unwrap()).unwrap();
@@ -14,23 +25,30 @@ fn picture(s: &Setup, name: &str) -> String {
     place.to_string_lossy().into_owned()
 }
 
+/// Says something with these pictures beside it. `answer` is what the model
+/// says to that.
 fn say_with(s: &mut Setup, pictures: &[String], text: &str, answer: &str) -> Reply {
     s.model.answers.lock().unwrap().push(answer.to_string());
     s.assistant
         .handle_with(&mut s.session, pictures, text, &mut |_| {})
 }
 
+/// Returns the files of all pictures that the chats keep a copy of.
 fn kept() -> Vec<PathBuf> {
     let data = PathBuf::from(std::env::var("TALKOS_DATA_DIR").unwrap());
     let all = std::fs::read_dir(data.join("pictures"));
     all.map_or(Vec::new(), |all| all.flatten().map(|e| e.path()).collect())
 }
 
-/// In the chat that it reads, wherever that stands.
+/// Whether a picture was in the last request to the model, anywhere in the
+/// chat that it reads.
 fn sent_a_picture(s: &Setup) -> bool {
     s.last_question().contains("[with a picture]")
 }
 
+/// The next questions still have the picture. Its copy is only for the user,
+/// outlives the file it was made from and a restart, and goes when the chat is
+/// deleted.
 #[test]
 fn a_picture_stays_with_what_was_said_and_goes_with_its_chat() {
     let mut s = setup(&[]);
@@ -58,6 +76,7 @@ fn a_picture_stays_with_what_was_said_and_goes_with_its_chat() {
         panic!("{kept_now:?}");
     };
     let mode = std::fs::metadata(copy).unwrap().permissions().mode();
+    // 0o600 means that only the user can read and write it.
     assert_eq!(mode & 0o777, 0o600);
     // It's there without the one it was made from, and after a restart.
     std::fs::remove_dir_all(s.home.join("Pictures")).unwrap();
@@ -83,6 +102,7 @@ fn a_picture_stays_with_what_was_said_and_goes_with_its_chat() {
     assert!(!sent_a_picture(&s));
 }
 
+/// In a private chat the picture is looked at, and no copy is made.
 #[test]
 fn a_private_chat_keeps_no_picture() {
     let mut s = setup(&[]);
@@ -94,6 +114,8 @@ fn a_private_chat_keeps_no_picture() {
     assert!(kept().is_empty());
 }
 
+/// The model gets both at once, and to do something with one it gets the place
+/// of the file.
 #[test]
 fn several_are_looked_at_together() {
     let mut s = setup(&[]);
@@ -120,6 +142,8 @@ fn several_are_looked_at_together() {
     assert!(asked.contains("didn't take that picture"), "{asked}");
 }
 
+/// A copy of the chats that somebody makes for themselves has the pictures in
+/// it.
 #[test]
 fn the_box_with_the_chats_takes_the_pictures_along() {
     use talkos_core::core::boxes::{self, Kind};
@@ -167,3 +191,5 @@ fn a_new_question_leaves_the_picture_behind() {
         );
     }
 }
+
+// END OF FILE

@@ -1,10 +1,18 @@
-//! A line in somebody's own words, with a bit of an order in it. With an AI
-//! there it gets all of it, letter by letter, and nothing acts before it. With
-//! none, nothing happens at all.
+// ============================================================================
+// File: talkos-core/tests/asks/loose_lines.rs
+// Module: Loose Lines (test)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// A line in somebody's own words, with a bit of an order in it. With an AI
+// there it gets all of it, letter by letter, and nothing acts before it. With
+// none, nothing happens at all.
+// ============================================================================
 
 use super::*;
 use std::sync::atomic::Ordering::Relaxed;
 
+/// Lines that have a word like "delete" or "volume" in them, and are no order.
 const LINES: &[&str] = &[
     "ugh the volume of work is killing me, 30 emails before lunch",
     "dark mode is what my cousin calls her moods lol",
@@ -57,7 +65,9 @@ fn at_home() -> Setup {
     s
 }
 
-/// All that could have become another one.
+/// Returns all that could have become another one, as one text: files,
+/// settings, what is known about the person, and the commands that ran. Two of
+/// them are the same only when nothing happened in between.
 fn how_it_is(s: &Setup) -> String {
     let files = std::process::Command::new("bash")
         .args([
@@ -83,6 +93,8 @@ fn how_it_is(s: &Setup) -> String {
     format!("{files}\n{settings:?}\n{own:?}\n{facts:?}\n{ran:?}")
 }
 
+/// The model on this computer gets each line once and unchanged at the end of
+/// its request, and nothing has happened.
 #[test]
 fn it_reaches_the_ai_as_it_was_typed() {
     let mut s = at_home();
@@ -101,6 +113,7 @@ fn it_reaches_the_ai_as_it_was_typed() {
     }
 }
 
+/// The same for the cloud.
 #[test]
 fn the_one_in_the_cloud_gets_it_the_same_way() {
     let mut s = at_home();
@@ -118,6 +131,8 @@ fn the_one_in_the_cloud_gets_it_the_same_way() {
     }
 }
 
+/// Without any AI Paco says that there is none, offers a few orders that work,
+/// and nothing has happened.
 #[test]
 fn with_nobody_there_nothing_happens_and_that_is_said() {
     let mut s = at_home();
@@ -153,6 +168,7 @@ fn a_sentence_that_begins_like_a_command_gets_to_it() {
     }
 }
 
+/// A line is an order only when all of its words belong to it.
 #[test]
 fn an_order_counts_only_as_a_whole() {
     let s = at_home();
@@ -166,3 +182,5 @@ fn an_order_counts_only_as_a_whole() {
         assert!(!s.assistant.knows_the_order(line), "{line}");
     }
 }
+
+// END OF FILE

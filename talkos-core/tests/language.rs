@@ -1,9 +1,26 @@
-//! The language file and the code say the same things, and nothing new is said
-//! outside of it.
+// ============================================================================
+// File: talkos-core/tests/language.rs
+// Module: Language (test of the source code)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// The language file and the code say the same things, and nothing new is said
+// outside of it.
+//
+//   - What people read stands in talkos-core/lang, and the code fetches it by
+//     a key with the macro `t!`.
+//   - These tests read the source as plain text. They are no real parser for
+//     Rust, and know just enough of it to find the strings.
+// ============================================================================
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+// ============================================================================
+// Internal Helpers: Reading the Code
+// ============================================================================
+
+/// Returns the folder of the whole project.
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -11,8 +28,10 @@ fn root() -> PathBuf {
         .to_path_buf()
 }
 
-/// The Rust files of the product, without their tests.
+/// Returns the Rust files of the product, each as its path and its text. The
+/// tests at the end of a file are cut off.
 fn code() -> Vec<(String, String)> {
+    /// Collects all Rust files under `folder` into `all`.
     fn walk(folder: &Path, all: &mut Vec<PathBuf>) {
         for entry in std::fs::read_dir(folder).unwrap().flatten() {
             let path = entry.path();
@@ -39,7 +58,11 @@ fn code() -> Vec<(String, String)> {
         .collect()
 }
 
-/// Each string in the code, with where it starts and ends.
+/// Finds each string in the code, and returns where it starts and ends, with
+/// its quotes.
+///
+/// Comments and raw strings like r"..." are passed over, and so are single
+/// characters, because a quote in one of those begins nothing.
 fn strings(code: &str) -> Vec<(usize, usize)> {
     let bytes = code.as_bytes();
     let (mut found, mut at) = (Vec::new(), 0);
@@ -64,6 +87,8 @@ fn strings(code: &str) -> Vec<(usize, usize)> {
                 let from = at;
                 at += 1;
                 while bytes[at] != b'"' {
+                    // A backslash takes the next letter with it, so a quote
+                    // behind it does not end the string.
                     at += if bytes[at] == b'\\' { 2 } else { 1 };
                 }
                 at += 1;
@@ -87,6 +112,11 @@ fn strings(code: &str) -> Vec<(usize, usize)> {
     found
 }
 
+// ============================================================================
+// Internal Helpers: Reading the Texts
+// ============================================================================
+
+/// Returns the names of the gaps in a text: "count" for "{count} files".
 fn slots(text: &str) -> BTreeSet<String> {
     text.split('{')
         .skip(1)
@@ -95,8 +125,14 @@ fn slots(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// The keys of a language file with the texts under them.
+/// Returns the keys of a language file with the texts under them.
+///
+/// A key looks like "timer.stop". Each text has a kind: empty for a single
+/// text, "one" or "other" where it depends on a number, and "any" for one of a
+/// list.
 fn texts(file: &Path) -> BTreeMap<String, Vec<(String, String)>> {
+    /// Goes through one table and those inside of it. `under` is the key so
+    /// far.
     fn walk(under: &str, table: &toml::Table, all: &mut BTreeMap<String, Vec<(String, String)>>) {
         for (name, value) in table {
             let key = if under.is_empty() {
@@ -131,11 +167,17 @@ fn texts(file: &Path) -> BTreeMap<String, Vec<(String, String)>> {
     all
 }
 
+/// Returns the English texts, which are the ones that all others follow.
 fn english() -> BTreeMap<String, Vec<(String, String)>> {
     texts(&root().join("talkos-core/lang/en/says.toml"))
 }
 
-/// Every `t!` in the code: where, its key, and what it fills in.
+// ============================================================================
+// Internal Helpers: What Is Said
+// ============================================================================
+
+/// Finds every `t!` in the code, and returns the file, the key, and the names
+/// of what it fills in.
 fn said() -> Vec<(String, String, BTreeSet<String>)> {
     let mut all = Vec::new();
     for (file, code) in code() {
@@ -148,10 +190,15 @@ fn said() -> Vec<(String, String, BTreeSet<String>)> {
             if !is_said {
                 continue;
             }
+            // From here on it reads to the bracket that closes the `t!`.
+            // `depth` counts the brackets that were opened in between, and
+            // `word` is what may become a name.
             let (mut depth, mut at, mut next) = (0, *to, i + 1);
             let (mut names, mut word) = (BTreeSet::new(), String::new());
             let bytes = code.as_bytes();
             loop {
+                // A string is jumped over as a whole, so a comma or a bracket
+                // in it does not count.
                 if strings.get(next).is_some_and(|(from, _)| *from == at) {
                     at = strings[next].1;
                     next += 1;
@@ -182,6 +229,12 @@ fn said() -> Vec<(String, String, BTreeSet<String>)> {
     all
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
+/// Each key in the code has a text with exactly the gaps that get filled, and
+/// each text is used by something.
 #[test]
 fn everything_that_is_said_has_its_text() {
     let texts = english();
@@ -273,6 +326,9 @@ fn other_languages_fit_the_english_one() {
 }
 
 /// Reads like something for people, and not like code, a path or a query.
+///
+/// It is a guess: a capital letter in front, at least two words, and none of
+/// the signs that code has.
 fn is_a_sentence(text: &str) -> bool {
     let words = text.split_whitespace().filter(|w| {
         let w = w.trim_matches(|c: char| !c.is_alphabetic());
@@ -334,3 +390,5 @@ fn nothing_new_is_said_outside_of_the_language_file() {
         more.join("\n")
     );
 }
+
+// END OF FILE

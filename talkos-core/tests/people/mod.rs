@@ -1,17 +1,32 @@
-//! Computers that somebody lives at, and a real model for whoever has one.
+// ============================================================================
+// File: talkos-core/tests/people/mod.rs
+// Module: People (for tests)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Computers that somebody lives at, and a real model for whoever has one.
+//
+//   - `at_a_desk` and `person_with` make a test computer with files, programs
+//     and a trash that has something in it.
+//   - `really_ask` hands a request to a real model. It is only used when
+//     REAL_MODEL is set, so the usual tests need none.
+//   - The tables in this folder hold what people say and what has to come of
+//     it. The tests beside this folder read them.
+// ============================================================================
 
 mod meanings;
 pub use meanings::{by_groups, embedder};
 
 use super::*;
 
+/// What is on somebody's computer. A program is written as "name=category".
 struct Person {
     files: Vec<&'static str>,
     apps: Vec<&'static str>,
 }
 
 impl Person {
-    /// At their computer, as they left it.
+    /// Makes their computer, as they left it, with their files on it.
     fn at_home(&self) -> Setup {
         let s = lived_in(&[]);
         for file in &self.files {
@@ -22,6 +37,8 @@ impl Person {
         self.sit_down(s)
     }
 
+    /// Adds what every person has: two settings, the programs, and one thing
+    /// in the trash. Then Paco starts once more, so that he finds all of it.
     fn sit_down(&self, mut s: Setup) -> Setup {
         for (name, value) in [
             (
@@ -49,7 +66,7 @@ impl Person {
     }
 }
 
-/// A computer with these programs on it.
+/// Returns a computer with a few files and these programs on it.
 pub fn person_with(apps: &[&'static str]) -> Setup {
     let person = Person {
         files: vec![
@@ -62,7 +79,7 @@ pub fn person_with(apps: &[&'static str]) -> Setup {
     person.at_home()
 }
 
-/// Somebody at a computer with a few files and the usual programs.
+/// Returns the computer of somebody with a few files and the usual programs.
 pub fn at_a_desk() -> Setup {
     let person = Person {
         files: vec![
@@ -87,8 +104,10 @@ pub fn at_a_desk() -> Setup {
     person.at_home()
 }
 
-/// For the count with a real model: the address of an Ollama with
-/// qwen3.5:4b in REAL_MODEL.
+/// Asks a real model and returns its answer. `place` is the address of an
+/// Ollama with qwen3.5:4b, or with the model that is named in SEES.
+///
+/// With a folder in KEPT_ANSWERS, answers are kept there and used again.
 pub fn really_ask(place: &str, request: LlmRequest) -> Result<LlmResponse, LlmError> {
     if !request.pictures.is_empty() {
         return super::asks::looking::really_look(place, &request);
@@ -134,6 +153,9 @@ pub fn really_ask(place: &str, request: LlmRequest) -> Result<LlmResponse, LlmEr
     }
     let ask = |body: &serde_json::Value| really_send(&format!("{place}/api/generate"), body);
     // What every question starts with is read once, ahead of the first.
+    // The model keeps what it has read, so this makes the first question take
+    // as long as the ones after it. The lock is let go before the model is
+    // asked.
     static AHEAD: Mutex<Vec<String>> = Mutex::new(Vec::new());
     let new = {
         let mut ahead = AHEAD.lock().unwrap();
@@ -161,7 +183,8 @@ pub fn really_ask(place: &str, request: LlmRequest) -> Result<LlmResponse, LlmEr
     Ok(response(text.to_string(), "qwen3.5:4b"))
 }
 
-/// The one way out to the model on this computer.
+/// Sends a request to the model on this computer and returns its answer. There
+/// is no other way out to it for asking.
 pub fn really_send(to: &str, body: &serde_json::Value) -> Result<serde_json::Value, LlmError> {
     reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(600))
@@ -170,3 +193,5 @@ pub fn really_send(to: &str, body: &serde_json::Value) -> Result<serde_json::Val
         .and_then(|answer| answer.json())
         .map_err(|e| LlmError::Transport(e.to_string()))
 }
+
+// END OF FILE

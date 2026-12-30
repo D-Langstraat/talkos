@@ -1,12 +1,20 @@
-//! The chat keeps all of what happened in it: every question, answer, pick,
-//! command and error, in order, right away as well as after a restart and when
-//! an older chat is opened. And nothing of one answer stands under another.
+// ============================================================================
+// File: talkos-core/tests/asks/full_history.rs
+// Module: Full History (test)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// The chat keeps all of what happened in it: every question, answer, pick,
+// command and error, in order, right away as well as after a restart and when
+// an older chat is opened. And nothing of one answer stands under another.
+// ============================================================================
 
 use super::*;
 use crate::people::person_with;
 use talkos_core::core::assistant::said_at::Said;
 
-/// A chat with a bit of everything.
+/// Has a chat with a bit of everything, and returns what was said with the
+/// answer that came.
 fn a_long_afternoon(s: &mut Setup) -> Vec<(String, Reply)> {
     std::fs::create_dir_all(s.home.join("Documents")).unwrap();
     s.write("Documents/ferry.txt", "The ferry leaves at noon.\n");
@@ -25,6 +33,8 @@ fn a_long_afternoon(s: &mut Setup) -> Vec<(String, Reply)> {
     all
 }
 
+/// Checks that `so_far`, what the chat kept, is the same as `all`, what really
+/// came: the words, what stood under them, and how many buttons there were.
 fn holds(so_far: &[Said], all: &[(String, Reply)]) {
     let asked: Vec<&str> = so_far.iter().map(|one| one.asked.as_str()).collect();
     let said: Vec<&str> = all.iter().map(|(asked, _)| asked.as_str()).collect();
@@ -43,6 +53,8 @@ fn holds(so_far: &[Said], all: &[(String, Reply)]) {
     }
 }
 
+/// The chat is the same right away, after a restart, and opened again from the
+/// list of older chats.
 #[test]
 fn nothing_goes_from_the_chat() {
     let mut s = setup(&[]);
@@ -65,6 +77,8 @@ fn nothing_goes_from_the_chat() {
     holds(&talk, &all);
 }
 
+/// Which button they took is kept with the answer it stood under, also after a
+/// restart.
 #[test]
 fn what_they_took_is_known_later_too() {
     let mut s = person_with(&["Calculator=Math"]);
@@ -141,3 +155,5 @@ fn no_word_in_a_question_makes_a_list_of_it() {
         assert!(!put.contains(word), "{word}: {put}");
     }
 }
+
+// END OF FILE

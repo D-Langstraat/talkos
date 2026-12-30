@@ -1,13 +1,24 @@
-//! Pictures, looked at by a real model that can see.
-//!
-//! REAL_MODEL=http://127.0.0.1:11434 SEES=(a model with eyes) WAY=model
-//! PICTURES=(a folder with a.png and beside it a.txt, one question a line)
-//! cargo test --test assistant looking -- --ignored --nocapture
+// ============================================================================
+// File: talkos-core/tests/asks/looking.rs
+// Module: Looking (tool, started by hand)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Pictures, looked at by a real model that can see. What it says is printed
+// for a person to read, and nothing is checked.
+//
+//   - How to run it:
+//     REAL_MODEL=http://127.0.0.1:11434 PICTURES=(a folder) \
+//       cargo test --test assistant looking -- --ignored --nocapture
+//   - SEES names the model with eyes. Without it, it is qwen3.5:4b.
+//   - The folder has pairs like a.png and a.txt, with one question a line.
+// ============================================================================
 
 use super::*;
 use talkos_core::core::ai_router::LlmRequest;
 
-/// The answer about a picture, as talkos-ollama asks for it.
+/// Asks the real model about the pictures of a request, the way talkos-ollama
+/// does, and returns its answer. `place` is the address of the Ollama.
 pub fn really_look(place: &str, request: &LlmRequest) -> Result<LlmResponse, LlmError> {
     let model = std::env::var("SEES").unwrap_or("qwen3.5:4b".into());
     let mut messages: Vec<serde_json::Value> = request
@@ -28,6 +39,8 @@ pub fn really_look(place: &str, request: &LlmRequest) -> Result<LlmResponse, Llm
     Ok(response(text.to_string(), &model))
 }
 
+/// Asks all questions about all pictures, and prints each answer with the time
+/// it took.
 #[test]
 #[ignore = "needs a real model with eyes and a folder of pictures"]
 fn looking_at_real_pictures() {
@@ -61,3 +74,5 @@ fn looking_at_real_pictures() {
         }
     }
 }
+
+// END OF FILE

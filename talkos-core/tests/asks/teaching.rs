@@ -1,8 +1,15 @@
-//! People who teach him words of theirs and go on about it, and people who
-//! want something explained.
-//!
-//! REAL_MODEL=http://127.0.0.1:11434 cargo test --test assistant teaching --
-//! --ignored --nocapture
+// ============================================================================
+// File: talkos-core/tests/asks/teaching.rs
+// Module: Teaching (test)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// People who teach him words of theirs and go on about it. What was taught
+// comes back without a model.
+//
+//   - To run only these:
+//     cargo test --test assistant teaching
+// ============================================================================
 
 use super::*;
 
@@ -38,3 +45,5 @@ fn several_steps_are_told_in_a_line_each() {
     let one_each = lines.iter().all(|line| line.matches(". ").count() == 0);
     assert!(one_each && lines[1].contains("Ember"), "{reply:?}");
 }
+
+// END OF FILE

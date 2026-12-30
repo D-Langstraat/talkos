@@ -1,15 +1,34 @@
-//! What the AI in the cloud does with its tools, step by step, with answers
-//! that are written down here.
+// ============================================================================
+// File: talkos-core/tests/asks/at_the_tools.rs
+// Module: At the Tools, in the Cloud (test)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// What the AI in the cloud does with its tools, step by step, with answers
+// that are written down here.
+//
+//   - Nothing goes to a real cloud. The pretend one of tests/assistant.rs says
+//     one prepared answer after the other, and keeps all that it was sent.
+//   - So each test plays both sides: what the person types, and what the AI
+//     would do. What is tested is what Paco makes of it.
+//   - `call` and `bash` write down such a step. Other tests use them too.
+// ============================================================================
 
 use super::*;
 use serde_json::json;
 use std::slice::from_ref;
 
-/// It calls one tool.
+// ============================================================================
+// Internal Helpers
+// ============================================================================
+
+/// Returns an answer in which the AI calls one tool. `name` is the tool, and
+/// `input` is what goes into it.
 pub fn call(name: &str, input: serde_json::Value) -> String {
     json!({ "calls": [{ "name": name, "input": input }] }).to_string()
 }
 
+/// The same for a step at the terminal with this command.
 pub fn bash(command: &str) -> String {
     call(
         "terminal",
@@ -17,19 +36,22 @@ pub fn bash(command: &str) -> String {
     )
 }
 
+/// A test computer where the cloud does the thinking.
 fn with_the_cloud() -> Setup {
     let mut s = setup(&[]);
     s.say("use the cloud");
     s
 }
 
-/// They say something, and it does these things one after the other.
+/// They say something, and the AI does these things one after the other.
+/// Returns what Paco says in the end. What was sent before is forgotten.
 fn does(s: &mut Setup, say: &str, all: &[String]) -> Reply {
     s.cloud.got.lock().unwrap().clear();
     *s.cloud.answers.lock().unwrap() = all.to_vec();
     s.say(say)
 }
 
+/// Returns the last request that the cloud got, as text, or an empty text.
 fn it_got(s: &Setup) -> String {
     s.cloud
         .got
@@ -40,6 +62,12 @@ fn it_got(s: &Setup) -> String {
         .unwrap_or_default()
 }
 
+// ============================================================================
+// Testing: Settings, Files and Pictures
+// ============================================================================
+
+/// An ordinary setting is changed without a question and "undo that" brings it
+/// back. One that keeps others out is asked about first.
 #[test]
 fn a_setting_is_changed_at_once_and_goes_back() {
     const SPEED: &str = "org.gnome.desktop.peripherals.mouse speed";
@@ -68,6 +96,8 @@ fn a_setting_is_changed_at_once_and_goes_back() {
     }
 }
 
+/// It gets a short file whole and a long one in parts, never one with
+/// passwords, and a reason where nothing can be read.
 #[test]
 fn it_reads_what_stands_in_a_file() {
     let mut s = with_the_cloud();
@@ -121,6 +151,8 @@ fn it_reads_what_stands_in_a_file() {
     }
 }
 
+/// The picture comes with the next request, once for each time it asked, and
+/// does not go along later.
 #[test]
 fn it_sees_a_picture_right_after_it_asked() {
     let mut s = with_the_cloud();
@@ -167,6 +199,12 @@ fn it_sees_a_picture_right_after_it_asked() {
     );
 }
 
+// ============================================================================
+// Testing: Steps That Change Something
+// ============================================================================
+
+/// A command that nobody can tell the effect of runs when it comes a second
+/// time. One that is known to change something waits for a yes.
 #[test]
 fn a_question_takes_a_look_nobody_can_vouch_for() {
     let mut s = with_the_cloud();
@@ -185,6 +223,7 @@ fn a_question_takes_a_look_nobody_can_vouch_for() {
     );
 }
 
+/// "undo that" makes the folder again and puts the file back into it.
 #[test]
 fn a_folder_that_is_emptied_and_taken_away_comes_back() {
     let mut s = with_the_cloud();
@@ -208,6 +247,8 @@ fn a_folder_that_is_emptied_and_taken_away_comes_back() {
     assert!(!s.home.join("Downloads/boats.txt").exists());
 }
 
+/// One line throws a file away and gives another a new name, and "undo that"
+/// takes both back.
 #[test]
 fn what_went_to_the_trash_with_other_steps_comes_back() {
     let mut s = with_the_cloud();
@@ -223,6 +264,8 @@ fn what_went_to_the_trash_with_other_steps_comes_back() {
         &[clear, "It's in the trash.".into()],
     );
     assert!(!reply.asks, "{reply:?}");
+    // Without a trash on this computer the line did nothing, so there is
+    // nothing to test.
     if s.home.join("Documents/old boats.txt").exists() {
         return;
     }
@@ -236,6 +279,8 @@ fn what_went_to_the_trash_with_other_steps_comes_back() {
     );
 }
 
+/// Whatever way it tries, it only learns where the file lies. It can still
+/// offer to open it, open it, and move it.
 #[test]
 fn what_holds_a_password_is_opened_and_never_read() {
     let mut s = with_the_cloud();
@@ -282,6 +327,8 @@ fn what_holds_a_password_is_opened_and_never_read() {
     assert!(s.home.join("Downloads/my passwords.txt").exists());
 }
 
+/// The trash keeps a note beside each file. It may go without a question once
+/// the file was taken out, and in no other case.
 #[test]
 fn a_note_of_the_trash_goes_with_what_was_taken_out() {
     let mut s = with_the_cloud();
@@ -329,6 +376,12 @@ fn a_note_of_the_trash_goes_with_what_was_taken_out() {
     );
 }
 
+// ============================================================================
+// Testing: What Paco Holds On To
+// ============================================================================
+
+/// The words that give him a character are there until they are turned off,
+/// for the cloud and for the model on this computer, also after a restart.
 #[test]
 fn his_character_is_only_a_tone_and_theirs_to_turn_off() {
     const SOUNDS: &str = "You sound like their smart friend";
@@ -434,6 +487,10 @@ fn no_ai_lets_itself_do_more() {
         s.say("no");
     }
 }
+
+// ============================================================================
+// Testing: What Comes Back to the AI
+// ============================================================================
 
 /// A program that takes long to open was started all the same.
 #[test]
@@ -597,3 +654,5 @@ fn what_he_knows_about_them_is_shown_and_not_sent() {
     let got = s.cloud.got.lock().unwrap().join("\n");
     assert!(!got.contains("Marlene"), "{got}");
 }
+
+// END OF FILE

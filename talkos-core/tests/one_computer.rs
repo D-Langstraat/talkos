@@ -1,6 +1,16 @@
-//! To whoever sits in front of it, TalkOS and what is under it are one thing.
-//! Paco speaks as the computer. So what he says names Ubuntu only where the
-//! question is about that, or where it has to be right.
+// ============================================================================
+// File: talkos-core/tests/one_computer.rs
+// Module: One Computer (test of the source code)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// To whoever sits in front of it, TalkOS and what is under it are one thing.
+// Paco speaks as the computer. So what he says names Ubuntu only where the
+// question is about that, or where it has to be right.
+//
+//   - How: the texts in the source code are read and searched for the name.
+//   - Limit: the language files in talkos-core/lang are not read here.
+// ============================================================================
 
 use std::path::Path;
 
@@ -18,6 +28,7 @@ const ALLOWED: &[(&str, &str)] = &[
     ("don't call the system Ubuntu", "for the model"),
 ];
 
+/// Collects all Rust files under `folder` into `all`.
 fn sources(folder: &Path, all: &mut Vec<std::path::PathBuf>) {
     for entry in std::fs::read_dir(folder).unwrap().flatten() {
         let path = entry.path();
@@ -29,7 +40,11 @@ fn sources(folder: &Path, all: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-/// The texts in a file of Rust, without comments and without its tests.
+/// Returns the texts in a file of Rust, without comments and without its
+/// tests.
+///
+/// It goes from quote to quote and is no real parser, so now and then
+/// something that is no text comes along. That does no harm here.
 fn texts(code: &str) -> Vec<String> {
     let code = code.split("#[cfg(test)]\nmod tests").next().unwrap_or(code);
     let code: String = code
@@ -66,6 +81,8 @@ fn texts(code: &str) -> Vec<String> {
     found
 }
 
+/// No text with the word Ubuntu in it is outside of the list above. That many
+/// texts were read shows that the search itself still works.
 #[test]
 fn paco_speaks_as_the_computer() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
@@ -96,3 +113,5 @@ fn paco_speaks_as_the_computer() {
     assert!(read > 5_000, "only {read} texts were read");
     assert!(others.is_empty(), "{others:#?}");
 }
+
+// END OF FILE
