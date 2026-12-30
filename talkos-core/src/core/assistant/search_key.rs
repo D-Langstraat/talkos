@@ -7,24 +7,18 @@
 //! they didn't say yes to.
 
 use super::cloud_voice::KeyFor;
-use super::engine::{asks_what_was, Assistant, OnProgress, Pending, Session};
-use super::looked_up::{self, changes_by_the_day, moves_on, Wanted};
+use super::engine::{Assistant, OnProgress, Pending, Session};
 use super::menu::{pick, row, section, Kind, Row, Section};
-use super::read_page;
 use super::reply::{Progress, Reply};
 use crate::core::desktop::apps;
-use crate::core::encyclopedia::Page;
 use crate::core::keys::{self, Secret};
 use crate::core::settings::{LookUp, WebSettings};
-use crate::core::web_page::{self, Follow, MOST_BYTES};
 use crate::core::web_search::{Hit, Site, Trouble};
 use crate::t;
 use chrono::Local;
 
 /// "2026-12 34": the month, and how many searches went out in it.
 const COUNT: &str = "searches of the web";
-/// Pages that are read to the end when what the search told isn't enough.
-const PAGES: usize = 2;
 /// So many more, each time they say so.
 const SOME_MORE: u32 = 100;
 
@@ -96,13 +90,6 @@ impl Assistant {
         self.settings.web.look_up != LookUp::Never && keys::search_key().is_some()
     }
 
-    /// Where a question is looked up first. What changes from day to day
-    /// stands in no encyclopedia, and the encyclopedia costs nothing.
-    pub(super) fn web_comes_first(&self, question: &str) -> bool {
-        let by_the_day = changes_by_the_day(question) && !asks_what_was(question);
-        (by_the_day || moves_on(question)) && self.searches_the_web()
-    }
-
     /// How that place is called when he asks before he looks.
     pub(super) fn web_in_words(&self) -> String {
         let site = keys::search_key().map_or(Site::Tavily, |(site, _)| site);
@@ -117,6 +104,7 @@ impl Assistant {
     /// For tests: a site on this computer.
     pub fn searches_at(&mut self, site: &str) {
         self.parts.searches_at = Some(site.to_string());
+        self.parts.reads_pages = false;
     }
 
     fn searches_so_far(&self) -> u32 {
@@ -257,11 +245,7 @@ impl Assistant {
 
     /// `None` when there is no key. An answer that isn't `ok` tells why nothing
     /// was found out.
-    pub(super) fn search_the_web(
-        &mut self,
-        wanted: &Wanted,
-        progress: OnProgress,
-    ) -> Option<Reply> {
+    pub(super) fn hits_on_the_web(&mut self, question: &str) -> Option<Result<Vec<Hit>, Reply>> {
         if self.settings.web.look_up == LookUp::Never {
             return None;
         }
@@ -269,88 +253,20 @@ impl Assistant {
         let most = self.settings.web.most_searches;
         if self.searches_so_far() >= most {
             let more = most.saturating_add(SOME_MORE);
-            return Some(
-                Reply::sorry(t!("web_search.at_the_limit", most = most)).choice(
-                    t!("web_search.some_more", count = SOME_MORE),
-                    format!("at most {more} web searches a month"),
-                ),
-            );
-        }
-        let words = wanted.last_words().to_string();
-        progress(Progress::Doing(t!(
-            "web_search.searching",
-            site = site.name(),
-            words = words
-        )));
-        if !self.count_one() {
-            return Some(Reply::sorry(t!("web_search.cant_count")));
-        }
-        let hits = match site.search(&self.search_address(site), key.reveal(), &words) {
-            Ok(hits) => hits,
-            Err(trouble) => return Some(self.search_trouble(site, &trouble)),
-        };
-        if hits.is_empty() {
-            return Some(Reply::sorry(t!(
-                "web_search.nothing",
-                site = site.name(),
-                words = words
+            return Some(Err(Reply::sorry(t!(
+                "web_search.at_the_limit",
+                most = most
+            ))
+            .choice(
+                t!("web_search.some_more", count = SOME_MORE),
+                format!("at most {more} web searches a month"),
             )));
         }
-        let question = wanted.question();
-        let how = t!("web_search.how_to_read");
-        let told = what_was_told(&hits);
-        if let Some(answer) = self.answer_from(question, &told, &words, how) {
-            let from = where_it_is(&answer, &hits, question);
-            return Some(self.found_on_the_web(site, wanted, answer, from));
+        if !self.count_one() {
+            return Some(Err(Reply::sorry(t!("web_search.cant_count"))));
         }
-        for hit in hits.iter().take(PAGES) {
-            progress(Progress::Doing(t!("looked_up.reading", title = hit.title)));
-            let got = web_page::get(&hit.address, &[], Follow::Anywhere, MOST_BYTES).ok();
-            let Some(read) = got.and_then(|got| read_page::words_on(&got).ok()) else {
-                continue;
-            };
-            let page = Page {
-                title: hit.title.clone(),
-                address: hit.address.clone(),
-                text: read.text,
-            };
-            if let Some(answer) = self.answer_from(question, &page, &words, how) {
-                return Some(self.found_on_the_web(site, wanted, answer, hit));
-            }
-        }
-        let says = t!("web_search.not_said", site = site.name(), words = words);
-        let reply = hits.iter().take(3).fold(Reply::sorry(says), |reply, hit| {
-            reply.choice(
-                t!("looked_up.open_this_page", title = hit.title),
-                format!("open {}", hit.address),
-            )
-        });
-        Some(reply.for_anyone())
-    }
-
-    fn found_on_the_web(
-        &mut self,
-        site: Site,
-        wanted: &Wanted,
-        answer: String,
-        hit: &Hit,
-    ) -> Reply {
-        // What was searched for is kept, and what these sites found isn't: they
-        // don't want that, and tomorrow it's another answer.
-        self.note_a_search(wanted, site.name());
-        let host = web_page::host_of(&hit.address).unwrap_or_default();
-        Reply::say(answer)
-            .credit(t!(
-                "web_search.from",
-                host = host.trim_start_matches("www."),
-                title = hit.title,
-                site = site.name()
-            ))
-            .for_anyone()
-            .choice(
-                t!("looked_up.open_the_page"),
-                format!("open {}", hit.address),
-            )
+        let hits = site.search(&self.search_address(site), key.reveal(), question);
+        Some(hits.map_err(|trouble| self.search_trouble(site, &trouble)))
     }
 
     fn search_trouble(&self, site: Site, trouble: &Trouble) -> Reply {
@@ -430,29 +346,6 @@ fn ask_for_it(session: &mut Session, says: &str) -> Reply {
         "where do i get a web search key",
     )
     .choice(t!("cloud_voice.not_now"), "no")
-}
-
-/// All that the search told, as one page to read.
-fn what_was_told(hits: &[Hit]) -> Page {
-    let parts: Vec<String> = hits
-        .iter()
-        .map(|hit| {
-            let host = web_page::host_of(&hit.address).unwrap_or_default();
-            format!("{}\n({}, {host})", hit.about, hit.title)
-        })
-        .collect();
-    Page {
-        title: t!("web_search.what_it_brought").to_string(),
-        address: String::new(),
-        text: parts.join("\n\n"),
-    }
-}
-
-/// The page that says it. The first one is what the site found the best.
-fn where_it_is<'a>(answer: &str, hits: &'a [Hit], question: &str) -> &'a Hit {
-    hits.iter()
-        .find(|hit| looked_up::is_said_in(answer, &hit.about, question))
-        .unwrap_or(&hits[0])
 }
 
 #[cfg(test)]

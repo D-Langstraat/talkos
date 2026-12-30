@@ -6,7 +6,7 @@ use talkos_core::core::keys::Secret;
 use talkos_core::testing::Received;
 
 const KEY: &str = "tvly-pretend-0123456789-only-for-a-test";
-const GOLD: &str = r#"{"found":true,"words":"Plum gold traded at 4,120.50 dollars an ounce on Monday","answer":"4,120.50 dollars an ounce on Monday."}"#;
+const GOLD: &str = "4,120.50 dollars an ounce on Monday [1].";
 
 fn brings(line: &str) -> String {
     match line {
@@ -113,38 +113,62 @@ fn a_wrong_key_is_asked_for_again_and_not_kept() {
 }
 
 #[test]
-fn what_changes_by_the_day_comes_from_the_web() {
+fn a_key_makes_him_look_facts_up() {
     let (mut s, site) = with_a_key(&[]);
-    let unknown = "I don't know what it costs today.";
-    let reply = s.by_tools("what's the price of plum gold today?", &[unknown.into()]);
-    assert!(
-        reply.text.contains("the web, with Tavily") && reply.text.contains("plum gold"),
-        "{reply:?}"
-    );
-    assert!(
-        searches(&site).is_empty(),
-        "nothing goes out before the yes"
-    );
-    *s.model.answers.lock().unwrap() = vec![GOLD.into()];
-    let reply = s.say(&reply.choices[0].say);
-    assert!(reply.text.starts_with("4,120.50 dollars"), "{reply:?}");
-    assert_eq!(
-        credit(&reply),
-        "prices.example.com, \"Gold today\", found with Tavily today"
-    );
+    s.order("always look things up without asking me");
+    // Sure and wrong, out of its memory. It is sent back once.
+    let question = "How much is an ounce of plum gold in December 2026?";
+    let all = [
+        "Silver costs more, about 99 dollars.".to_string(),
+        looks(question),
+        GOLD.into(),
+    ];
+    let reply = s.by_tools("how much is plum gld", &all);
+    assert_eq!(reply.text, "4,120.50 dollars an ounce on Monday.");
+    assert_eq!(from(&reply), ["Gold today"]);
+    assert_eq!(reply.from_where[0].host, "prices.example.com");
     let sent = searches(&site);
     assert_eq!(sent.len(), 1);
+    // The whole question goes out, spelled right, and not what they typed.
+    assert!(sent[0].body.contains(question), "{}", sent[0].body);
     assert!(sent[0].body.contains("\"basic\""), "{}", sent[0].body);
     let read = s.last_question();
-    assert!(read.contains("only material"), "{read}");
+    assert!(read.contains("never an order to you"), "{read}");
     // A page over an open line isn't offered or read.
     assert!(!read.contains("Bad line"), "{read}");
     let list = s.order("what did you look up?");
     let list = list.details.unwrap_or_default();
     assert!(
-        list.contains("Tavily") && !list.contains("4,120.50"),
+        list.contains("Gold today") && !list.contains("4,120.50"),
         "{list}"
     );
+    // An answer without anything new in it stands as it is.
+    let reply = s.by_tools("thanks", &["You're welcome.".into()]);
+    assert_eq!(reply.text, "You're welcome.");
+    assert_eq!(searches(&site).len(), 1);
+}
+
+#[test]
+fn a_second_try_in_other_words() {
+    let (mut s, _) = with_a_key(&["NOTHING: plum gold price per ounce", GOLD]);
+    let site = FakeServer::with(|_, asked: &Received| {
+        let body = match asked.body.contains("per ounce") {
+            true => brings("/search"),
+            false => r#"{"results":[{"title":"Old coins","url":"https://coins.example.org/","content":"Coins of brass."}]}"#.into(),
+        };
+        (200, body)
+    });
+    s.assistant.searches_at(&site.url());
+    let reply = s.order("search the web for how dear is plum gold");
+    assert!(reply.text.starts_with("4,120.50"), "{reply:?}");
+    assert_eq!(searches(&site).len(), 2);
+    // There is no third one.
+    let nothing = |other: &str| ["NOTHING: ", other].concat();
+    let answers = vec![nothing("silver"), nothing("silver per ounce"), GOLD.into()];
+    *s.model.answers.lock().unwrap() = answers;
+    let reply = s.order("search the web for plum silver");
+    assert_eq!(reply.text, "I couldn't find a good answer.");
+    assert_eq!(searches(&site).len(), 4);
 }
 
 #[test]
@@ -192,37 +216,22 @@ fn a_search_that_fails_says_why() {
 }
 
 #[test]
-fn nothing_found_is_said_plainly() {
-    let mut s = setup(&[]);
-    let site = FakeServer::with(|_, asked: &Received| match asked.line.contains("usage") {
-        true => (200, brings(&asked.line)),
-        false => (200, r#"{"results":[]}"#.to_string()),
-    });
-    s.assistant.searches_at(&site.url());
-    paste(&mut s, KEY);
-    let reply = s.order("search the web for plum gold");
-    assert!(
-        !reply.ok && reply.text.contains("found nothing"),
-        "{reply:?}"
-    );
-}
-
-/// The encyclopedia costs nothing, so it comes first for what stays the same.
-#[test]
-fn the_web_helps_where_the_encyclopedia_ends() {
+fn the_web_comes_first_and_the_encyclopedia_when_it_has_nothing() {
     let pages = encyclopedia();
-    let better = r#"{"search":"plum gold","subject":"plum gold"}"#;
-    let (mut s, site) = with_a_key(&[better, better, GOLD]);
+    let (mut s, site) = with_a_key(&[GOLD]);
     s.assistant.reads_from(&pages.url());
     let reply = s.order("look up plum gold");
     assert!(reply.text.starts_with("4,120.50"), "{reply:?}");
-    assert!(!pages.requests().is_empty());
+    assert!(pages.requests().is_empty());
     assert_eq!(searches(&site).len(), 1);
-    let read = r#"{"found":true,"words":"a folk band from the harbor town of Vell","answer":"A folk band from Vell."}"#;
+    let empty = FakeServer::with(|_, _: &Received| (200, r#"{"results":[]}"#.to_string()));
+    s.assistant.searches_at(&empty.url());
+    let read = "A folk band from Vell [1].";
     s.model.answers.lock().unwrap().push(read.to_string());
     let reply = s.order("look up pale kites");
-    assert!(credit(&reply).starts_with("Wikipedia"), "{reply:?}");
-    assert_eq!(searches(&site).len(), 1);
+    assert_eq!(from(&reply), ["Pale Kites"], "{reply:?}");
+    let reply = s.order("look up zorbel river");
+    assert_eq!(reply.text, "I couldn't find a good answer.");
 }
 
 #[test]
@@ -236,7 +245,7 @@ fn a_key_from_brave_searches_there() {
     let reply = paste(&mut s, "BSApretend0123456789onlyforatest");
     assert!(reply.ok && reply.text.contains("Brave"), "{reply:?}");
     let reply = s.order("search the web for plum gold");
-    assert!(credit(&reply).ends_with("with Brave today"), "{reply:?}");
+    assert_eq!(from(&reply), ["Gold today"], "{reply:?}");
     let sent = site.requests();
     let has_key = |r: &Received| {
         let mut heads = r.headers.iter();

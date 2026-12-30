@@ -103,11 +103,27 @@ fn is_near(url: &Url) -> bool {
         }
 }
 
+/// Whether that is somewhere out on the web, and nothing in this house.
+pub fn is_out_there(address: &str) -> bool {
+    Url::parse(address).is_ok_and(|url| safe(&url) && !is_near(&url))
+}
+
 pub fn get(
     address: &str,
     query: &[(&str, &str)],
     follow: Follow,
     most: u64,
+) -> Result<Got, Trouble> {
+    get_within(address, query, follow, most, Duration::from_secs(30))
+}
+
+/// The same, for whoever has something else to go by when it takes long.
+pub fn get_within(
+    address: &str,
+    query: &[(&str, &str)],
+    follow: Follow,
+    most: u64,
+    within: Duration,
 ) -> Result<Got, Trouble> {
     let away = |e: reqwest::Error| Trouble::Unreachable(e.without_url().to_string());
     if !may_ask(address) {
@@ -129,7 +145,7 @@ pub fn get(
     let client = reqwest::blocking::Client::builder()
         .user_agent(concat!("TalkOS/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(6))
-        .timeout(Duration::from_secs(30))
+        .timeout(within)
         .redirect(goes_on)
         .build()
         .map_err(away)?;

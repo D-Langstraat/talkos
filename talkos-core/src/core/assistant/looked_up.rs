@@ -1,26 +1,18 @@
-//! Looking something up, when I don't know it.
+//! What they said about looking things up, what may go out for it, and what
+//! was read before.
 //!
-//! This computer comes first, then what I know about TalkOS, then the model
-//! here. Only when none of them knows, there is the web: an encyclopedia that
-//! needs no key. The words that would go there are shown before they go, and
-//! nothing about the person is among them. What comes back is material to read.
-//! It answers a question, and it can't ask for anything: no command in it
-//! runs, nothing in it is kept as something about the person, and the answer
-//! names the page. What was found stays on this computer, apart from what they
-//! told me, so the next time needs no internet.
+//! The looking itself is in `from_pages`. What was found stays on this
+//! computer, apart from what they told me, so the next time needs no internet.
 
-use super::brain::{json_in, Carries, Question, Task};
 use super::claims;
-use super::engine::{asks_what_was, Assistant, OnProgress, Session};
-use super::reply::{Progress, Reply};
+use super::engine::{Assistant, OnProgress, Session};
+use super::from_pages::{stays_here, OnAPage};
+use super::reply::Reply;
 use super::schedule::same;
-use super::sure;
-use crate::core::ai_router::LlmChatMessage;
-use crate::core::encyclopedia::{self, Found, Page, Trouble};
+use crate::core::encyclopedia::{self, Found, Trouble};
 use crate::core::keep;
 use crate::core::settings::LookUp;
 use crate::core::stores::Went;
-use crate::core::web_page;
 use crate::t;
 use chrono::{DateTime, Local, TimeZone};
 use serde::{Deserialize, Serialize};
@@ -28,17 +20,6 @@ use std::path::PathBuf;
 
 /// Longer searches find less.
 const MOST_WORDS: usize = 8;
-/// What a model reads of a page.
-const ROOM: usize = 3_500;
-/// The first page may be about something else with that name, or be the one
-/// about the town and not the one about its mayors.
-const PAGES: usize = 4;
-/// On a slow computer another page would take longer than anyone waits.
-const PATIENCE: std::time::Duration = std::time::Duration::from_secs(90);
-/// Two from the model, and their own words.
-const MOST_SEARCHES: usize = 3;
-/// Titles that a small model can still weigh against each other.
-const MOST_HITS: usize = 12;
 const KEPT: usize = 300;
 
 /// Something that was looked up.
@@ -99,34 +80,21 @@ impl LookedUp {
     }
 }
 
-/// What is to be looked up, and the words that would go out for it.
+/// A question that waits for a yes before anything goes out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Wanted {
     question: String,
-    /// The best ones first. All of them were shown, or none had to be.
-    words: Vec<String>,
 }
 
 impl Wanted {
-    /// To be searched for just as they said it.
-    pub(super) fn just(words: &str) -> Self {
+    pub(super) fn just(question: &str) -> Self {
         Self {
-            question: words.to_string(),
-            words: vec![words.to_string()],
+            question: question.to_string(),
         }
     }
 
     pub(super) fn question(&self) -> &str {
         &self.question
-    }
-
-    /// Their own words, without what the model made of them.
-    pub(super) fn last_words(&self) -> &str {
-        self.words.last().map_or(&self.question, String::as_str)
-    }
-
-    fn shown(&self) -> String {
-        self.words.join(t!("looked_up.or"))
     }
 }
 
@@ -542,145 +510,8 @@ pub(super) fn admits_it(answer: &str) -> bool {
     })
 }
 
-/// The answer is another one from time to time, so what a model learned once
-/// may be wrong by now.
-pub(super) fn moves_on(question: &str) -> bool {
-    let words = words_in(question);
-    let has = |any: &[&str]| words.iter().any(|w| any.contains(&w.as_str()));
-    let was = has(&["was", "were", "did", "first", "former"]);
-    let by_its_word = has(&[
-        "next",
-        "current",
-        "currently",
-        "latest",
-        "newest",
-        "upcoming",
-        "now",
-        "nowadays",
-    ]);
-    let an_office = has(&[
-        "president",
-        "minister",
-        "mayor",
-        "governor",
-        "chancellor",
-        "senator",
-        "king",
-        "queen",
-        "pope",
-        "ceo",
-        "champion",
-        "champions",
-        "coach",
-        "owner",
-        "richest",
-        "population",
-        "record",
-    ]);
-    sure::wants_a_fact(question)
-        && !words
-            .iter()
-            .any(|w| w.len() == 4 && w.parse::<u32>().is_ok())
-        && (by_its_word || an_office && !was)
-}
-
-/// How many, how far, which year: a small model has one for everything, and
-/// says the wrong one as surely as the right one. What a foot has in inches is
-/// no such thing.
-pub(super) fn wants_a_number(question: &str) -> bool {
-    let words = words_in(question);
-    let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
-    let by_its_words = match words.as_slice() {
-        ["how", what, ..] => !["do", "does", "did", "is", "are", "to"].contains(what),
-        ["when", ..] => true,
-        ["what" | "which", "year" | "date" | "day", ..] => true,
-        ["what", "is" | "was" | "are" | "were", ..] => has(&[
-            "number",
-            "population",
-            "height",
-            "distance",
-            "length",
-            "weight",
-            "size",
-            "speed",
-            "age",
-            "date",
-            "year",
-            "percentage",
-        ]),
-        ["in", "what" | "which", "year", ..] => true,
-        _ => false,
-    };
-    // Of whom or what stands in the chat, and not in the question.
-    let points_back = has(&["there", "they", "them", "he", "she", "him", "her", "that"]);
-    let units = [
-        "second",
-        "minute",
-        "hour",
-        "day",
-        "week",
-        "month",
-        "year",
-        "decade",
-        "century",
-        "inch",
-        "foot",
-        "feet",
-        "yard",
-        "mile",
-        "meter",
-        "metre",
-        "centimeter",
-        "centimetre",
-        "millimeter",
-        "kilometer",
-        "kilometre",
-        "ounce",
-        "pound",
-        "ton",
-        "gram",
-        "kilogram",
-        "kilo",
-        "cup",
-        "teaspoon",
-        "tablespoon",
-        "pint",
-        "quart",
-        "gallon",
-        "liter",
-        "litre",
-        "bit",
-        "byte",
-        "kilobyte",
-        "megabyte",
-        "gigabyte",
-        "terabyte",
-        "cent",
-        "dime",
-        "quarter",
-        "dozen",
-    ];
-    let a_unit = |w: &&&str| {
-        let one = w.strip_suffix('s').unwrap_or(w);
-        let one = one
-            .strip_suffix("ie")
-            .map_or(one.to_string(), |c| format!("{c}y"));
-        units.contains(&one.as_str()) || **w == "inches" || **w == "leap"
-    };
-    let carries = words
-        .iter()
-        .skip(2)
-        .filter(|w| !AROUND.contains(w) && w.parse::<f64>().is_err());
-    let only_units = carries.clone().count() > 1 && carries.clone().all(|w| a_unit(&w));
-    by_its_words
-        && !points_back
-        && !only_units
-        && (sure::wants_a_fact(question) || words.first() == Some(&"in"))
-}
-
 /// The words that carry a question, to know it again.
-fn carrying(question: &str) -> Vec<String> {
+pub(super) fn carrying(question: &str) -> Vec<String> {
     words_in(question)
         .into_iter()
         .filter(|w| !AROUND.contains(&w.as_str()) || ["when", "where", "why"].contains(&w.as_str()))
@@ -691,34 +522,6 @@ fn same_question(a: &str, b: &str) -> bool {
     let (a, b) = (carrying(a), carrying(b));
     let has = |all: &[String], w: &String| all.iter().any(|x| same(x, w));
     !a.is_empty() && a.iter().all(|w| has(&b, w)) && b.iter().all(|w| has(&a, w))
-}
-
-/// The lines of a page that these words are from, with what the page is about.
-/// A model leaves a word out here and there when it repeats some.
-fn lines_with(text: &str, said: &str) -> String {
-    let wanted: std::collections::BTreeSet<String> = words_in(said).into_iter().collect();
-    let mut lines = text.lines();
-    let mut kept = lines.next().unwrap_or_default().to_string();
-    let mut under = "";
-    for line in lines {
-        if let Some(head) = line.strip_prefix("== ") {
-            under = head;
-            continue;
-        }
-        let there = words_in(line);
-        let has = wanted.iter().filter(|w| there.contains(w)).count();
-        let of_it = there.iter().filter(|w| wanted.contains(*w)).count();
-        // All of the line, or most of what was said.
-        if has * 3 >= wanted.len() * 2 || there.len() > 3 && of_it == there.len() {
-            kept.push_str(&format!("\n{under}\n{line}"));
-        }
-    }
-    kept
-}
-
-/// Whether the names and numbers of an answer are really on the page.
-fn is_on_the_page(answer: &str, page: &Page, question: &str) -> bool {
-    is_said_in(answer, &format!("{} {}", page.title, page.text), question)
 }
 
 pub(super) fn is_said_in(answer: &str, text: &str, question: &str) -> bool {
@@ -739,16 +542,17 @@ pub(super) fn is_said_in(answer: &str, text: &str, question: &str) -> bool {
 }
 
 /// What the page itself says first, when no model could say it better.
-fn in_its_own_words(page: &Page, words: &[String]) -> String {
-    let parts = page.about(words, 900);
-    let first = parts.lines().next().unwrap_or_default();
+pub(super) fn in_its_own_words(text: &str, words: &[String]) -> String {
+    let has = |line: &&str| line.len() > 40 && words.iter().any(|w| line.to_lowercase().contains(w));
+    let first = text.lines().find(has).or_else(|| text.lines().next());
+    let first = first.unwrap_or_default();
     let said: Vec<&str> = claims::sentences(first).into_iter().take(2).collect();
     said.join(" ")
 }
 
 /// The site knows best which page is about it, so its order counts. A title
 /// with more of the question in it goes before one with only the name.
-fn likeliest(hits: &[Found], words: &str) -> Vec<Found> {
+pub(super) fn likeliest(hits: &[Found], words: &str) -> Vec<Found> {
     let wanted = words_in(words);
     let there = |hit: &Found| {
         let title = words_in(&hit.title);
@@ -760,49 +564,6 @@ fn likeliest(hits: &[Found], words: &str) -> Vec<Found> {
     all.into_iter().map(|(_, hit)| hit.clone()).collect()
 }
 
-/// When the library opens, what gold costs and where the nearest pharmacy is
-/// stand in no encyclopedia, so there is nothing to offer.
-pub(super) fn changes_by_the_day(question: &str) -> bool {
-    const NOW: &[&str] = &[
-        "today",
-        "tonight",
-        "tomorrow",
-        "now",
-        "currently",
-        "nearest",
-        "closest",
-        "nearby",
-        "open",
-        "opens",
-        "close",
-        "closes",
-        "price",
-        "cost",
-        "costs",
-        "arrive",
-        "arrives",
-        "leave",
-        "leaves",
-    ];
-    question
-        .to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .any(|w| NOW.contains(&w))
-}
-
-/// "I don't know which of them is the dumbest, because that isn't how it works"
-/// lacks no fact, and no page would have it. "Because my knowledge ends in May"
-/// does.
-fn turns_it_down(answer: &str) -> bool {
-    let first = claims::sentences(answer).first().map(|s| s.to_lowercase());
-    let reason = first.as_deref().and_then(|s| s.split_once(" because "));
-    reason.is_some_and(|(_, why)| {
-        let own = ["i", "i'm", "i'd", "i've", "my", "me"];
-        !why.split(|c: char| !(c.is_alphanumeric() || c == '\''))
-            .any(|w| own.contains(&w))
-    })
-}
-
 impl Assistant {
     /// Names that say something about them: never a word to search for.
     pub(super) fn their_words(&self) -> Vec<String> {
@@ -810,7 +571,7 @@ impl Assistant {
         user.split_whitespace().map(str::to_string).collect()
     }
 
-    fn site(&self) -> String {
+    pub(super) fn site(&self) -> String {
         let own = self.settings.web.site.trim().trim_end_matches('/');
         // One that can't be asked is said to give no answer. The words never
         // go to another one instead.
@@ -822,57 +583,8 @@ impl Assistant {
     }
 
     /// How it is called.
-    fn source(&self) -> String {
+    pub(super) fn source(&self) -> String {
         encyclopedia::name_of(&self.site())
-    }
-
-    /// What could be searched for, for a question that nobody here can answer.
-    fn may_look_up(&self, question: &str) -> Option<String> {
-        if self.settings.web.look_up == LookUp::Never || self.learned.knows_about(question) {
-            return None;
-        }
-        words_for(question, &self.their_words())
-    }
-
-    /// The model said that it doesn't know. The web may.
-    pub(super) fn offer_to_look(
-        &mut self,
-        question: &str,
-        reply: Reply,
-        progress: OnProgress,
-    ) -> Reply {
-        if turns_it_down(&reply.text) {
-            return reply;
-        }
-        let words = self.may_look_up(question).filter(|_| {
-            asks_what_was(question) || !changes_by_the_day(question) || self.searches_the_web()
-        });
-        let Some(words) = words else {
-            return reply;
-        };
-        let wanted = self.wanted(question, &words);
-        if self.settings.web.look_up == LookUp::Always {
-            return self.look_it_up(&wanted, Some(&reply), progress);
-        }
-        let first = wanted.words[0].clone();
-        let offer = t!(
-            "looked_up.i_can_look",
-            source = match self.web_comes_first(question) {
-                true => self.web_in_words(),
-                false => self.source(),
-            },
-            words = wanted.shown()
-        );
-        self.to_look_up = Some(wanted);
-        // They can still tell me, and that needs no words now.
-        let says = claims::sentences(&reply.text);
-        let says = says.first().map_or("", |s| s.trim());
-        Reply::say([says, &offer].join(" "))
-            .choice(t!("looked_up.look_it_up"), format!("look up \"{first}\""))
-            .choice(
-                t!("looked_up.always"),
-                "always look things up without asking me",
-            )
     }
 
     pub(super) fn about_looking_up(
@@ -888,24 +600,21 @@ impl Assistant {
                     Some(waiting) => waiting,
                     None => {
                         let last = self.before.as_ref()?.text.clone();
-                        let words = words_for(&last, &self.their_words())?;
-                        self.wanted(&last, &words)
+                        if stays_here(&last, &last, &self.their_words()) {
+                            return Some(Reply::sorry(t!("looked_up.that_stays_here")));
+                        }
+                        Wanted::just(&last)
                     }
                 };
-                self.look_it_up(&wanted, None, progress)
+                self.look_it_up(&wanted, progress)
             }
             Ask::For(what) => {
-                let theirs = self.their_words();
-                // The question that these words were taken from says more.
                 let offered = waiting.or_else(|| self.offered_to_look_up.take());
-                if let Some(wanted) = offered.filter(|wanted| wanted.words[0] == what) {
-                    return Some(self.look_it_up(&wanted, None, progress));
-                }
-                let Some(words) = words_for(&what, &theirs) else {
+                let was_shown = offered.is_some_and(|wanted| wanted.question == what);
+                if !was_shown && stays_here(&what, &what, &self.their_words()) {
                     return Some(Reply::sorry(t!("looked_up.that_stays_here")));
-                };
-                let wanted = self.wanted(&what, &words);
-                self.look_it_up(&wanted, None, progress)
+                }
+                self.look_it_up(&Wanted::just(&what), progress)
             }
             Ask::WhatWas => self.what_was_looked_up(),
             Ask::Forget => match self.parts.looked_up.save(&[]) {
@@ -924,7 +633,7 @@ impl Assistant {
                 });
                 match (how, waiting) {
                     (LookUp::Always, Some(wanted)) => {
-                        let found = self.look_it_up(&wanted, None, progress);
+                        let found = self.look_it_up(&wanted, progress);
                         let _ = session;
                         Reply {
                             text: format!("{}\n\n{}", reply.text, found.text),
@@ -969,365 +678,31 @@ impl Assistant {
             .choice(t!("looked_up.forget_these"), "forget what you looked up")
     }
 
-    /// The words that go out for a question. A name is a good search as it is.
-    /// Of a whole sentence the model makes the words that a page would have,
-    /// with the slips of the keys put right, and another way to say it.
-    fn wanted(&mut self, question: &str, plain: &str) -> Wanted {
-        let mut words = Vec::new();
-        // The whole web has a page for the words as they are.
-        if plain.split_whitespace().count() > 2 && !self.web_comes_first(question) {
-            words.extend(self.better_words(question));
-        }
-        words.push(plain.to_string());
-        words.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
-        words.truncate(MOST_SEARCHES);
-        Wanted {
-            question: question.to_string(),
-            words,
-        }
-    }
-
-    /// It sees the question and nothing else, and what it writes goes through
-    /// the same sieve as what they typed.
-    fn better_words(&mut self, question: &str) -> Vec<String> {
-        let whole = Question {
-            task: Task::Chat,
-            messages: vec![LlmChatMessage::new(
-                "user",
-                t!("looked_up.search_words", question = question),
-            )],
-            schema: Some(serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "subject": { "type": "string" },
-                    "search": { "type": "string" }
-                },
-                "required": ["subject", "search"]
-            })),
-            max_tokens: Some(60),
-            ..Question::with(Carries::OnlyTheirWords)
-        };
-        let Ok(said) = self.brain.ask_once(&whole, false, &mut |_| {}) else {
-            return Vec::new();
-        };
-        let said = json_in(&said.text);
-        let theirs = self.their_words();
-        let mut words: Vec<String> = ["search", "subject"]
-            .iter()
-            .filter_map(|which| said[*which].as_str())
-            .filter_map(|line| words_for(line, &theirs))
-            .filter(|words| words.len() < 90)
-            .collect();
-        words.dedup();
-        words
-    }
-
-    /// `already` is what was said about it before, for when nothing is found.
-    /// What changes from day to day comes from the web where there is a key
-    /// for it, and anything else only when the encyclopedia doesn't have it.
-    pub(super) fn look_it_up(
-        &mut self,
-        wanted: &Wanted,
-        already: Option<&Reply>,
-        progress: OnProgress,
-    ) -> Reply {
-        let first = self.web_comes_first(&wanted.question);
-        let mut web = first
-            .then(|| self.search_the_web(wanted, progress))
-            .flatten();
-        let only_there = changes_by_the_day(&wanted.question) && !asks_what_was(&wanted.question);
-        if let Some(told) = web.take_if(|told| told.ok || only_there) {
-            return told;
-        }
-        self.was_there = false;
-        let reply = self.look_in_the_encyclopedia(wanted, already, progress);
-        if self.was_there {
-            return reply;
-        }
-        if !first {
-            web = self.search_the_web(wanted, progress);
-        }
-        if let Some(told) = web {
-            return told;
-        }
-        match self.settings.web.look_up {
-            LookUp::Never => reply,
-            _ => reply.choice(t!("web_search.set_it_up"), "add a web search key"),
-        }
-    }
-
-    /// "Search the web for the price of gold", for whoever brought a key.
-    /// Without one the browser searches, as it did.
-    pub(super) fn told_from_the_web(
-        &mut self,
-        words: &str,
-        in_the_browser: bool,
-        progress: OnProgress,
-    ) -> Option<Reply> {
-        if in_the_browser || !self.searches_the_web() {
-            return None;
-        }
-        let told = self.search_the_web(&Wanted::just(words), progress)?;
-        Some(told.choice(t!("web_search.in_the_browser"), format!("google {words}")))
-    }
-
-    /// What the encyclopedia or the web says about these words, once somebody
-    /// lets him look. Nothing of theirs goes into the search.
-    pub(super) fn read_about(&mut self, words: &str) -> Option<String> {
-        let words = self.may_look_up(words)?;
-        let told = self.look_it_up(&Wanted::just(&words), None, &mut |_| {});
-        let from = told.credit.clone().unwrap_or_default();
-        told.ok.then(|| [told.text.as_str(), &from].join("\n"))
-    }
-
-    /// What went out, without what came back.
-    pub(super) fn note_a_search(&mut self, wanted: &Wanted, site: &str) {
-        if self.is_private() {
-            return;
-        }
-        let kept = Kept {
-            question: wanted.question.trim().to_string(),
-            words: wanted.last_words().to_string(),
-            answer: String::new(),
-            title: site.to_string(),
-            address: String::new(),
-            at: Local::now().timestamp(),
-        };
+    /// What was looked up, for the list of it.
+    pub(super) fn keep_a_look(&mut self, kept: Kept) {
         if let Err(e) = self.parts.looked_up.add(kept) {
             self.log("WARN", &format!("what was looked up isn't kept: {e}"));
         }
     }
 
-    fn look_in_the_encyclopedia(
-        &mut self,
-        wanted: &Wanted,
-        already: Option<&Reply>,
-        progress: OnProgress,
-    ) -> Reply {
-        let started = std::time::Instant::now();
-        let site = self.site();
-        let question = wanted.question.as_str();
-        let is_a_question = words_in(question)
-            .first()
-            .is_some_and(|w| AROUND.contains(&w.as_str()));
-        let mut searches = wanted.words.clone();
-        let mut hits = match self.search_for(&searches, progress) {
-            Ok(hits) => hits,
-            Err(trouble) => return self.no_web(question, &trouble),
-        };
-        // A slip of the keys, or a sentence that is on no page.
-        if hits.is_empty() && searches.len() == 1 {
-            let more = self.better_words(question);
-            hits = self.search_for(&more, progress).unwrap_or_default();
-            searches.extend(more);
-        }
-        let mut read: Vec<Page> = Vec::new();
-        // Their own words tell the parts of a page apart. What the model made of
-        // them only leads to the page.
-        let words = wanted.words.last().cloned().unwrap_or_default();
-        if is_a_question {
-            hits = self.best_first(question, hits);
-        }
-        for hit in &hits {
-            if read.len() == PAGES || !read.is_empty() && started.elapsed() > PATIENCE {
-                break;
-            }
-            let page = match encyclopedia::read(&site, &hit.title) {
-                Ok(Some(page)) => page,
-                Ok(None) => continue,
-                // What was read so far still counts.
-                Err(_) if !read.is_empty() => break,
-                Err(trouble) => return self.no_web(question, &trouble),
-            };
-            if page.only_lists_names() {
-                // "Mercury" alone can be any of them. In a question the other
-                // words say which.
-                if !is_a_question || hit.title.eq_ignore_ascii_case(&searches[0]) {
-                    return self.which_page(question, &hits, &hit.title);
-                }
-                continue;
-            }
-            progress(Progress::Doing(t!("looked_up.reading", title = page.title)));
-            let how = t!("looked_up.how_to_read");
-            let answer = self.answer_from(question, &page, &words, how);
-            // A bare name asks what that is, and a page says so first.
-            let own = || in_its_own_words(&page, &carrying(question));
-            if let Some(answer) = answer.or_else(|| (!is_a_question).then(own)) {
-                return self.found(question, &searches[0], answer, &page);
-            }
-            read.push(page);
-        }
-        self.not_found(wanted, &searches, already, &read)
-    }
-
-    /// What all of these words lead to, the best of each first.
-    fn search_for(&self, searches: &[String], progress: OnProgress) -> Result<Vec<Found>, Trouble> {
-        let site = self.site();
-        let mut each: Vec<Vec<Found>> = Vec::new();
-        for words in searches {
-            progress(Progress::Doing(t!(
-                "looked_up.searching",
-                source = self.source(),
-                words = words
-            )));
-            let busy = t!("get_picture.still_at_it", source = self.source());
-            let hits = web_page::patiently(
-                &site,
-                || progress(Progress::Doing(busy.clone())),
-                || encyclopedia::search(&site, words),
-            );
-            match hits {
-                Ok(hits) => each.push(likeliest(&hits, words)),
-                Err(_) if each.iter().any(|hits| !hits.is_empty()) => break,
-                Err(trouble) => return Err(trouble),
-            }
-        }
-        let mut all: Vec<Found> = Vec::new();
-        for place in 0..each.iter().map(Vec::len).max().unwrap_or(0) {
-            for hit in each.iter().filter_map(|hits| hits.get(place)) {
-                if !all.iter().any(|one| one.title == hit.title) {
-                    all.push(hit.clone());
-                }
-            }
-        }
-        all.truncate(MOST_HITS);
-        Ok(all)
-    }
-
-    /// Where I looked, what I know without it, and the web.
-    fn not_found(
-        &mut self,
-        wanted: &Wanted,
-        searches: &[String],
-        already: Option<&Reply>,
-        read: &[Page],
-    ) -> Reply {
-        let source = self.source();
-        // A page about something else was only the site's best guess, and
-        // naming it sounds as if he hadn't understood.
-        let asked = format!("{} {}", searches.join(" "), wanted.question).to_lowercase();
-        let read: Vec<&Page> = read
-            .iter()
-            .filter(|page| {
-                page.title
-                    .to_lowercase()
-                    .split(|c: char| !c.is_alphanumeric())
-                    .any(|word| word.chars().count() > 2 && asked.contains(word))
-            })
-            .collect();
-        let there = match read.as_slice() {
-            [] => t!(
-                "looked_up.nothing_there",
-                source = source,
-                words = searches.join(t!("looked_up.or"))
+    /// What was read about it before, with its date.
+    pub(super) fn read_before(&self, question: &str) -> Option<OnAPage> {
+        let all = self.parts.looked_up.all().into_iter().rev();
+        let mut all = all.filter(|one| !one.answer.is_empty());
+        let kept = all.find(|one| same_question(&one.question, question))?;
+        Some(OnAPage {
+            title: kept.title,
+            address: kept.address,
+            text: t!(
+                "looked_up.from_before",
+                day = day(kept.at),
+                answer = kept.answer
             ),
-            // The first lines of a page that doesn't say it are no answer.
-            [one] => t!(
-                "looked_up.not_on_this_page",
-                title = one.title,
-                source = source
-            ),
-            many => t!(
-                "looked_up.not_on_these_pages",
-                count = many.len(),
-                source = source
-            ),
-        };
-        let known = match already {
-            // A number that no page has is a guess.
-            _ if wants_a_number(&wanted.question) => None,
-            Some(said) if admits_it(&said.text) => None,
-            Some(said) => Some(said.text.clone()),
-            None => self.known_of_the_world(&wanted.question).map(|r| r.text),
-        };
-        let says = match known {
-            Some(known) => t!("looked_up.but_i_know", there = there, known = known),
-            None => t!("looked_up.and_i_dont_know", there = there),
-        };
-        let reply = read.iter().take(2).fold(Reply::say(says), |reply, page| {
-            reply.choice(
-                t!("looked_up.open_this_page", title = page.title),
-                format!("open {}", page.address),
-            )
-        });
-        let best = searches.first().map_or("", String::as_str);
-        reply.for_anyone().choice(
-            t!("looked_up.search_the_web"),
-            format!("search the web for {best}"),
-        )
+        })
     }
 
-    pub(super) fn may_be_old(&mut self, question: &str, mut reply: Reply) -> Reply {
-        if !reply.ok || reply.asks || !moves_on(question) || admits_it(&reply.text) {
-            return reply;
-        }
-        reply.credit = Some(t!("looked_up.may_be_old").into());
-        let Some(words) = self.may_look_up(question) else {
-            return reply;
-        };
-        let wanted = self.wanted(question, &words);
-        let says = format!("look up \"{}\"", wanted.words[0]);
-        let label = t!("looked_up.look_up_these", words = wanted.shown());
-        self.to_look_up = Some(wanted);
-        reply.choice(label, says)
-    }
-
-    /// Titles and what they are about, held against the question by the model.
-    /// Its picks come first, and the rest stays as the site had it.
-    fn best_first(&self, question: &str, hits: Vec<Found>) -> Vec<Found> {
-        if hits.len() < 2 {
-            return hits;
-        }
-        let list: Vec<String> = hits
-            .iter()
-            .enumerate()
-            .map(|(at, hit)| format!("{}. {} ({})", at + 1, hit.title, hit.about))
-            .collect();
-        let ask = t!(
-            "looked_up.which_pages",
-            question = question,
-            list = list.join("\n")
-        );
-        let says = self.brain.in_short(&ask).unwrap_or_default();
-        let mut first: Vec<usize> = Vec::new();
-        for number in says.split(|c: char| !c.is_ascii_digit()) {
-            match number.parse::<usize>() {
-                Ok(at) if (1..=hits.len()).contains(&at) && !first.contains(&(at - 1)) => {
-                    first.push(at - 1);
-                }
-                _ => {}
-            }
-        }
-        first.truncate(2);
-        let rest: Vec<usize> = (0..hits.len()).filter(|at| !first.contains(at)).collect();
-        first
-            .into_iter()
-            .chain(rest)
-            .map(|at| hits[at].clone())
-            .collect()
-    }
-
-    fn no_web(&mut self, question: &str, trouble: &Trouble) -> Reply {
+    pub(super) fn no_encyclopedia(&self, trouble: &Trouble) -> Reply {
         self.log("WARN", &format!("nothing looked up: {trouble}"));
-        // What was read before is better than nothing, with its date.
-        let before = self
-            .parts
-            .looked_up
-            .all()
-            .into_iter()
-            .rev()
-            .filter(|one| !one.answer.is_empty())
-            .find(|one| same_question(&one.question, question));
-        if let Some(kept) = before {
-            return Reply::say(t!(
-                "looked_up.only_from_before",
-                source = self.source(),
-                answer = kept.answer,
-                day = day(kept.at)
-            ))
-            .for_anyone();
-        }
-        // A number I only remember is no answer in its place.
         let reply = Reply::sorry(match trouble {
             Trouble::Unreachable(_) => t!("looked_up.cant_reach", source = self.source()),
             Trouble::Busy(_) => t!("get_picture.too_busy", source = self.source()),
@@ -1335,130 +710,7 @@ impl Assistant {
                 t!("looked_up.no_answer", source = self.source())
             }
         });
-        reply.choice(t!("cloud_voice.try_again"), question)
-    }
-
-    /// "Mercury" is a planet, a metal and a singer.
-    fn which_page(&mut self, question: &str, hits: &[Found], words: &str) -> Reply {
-        self.was_there = true;
-        let others = hits
-            .iter()
-            .filter(|hit| !hit.title.eq_ignore_ascii_case(words))
-            .take(4);
-        let ask = Reply::ask_back(t!("looked_up.which_one"));
-        self.to_look_up = Some(Wanted {
-            question: question.to_string(),
-            words: vec![words.to_string()],
-        });
-        others.fold(ask, |ask, hit| {
-            let label = match hit.about.is_empty() {
-                true => hit.title.clone(),
-                false => format!("{}: {}", hit.title, hit.about),
-            };
-            ask.choice(label, format!("look up \"{}\"", hit.title))
-        })
-    }
-
-    /// The answer to a question out of one page, or nothing when it isn't in
-    /// there.
-    pub(super) fn answer_from(
-        &mut self,
-        question: &str,
-        page: &Page,
-        words: &str,
-        how: &str,
-    ) -> Option<String> {
-        let mut looked_for = carrying(question);
-        looked_for.extend(words_in(words));
-        let text = page.about(&looked_for, ROOM);
-        let whole = Question {
-            task: Task::Explain,
-            messages: vec![
-                LlmChatMessage::new("system", how),
-                LlmChatMessage::new(
-                    "user",
-                    t!(
-                        "looked_up.the_page",
-                        question = question,
-                        title = page.title,
-                        text = text,
-                        today = day(Local::now().timestamp())
-                    ),
-                ),
-            ],
-            schema: Some(serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "found": { "type": "boolean" },
-                    "words": { "type": "string" },
-                    "answer": { "type": "string" }
-                },
-                "required": ["found", "words", "answer"]
-            })),
-            max_tokens: Some(320),
-            ..Question::with(Carries::OnlyTheirWords)
-        };
-        let said = self.brain.ask_once(&whole, false, &mut |_| {}).ok();
-        let Some(said) = said else {
-            // No model: the page speaks for itself.
-            return Some(in_its_own_words(page, &looked_for));
-        };
-        let said = json_in(&said.text);
-        // What it rests on, and not what else stands on the page: the name in
-        // the row above is on it too.
-        let words = said["words"].as_str().unwrap_or_default();
-        let read = Page {
-            text: match words.is_empty() {
-                true => text,
-                false => lines_with(&text, words),
-            },
-            ..page.clone()
-        };
-        let answer = said["answer"]
-            .as_str()
-            .unwrap_or_default()
-            .trim()
-            .to_string();
-        if said["found"].as_bool() != Some(true) || answer.is_empty() {
-            return None;
-        }
-        if !is_on_the_page(&answer, &read, question) {
-            self.log("WARN", "an answer with more in it than the page, not said");
-            return None;
-        }
-        // A name alone is an answer, and ends like one.
-        Some(match answer.ends_with(char::is_alphanumeric) {
-            true => format!("{answer}."),
-            false => answer,
-        })
-    }
-
-    fn found(&mut self, question: &str, words: &str, answer: String, page: &Page) -> Reply {
-        self.was_there = true;
-        if !self.is_private() {
-            let kept = Kept {
-                question: question.trim().to_string(),
-                words: words.to_string(),
-                answer: answer.clone(),
-                title: page.title.clone(),
-                address: page.address.clone(),
-                at: Local::now().timestamp(),
-            };
-            if let Err(e) = self.parts.looked_up.add(kept) {
-                self.log("WARN", &format!("what was looked up isn't kept: {e}"));
-            }
-        }
-        let source = self.source();
-        Reply::say(answer)
-            .credit(match moves_on(question) {
-                true => t!("looked_up.from_today", source = source, title = page.title),
-                false => t!("looked_up.from", source = source, title = page.title),
-            })
-            .for_anyone()
-            .choice(
-                t!("looked_up.open_the_page"),
-                format!("open {}", page.address),
-            )
+        reply.choice(t!("cloud_voice.try_again"), self.asked_for.clone())
     }
 }
 
@@ -1476,32 +728,6 @@ fn day(at: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_number_of_the_world_is_looked_up_first() {
-        for yes in [
-            "how many episodes are in season 2 of The Lanterns?",
-            "how tall is the tower of Vell",
-            "when was the harbor bridge built?",
-            "what year did the ferry sink",
-            "what is the population of Vell",
-            "in what year was the lighthouse built",
-        ] {
-            assert!(wants_a_number(yes), "{yes}");
-        }
-        for no in [
-            "how many inches are in a foot?",
-            "how many days are in a leap year",
-            "how many ounces in 2 pounds",
-            "how do tides work",
-            "how are you today",
-            "how many of them were there",
-            "who painted the harbor",
-            "what is the capital of Vell",
-        ] {
-            assert!(!wants_a_number(no), "{no}");
-        }
-    }
 
     #[test]
     fn asking_to_look_something_up() {
@@ -1581,50 +807,6 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_rests_on_the_words_it_names() {
-        let text = "Vell is a town.\n== Whips\nRole: Whip; Name: Bo Finch; Years: 1995\n\
-                    Role: Whip in the upper house; Name: Ada Low; Years: 1994";
-        let rests = lines_with(text, "Role: Whip in the upper house; Name: Ada Low");
-        assert!(rests.contains("Ada Low") && !rests.contains("Bo Finch"));
-    }
-
-    #[test]
-    fn some_answers_change_with_the_years() {
-        for question in [
-            "where are the next winter games",
-            "who is the mayor of Oslo",
-            "what is the largest city now",
-            "who is the current owner of the club",
-        ] {
-            assert!(moves_on(question), "{question}");
-        }
-        for question in [
-            "who was the first mayor of Oslo",
-            "when did the ship sink",
-            "who was president in 1912",
-            "how tall is the tower",
-        ] {
-            assert!(!moves_on(question), "{question}");
-        }
-    }
-
-    #[test]
-    fn an_answer_has_to_be_on_the_page() {
-        let page = Page {
-            title: "Pale Kites".into(),
-            text: "Pale Kites are a band from Oslo, formed in 1994.".into(),
-            ..Page::default()
-        };
-        assert!(is_on_the_page(
-            "They are a band from Oslo, since 1994.",
-            &page,
-            ""
-        ));
-        assert!(!is_on_the_page("They are a band from Bergen.", &page, ""));
-        assert!(!is_on_the_page("They formed in 1997.", &page, ""));
-    }
-
-    #[test]
     fn not_knowing_is_heard() {
         for said in [
             "I don't know them.",
@@ -1641,14 +823,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_question_that_is_turned_down_is_no_gap() {
-        assert!(turns_it_down(
-            "I don't know which accent is stupid because that's not how language works. Next?"
-        ));
-        assert!(!turns_it_down("I don't know who won it."));
-        assert!(!turns_it_down(
-            "I don't know who won it because my knowledge ends before that."
-        ));
-    }
 }

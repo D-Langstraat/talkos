@@ -9,6 +9,7 @@ use super::encyclopedia_page;
 use super::web_page::{self, Follow, MOST_BYTES};
 pub use super::web_page::{may_ask, Trouble};
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
 pub const SITE: &str = "https://en.wikipedia.org";
 /// How the source is called when I speak of it.
@@ -57,16 +58,17 @@ struct Hit {
     description: Option<String>,
 }
 
-fn get(address: &str, query: &[(&str, &str)]) -> Result<String, Trouble> {
-    let got = web_page::get(address, query, Follow::SameSite, MOST_BYTES)?;
+fn get(address: &str, query: &[(&str, &str)], within: Duration) -> Result<String, Trouble> {
+    let got = web_page::get_within(address, query, Follow::SameSite, MOST_BYTES, within)?;
     String::from_utf8(got.bytes).map_err(|e| Trouble::Refused(e.to_string()))
 }
 
 /// The pages that these words lead to, the likeliest first.
-pub fn search(site: &str, words: &str) -> Result<Vec<Found>, Trouble> {
+pub fn search(site: &str, words: &str, within: Duration) -> Result<Vec<Found>, Trouble> {
     let answer = get(
         &format!("{site}/w/rest.php/v1/search/page"),
         &[("q", words), ("limit", &HITS.to_string())],
+        within,
     )?;
     if let Some(trouble) = web_page::sorry_in(answer.as_bytes()) {
         return Err(trouble);
@@ -85,9 +87,9 @@ pub fn search(site: &str, words: &str) -> Result<Vec<Found>, Trouble> {
 
 /// All of a page: its paragraphs, lists and tables. `None` when there is none
 /// with that name.
-pub fn read(site: &str, title: &str) -> Result<Option<Page>, Trouble> {
+pub fn read(site: &str, title: &str, within: Duration) -> Result<Option<Page>, Trouble> {
     let asked = named(title);
-    let html = match get(&format!("{site}/w/rest.php/v1/page/{asked}/html"), &[]) {
+    let html = match get(&format!("{site}/w/rest.php/v1/page/{asked}/html"), &[], within) {
         Err(Trouble::Missing) => return Ok(None),
         other => other?,
     };

@@ -11,6 +11,7 @@ mod find;
 mod values;
 
 use self::find::Finder;
+pub(super) use self::values::is_written_small as is_an_ordinary_word;
 use crate::core::ai_router::{LlmChatMessage, LlmRequest};
 use crate::core::paths;
 use crate::t;

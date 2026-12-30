@@ -33,6 +33,25 @@ pub struct Link {
     pub say: String,
 }
 
+/// A page on the web that an answer rests on. The window shows it as one small
+/// line that can be pressed.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct FromWhere {
+    /// "wikipedia.org"
+    pub host: String,
+    pub title: String,
+    pub address: String,
+}
+
+/// "wikipedia.org +2"
+pub fn from_in_short(all: &[FromWhere]) -> Option<String> {
+    let first = all.first()?.host.clone();
+    Some(match all.len() {
+        1 => first,
+        more => format!("{first} +{}", more - 1),
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Reply {
     pub text: String,
@@ -52,6 +71,9 @@ pub struct Reply {
     /// the web, or only a memory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credit: Option<String>,
+    /// Pages on the web that it rests on, the first one first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub from_where: Vec<FromWhere>,
     /// Shown small in the answer. A press opens one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pictures: Vec<InSight>,

@@ -183,7 +183,7 @@ fn a_busy_site_is_asked_again_and_never_has_nothing() {
     assert_eq!(server.requests().len(), 3);
     assert!(reply.text.contains("too busy right now"), "{reply:?}");
     let offers: Vec<&str> = reply.choices.iter().map(|c| c.label.as_str()).collect();
-    assert_eq!(offers, ["Try again", "Search the web"]);
+    assert_eq!(offers, ["Try again", "Open a web search"]);
 }
 
 #[test]

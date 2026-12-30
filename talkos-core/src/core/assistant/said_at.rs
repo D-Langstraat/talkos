@@ -1,7 +1,7 @@
 //! What was said, and when, the way it stands beside each message.
 
 use super::engine::{last_lines, SHOWN_LINES};
-use super::reply::{Choice, InSight, Reply};
+use super::reply::{Choice, FromWhere, InSight, Reply};
 use super::with_tools::Used;
 use crate::core::exec::journal::redact;
 use crate::t;
@@ -37,6 +37,9 @@ pub struct Said {
 pub struct Things {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pictures: Vec<InSight>,
+    /// Pages on the web that the answer rests on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub from_where: Vec<FromWhere>,
     /// Buttons that belong to a picture or a file, and not to a question.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<Choice>,
@@ -124,6 +127,7 @@ impl Things {
         let output = reply.all_details.as_ref().or(reply.details.as_ref());
         Self {
             pictures: reply.pictures.clone(),
+            from_where: reply.from_where.clone(),
             choices: choices.into_iter().cloned().collect(),
             offered: others.into_iter().map(|one| one.label.clone()).collect(),
             picked: None,

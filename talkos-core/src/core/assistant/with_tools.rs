@@ -22,6 +22,7 @@ use super::brain::{Carries, NoAnswer, Question};
 use super::brought::AT_MOST;
 use super::chats::ChatLine;
 use super::engine::{looks_secret, tokens, Assistant, OnProgress, Pending, Session, Turn};
+use super::from_pages;
 use super::gate::Personal;
 use super::goes_along;
 use super::intent::{Fact, Intent};
@@ -73,6 +74,7 @@ const TELLS_NOTHING: &[&str] = &[
     "calculate",
     "statistics",
     "offer_a_button",
+    from_pages::LOOK,
     OPEN,
     CHANGE_SETTING,
 ];
@@ -605,21 +607,13 @@ const SKILLS: &[Skill] = &[
         run: Assistant::offer_a_button,
     },
     Skill {
-        name: "look_it_up",
-        purpose: || t!("tools.look_it_up"),
+        name: from_pages::LOOK,
+        purpose: || t!("from_pages.look_it_up"),
         doing: || t!("tools.looking_it_up"),
-        inputs: || one_text("words", t!("tools.words_to_look_up")),
-        here: Some((
-            || t!("tools.look_it_up"),
-            || one_text("words", t!("tools.words_to_look_up")),
-        )),
-        is_there: |paco| paco.settings.web.look_up == LookUp::Always,
-        run: |paco, _, input| {
-            let words = text_in(input, "words")?;
-            let told = paco.read_about(&words);
-            told.map(Found::facts)
-                .ok_or_else(|| t!("tools.nothing_on_it").to_string())
-        },
+        inputs: from_pages::inputs,
+        here: Some((|| t!("from_pages.look_it_up_here"), from_pages::inputs)),
+        is_there: |paco| paco.settings.web.look_up != LookUp::Never,
+        run: Assistant::look_on_the_web,
     },
 ];
 
@@ -1092,6 +1086,11 @@ impl Assistant {
                 system.push_str(more.trim());
             }
         };
+        add(match (self.settings.web.look_up, self.searches_the_web()) {
+            (LookUp::Never, _) => t!("from_pages.no_web"),
+            (_, true) => t!("from_pages.look_first"),
+            (_, false) => t!("from_pages.look_when_unsure"),
+        });
         if self.settings.paco.character {
             add(t!("paco.character"));
         }
@@ -1242,7 +1241,12 @@ impl Assistant {
                 // told once, and what it says then stands.
                 let doubt = match was_sent_back || tools.is_empty() || no_more || stopping() {
                     true => None,
-                    false => doubts(&answer.text, &used),
+                    false => doubts(&answer.text, &used).or_else(|| {
+                        let alone = used.is_empty();
+                        alone
+                            .then(|| self.could_be_looked_up(&answer.text, &messages))
+                            .flatten()
+                    }),
                 };
                 let Some(doubt) = doubt else {
                     break answer;

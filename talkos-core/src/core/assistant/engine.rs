@@ -259,6 +259,8 @@ pub struct Parts {
     pub pictures_second: String,
     /// What was found there.
     pub looked_up: super::looked_up::LookedUp,
+    /// Whether pages that a search of the web found are read whole.
+    pub reads_pages: bool,
     /// The help and the manuals of this computer.
     pub manuals: super::in_manuals::Manuals,
     pub gate: Gate,
@@ -759,7 +761,10 @@ pub struct Assistant {
     /// The same, when it was offered just before this.
     pub(super) may_look_up: Option<looked_up::Wanted>,
     /// The encyclopedia had it, or asked which one was meant.
-    pub(super) was_there: bool,
+    /// What was found on the web for the answer that is being written, and
+    /// whether nothing was.
+    pub(super) on_pages: Vec<super::from_pages::OnAPage>,
+    pub(super) looked_in_vain: bool,
     /// The updates run, or did a moment ago.
     pub(super) keeps_house: bool,
     pub(super) has_seen_the_house: bool,
@@ -954,7 +959,8 @@ impl Assistant {
             pictures_found: None,
             page_read: None,
             may_look_up: None,
-            was_there: false,
+            on_pages: Vec::new(),
+            looked_in_vain: false,
             keeps_house: false,
             has_seen_the_house: false,
             said_its_new: std::cell::Cell::new(false),
@@ -2841,7 +2847,7 @@ impl Assistant {
         }
         if let Some(to) = browser::understand(text) {
             if let browser::To::Search(words, None) = &to {
-                if let Some(told) = self.told_from_the_web(words, false, progress) {
+                if let Some(told) = self.told_from_the_web(words, progress) {
                     return told;
                 }
             }
@@ -7711,7 +7717,9 @@ impl Assistant {
         if let Some(About::WithCanon(canon)) = &about {
             facts.push_str(&t!("tools.canon", facts = canon));
         }
-        let mut reply = self.converse(session, text, &facts, progress);
+        self.on_pages.clear();
+        self.looked_in_vain = false;
+        let reply = self.converse(session, text, &facts, progress);
         self.asked_in_talk = reply
             .text
             .trim_end()
@@ -7720,13 +7728,7 @@ impl Assistant {
         if !reply.ok || reply.asks {
             return reply;
         }
-        if looked_up::admits_it(&reply.text) && !is_about_the_computer(text) {
-            return self.offer_to_look(text, reply, progress);
-        }
-        if !is_about_the_computer(text) {
-            reply = self.may_be_old(text, reply);
-        }
-        reply
+        self.with_what_was_found(reply, text)
     }
 
     pub(super) fn finish_answer(
@@ -8065,44 +8067,6 @@ pub(super) fn asks_about_their_life(text: &str) -> bool {
 /// Whether a change is about how the desktop writes the time.
 fn is_the_clock(set: &Set) -> bool {
     matches!(&set.place, Place::Setting { key, .. } if key == "clock-format")
-}
-
-/// "When did they release it", "who was the first": what happened somewhere is
-/// nothing to do, whatever else is in the sentence.
-pub(super) fn asks_what_was(text: &str) -> bool {
-    const HERE: &[&str] = &[
-        "backup",
-        "snapshot",
-        "restart",
-        "restarted",
-        "reminder",
-        "reminders",
-        "timer",
-        "talkos",
-        "paco",
-        "error",
-        "errors",
-        "slow",
-        "updates",
-        "crashed",
-    ];
-    if is_about_the_computer(text) {
-        return false;
-    }
-    let low = text.trim().to_lowercase();
-    let words: Vec<&str> = low
-        .split(|c: char| !c.is_alphanumeric() && c != '\'')
-        .filter(|w| !w.is_empty())
-        .collect();
-    let [first, second, ..] = words.as_slice() else {
-        return false;
-    };
-    ["who", "when", "where", "why", "how", "which"].contains(first)
-        && ["did", "was", "were"].contains(second)
-        && !words.iter().any(|w| {
-            ["i", "you", "we", "my", "our", "your", "it", "this", "that"].contains(w)
-                || HERE.contains(w)
-        })
 }
 
 pub(super) fn is_about_the_computer(text: &str) -> bool {

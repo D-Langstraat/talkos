@@ -70,6 +70,26 @@ fn ordinary(word: &str) -> bool {
         .any(|base| base.len() < 3 || words.contains(base))
 }
 
+/// The same, and it is written small: "california" isn't.
+pub(in crate::core::assistant) fn is_written_small(word: &str) -> bool {
+    static NAMES: OnceLock<HashSet<Box<str>>> = OnceLock::new();
+    let names = NAMES.get_or_init(|| {
+        let spelling = std::fs::read("/usr/share/hunspell/en_US.dic").unwrap_or_default();
+        let spelling = String::from_utf8_lossy(&spelling);
+        let all = || spelling.lines().filter_map(|line| line.split('/').next());
+        let small: HashSet<&str> = all()
+            .filter(|w| w.starts_with(char::is_lowercase))
+            .collect();
+        let names = all().filter(|w| w.starts_with(char::is_uppercase));
+        let names = names.map(str::to_lowercase);
+        names
+            .filter(|name| !small.contains(name.as_str()))
+            .map(Into::into)
+            .collect()
+    });
+    ordinary(word) && !names.contains(word)
+}
+
 /// Everything in a file of this kind that has to stay here.
 pub(super) fn in_text(text: &str, kind: Kind) -> Vec<Value> {
     let mut all = named_as_one(text, kind);

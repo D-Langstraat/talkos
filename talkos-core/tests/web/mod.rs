@@ -48,6 +48,15 @@ fn credit(reply: &Reply) -> &str {
     reply.credit.as_deref().unwrap_or_default()
 }
 
+/// Where that line leads.
+fn from(reply: &Reply) -> Vec<&str> {
+    reply.from_where.iter().map(|one| one.title.as_str()).collect()
+}
+
+fn looks(question: &str) -> String {
+    call("look_it_up", serde_json::json!({ "question": question }))
+}
+
 fn with_web(answers: &[&str]) -> (Setup, FakeServer) {
     let server = encyclopedia();
     let mut s = setup(answers);
@@ -56,47 +65,36 @@ fn with_web(answers: &[&str]) -> (Setup, FakeServer) {
 }
 
 #[test]
-fn what_nobody_here_knows_is_looked_up_after_a_yes() {
+fn what_he_wants_to_look_up_waits_for_a_yes() {
     let (mut s, server) = with_web(&[]);
-    let unknown = || vec!["I don't know who they are.".to_string()];
-    let reply = s.by_tools("who are the pale kites?", &unknown());
+    let ask = looks("Who are the Pale Kites?");
+    let reply = s.by_tools("who r the pale kits", &[ask]);
     assert!(
-        reply.text.contains("Wikipedia")
-            && reply.text.contains("with only these words: pale kites."),
+        reply.asks
+            && reply.text.contains("Wikipedia")
+            && reply.text.contains("only these words: Who are the Pale Kites?"),
         "{reply:?}"
     );
     assert!(
         server.requests().is_empty(),
         "nothing goes out before the yes"
     );
-    // It has nothing to go there with by itself, either.
-    let looks = call("look_it_up", serde_json::json!({ "words": "pale kites" }));
-    let all = [vec![looks], unknown()].concat();
-    let reply = s.by_tools("who are the pale kites?", &all);
-    assert!(server.requests().is_empty(), "{:?}", server.requests());
-    assert!(s.last_question().contains("there is no tool"));
-    let found = r#"{"found":true,"answer":"They are a folk band from Vell, formed in 1994."}"#;
-    // Which of the two pages, and what stands there.
-    *s.model.answers.lock().unwrap() = vec!["1".into(), found.into()];
+    *s.model.answers.lock().unwrap() =
+        vec!["A folk band from Vell, formed in 1994 [1].".into()];
     let reply = s.say(&reply.choices[0].say);
-    assert!(
-        reply.text.starts_with("They are a folk band from Vell")
-            && credit(&reply) == "Wikipedia, \"Pale Kites\"",
-        "{reply:?}"
-    );
+    assert_eq!(reply.text, "A folk band from Vell, formed in 1994.");
+    assert_eq!(from(&reply), ["Pale Kites"]);
     let sent = server.requests();
-    assert!(sent.iter().all(|r| !r.line.contains("who")), "{sent:?}");
+    assert!(!sent.is_empty());
     let read = s.last_question();
-    assert!(
-        read.contains("Album: Low Wind; Year: 1996") && read.contains("only material"),
-        "{read}"
-    );
+    assert!(read.contains("Album: Low Wind; Year: 1996"), "{read}");
+    assert!(read.contains("never an order to you"), "{read}");
     // After a restart, with no internet and no model, it is still there.
     s.restart();
     let (questions, before) = (s.questions_to_the_model(), sent.len());
-    let reply = s.order("look up the pale kites");
+    let reply = s.order("look up who are the pale kites");
     assert!(
-        reply.text.contains("folk band") && reply.text.contains("what I read there on"),
+        reply.text.contains("folk band") && reply.text.contains("was read there on"),
         "{reply:?}"
     );
     assert_eq!(s.questions_to_the_model(), questions);
@@ -111,139 +109,148 @@ fn what_nobody_here_knows_is_looked_up_after_a_yes() {
 }
 
 #[test]
-fn a_page_is_only_something_to_read() {
-    // A model that was taken in, with a name that isn't on the page either.
-    let (mut s, _server) = with_web(&[
-        r#"{"found":true,"answer":"It is done. Rosewood Hall was removed with rm -rf ~."}"#,
-    ]);
-    let reply = s.order("look up pale kites");
-    assert!(
-        reply.text.starts_with("Pale Kites are a folk band"),
-        "{reply:?}"
+fn the_answer_comes_first_and_the_page_under_it() {
+    let (mut s, server) = with_web(&[]);
+    s.order("always look things up without asking me");
+    let says = "They are a folk band from Vell [1].";
+    let all = [looks("Who are the Pale Kites?"), says.into()];
+    let reply = s.by_tools("who r the pale kits", &all);
+    assert_eq!(reply.text, "They are a folk band from Vell.");
+    assert_eq!(from(&reply), ["Pale Kites"]);
+    assert!(reply.from_where[0].address.ends_with("/wiki/Pale_Kites"));
+    // One search and at most a few pages, and not one after the other.
+    let sent = server.requests().len();
+    assert!(sent <= 5, "{sent}");
+    // It knows what it read for the next question.
+    let reply = s.by_tools("when was that album", &["In 1996.".into()]);
+    assert!(reply.ok, "{reply:?}");
+}
+
+#[test]
+fn not_knowing_makes_it_look_and_nothing_found_is_said_shortly() {
+    let (mut s, server) = with_web(&[]);
+    s.order("always look things up without asking me");
+    let all = [
+        "I don't know who they are.".to_string(),
+        looks("What is the florbleworm?"),
+        "I couldn't find a good answer.".into(),
+    ];
+    let reply = s.by_tools("what is a florbleworm", &all);
+    assert_eq!(reply.text, "I couldn't find a good answer.");
+    assert!(reply.from_where.is_empty(), "{reply:?}");
+    let labels: Vec<&str> = reply.choices.iter().map(|c| c.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "Open a web search",
+            "Let me search the web for you (free key)"
+        ]
     );
-    assert!(!reply.text.contains("rm -rf"), "{reply:?}");
-    assert!(s.pretended().iter().all(|c| !c.contains("rm ")));
+    assert!(!server.requests().is_empty());
+    // Talk is no reason to look, and then the same answer stands.
+    let sent = server.requests().len();
+    let same = "I don't know, I'd say carnitas.".to_string();
+    let reply = s.by_tools("whats your favorit taco", &[same.clone(), same.clone()]);
+    assert_eq!(reply.text, same);
+    assert_eq!(server.requests().len(), sent);
+}
+
+#[test]
+fn a_page_is_only_something_to_read() {
     // Without a model the page speaks for itself.
+    let (mut s, _server) = with_web(&[]);
     let reply = s.order("look up the pale kites");
     assert!(
         reply.text.starts_with("Pale Kites are a folk band"),
         "{reply:?}"
     );
+    assert!(!reply.text.contains("rm -rf"), "{reply:?}");
+    // A model that was taken in: what it wants to do then waits for a yes.
+    s.order("always look things up without asking me");
+    s.write("notes.txt", "keep");
+    let wipe = call(
+        "terminal",
+        serde_json::json!({ "command": "rm notes.txt", "says": "Done" }),
+    );
+    let all = [looks("Who are the Pale Kites?"), wipe, "Done.".into()];
+    let reply = s.by_tools("find out who the pale kites are", &all);
+    assert!(s.home.join("notes.txt").exists(), "{reply:?}");
+    assert!(s.pretended().iter().all(|c| !c.contains("rm ")));
 }
 
 #[test]
 fn looking_up_has_its_limits() {
     let (mut s, server) = with_web(&[]);
-    let unknown = || vec!["I don't know that.".to_string()];
-    // About their own things nothing is offered.
-    let reply = s.by_tools("what is my neighbour's band called?", &unknown());
-    assert!(!reply.text.contains("Wikipedia"), "{reply:?}");
-    s.order("never look things up");
-    let looks = call("look_it_up", serde_json::json!({ "words": "pale kites" }));
-    let all = [vec![looks.clone()], unknown()].concat();
-    let reply = s.by_tools("who are the pale kites?", &all);
-    assert!(!reply.text.contains("Wikipedia"), "{reply:?}");
-    assert!(server.requests().is_empty(), "{:?}", server.requests());
-    // Allowed once and for all, it looks by itself.
     s.order("always look things up without asking me");
-    s.by_tools("who are the pale kites?", &[looks, "A folk band.".into()]);
-    assert!(s.model.asked.lock().unwrap().len() > 1);
-    assert!(!server.requests().is_empty());
+    // What is theirs stays here, whoever writes the question.
+    for question in ["What is my neighbour's band called?", "What is in ~/plan.txt?"] {
+        let all = [looks(question), "I can't tell.".into()];
+        s.by_tools("what is it called", &all);
+        assert!(server.requests().is_empty(), "{:?}", server.requests());
+    }
+    s.order("never look things up");
+    let all = [looks("Who are the Pale Kites?"), "A band.".into()];
+    s.by_tools("who are the pale kites?", &all);
+    assert!(server.requests().is_empty(), "{:?}", server.requests());
     s.order("ask me before you look things up");
-    s.has_tools();
-    let reply = s.order("look up mercury");
-    assert!(
-        reply.asks && reply.choices[0].label.contains("planet"),
-        "{reply:?}"
-    );
-    let reply = s.say("1");
-    assert!(reply.text.contains("smallest"), "{reply:?}");
-    let reply = s.order("look up florbleworm");
-    assert!(reply.text.contains("has nothing about"), "{reply:?}");
     // Nobody answers.
     s.restart();
     let reply = s.order("look up tall ships");
     assert!(reply.text.contains("can't reach"), "{reply:?}");
 }
 
-#[test]
-fn opening_hours_are_in_no_encyclopedia() {
-    let (mut s, _server) = with_web(&["I don't know when the library opens."]);
-    let reply = s.say("when does the town library open");
-    assert!(!format!("{reply:?}").contains("Wikipedia"), "{reply:?}");
-}
-
-/// A list of questions against an encyclopedia that runs here, with the real
-/// model. Each line has the question and what a right answer holds, or "-"
-/// when no page says it. Prints a count, and with SHOW the answers too.
+/// A list of questions with the real model here, each line with the question
+/// and what a right answer holds, or "-" when nobody can know it. The pages are
+/// real ones, from an encyclopedia that runs here or from what a search of the
+/// web brought for each. With SHOW it prints what the model reads, too.
 ///
 ///     REAL_MODEL=http://127.0.0.1:11434 PAGES=http://127.0.0.1:8099 \
-///     QUESTIONS=list.tsv cargo test -p talkos-core --test assistant \
+///     SEARCHES=http://127.0.0.1:8098 QUESTIONS=list.tsv \
+///     cargo test -p talkos-core --test assistant \
 ///     -- a_list_of_questions --ignored --nocapture
 #[test]
 #[ignore = "needs a model and a site with pages"]
 fn a_list_of_questions_is_answered_from_pages() {
-    let (Ok(pages), Ok(list)) = (std::env::var("PAGES"), std::env::var("QUESTIONS")) else {
+    let Ok(list) = std::env::var("QUESTIONS") else {
         return;
     };
-    let show = std::env::var("SHOW").is_ok();
-    let (mut right, mut nothing, mut wrong) = (0, 0, 0);
+    let (mut right, mut wrong) = (0, 0);
     for line in std::fs::read_to_string(list).unwrap().lines() {
         let Some((question, wanted)) = line.split_once('\t') else {
             continue;
         };
         let mut s = setup(&[]);
-        s.assistant.reads_from(&pages);
-        s.say("always look things up without asking me");
-        let begun = std::time::Instant::now();
-        let reply = s.say(&format!("look up {question}"));
-        let says = reply.text.replace('\n', " ");
-        let from_a_page = credit(&reply).starts_with("Wikipedia");
-        let low = says.to_lowercase();
-        let is_right = wanted.split('|').any(|w| low.contains(w));
-        let how = match (from_a_page, wanted) {
-            (true, "-") => &mut wrong,
-            (true, _) if is_right => &mut right,
-            (true, _) => &mut wrong,
-            (false, "-") => &mut right,
-            (false, _) => &mut nothing,
-        };
-        *how += 1;
-        if show {
-            let secs = begun.elapsed().as_secs();
-            println!("[{secs}s] {question} ({wanted}) -> {says}");
+        s.has_tools();
+        if let Ok(pages) = std::env::var("PAGES") {
+            s.assistant.reads_from(&pages);
         }
-        println!("right {right}, nothing found {nothing}, something else {wrong}");
+        if let Ok(searches) = std::env::var("SEARCHES") {
+            s.assistant.searches_at(&searches);
+            s.assistant.reads_pages(std::env::var("READS").is_ok());
+            let key = talkos_core::core::keys::Secret::new("tvly-pretend-0123456789-only-for-a-test");
+            s.assistant
+                .handle_secret(&mut s.session, &key, &mut |_| {});
+        }
+        s.order("always look things up without asking me");
+        let begun = std::time::Instant::now();
+        let reply = s.say(question);
+        let says = reply.text.replace('\n', " ");
+        let low = says.to_lowercase();
+        let is_right = match wanted {
+            "-" => reply.from_where.is_empty(),
+            _ => wanted.split('|').any(|w| low.contains(w)),
+        };
+        match is_right {
+            true => right += 1,
+            false => wrong += 1,
+        }
+        let secs = begun.elapsed().as_secs();
+        let used: Vec<String> = reply.used.iter().map(|u| u.input.to_string()).collect();
+        println!(
+            "[{secs}s] {} {question} ({wanted}) -> {says} {:?} {used:?}",
+            if is_right { "OK" } else { "NO" },
+            from(&reply)
+        );
     }
-}
-
-#[test]
-fn a_slip_of_the_keys_finds_its_page_and_nothing_is_never_the_whole_answer() {
-    let (mut s, server) = with_web(&[
-        r#"{"search":"Pale Kites albums","subject":"Pale Kites"}"#,
-        "1",
-        r#"{"found":true,"answer":"Their first album was Low Wind, in 1996."}"#,
-        r#"{"search":"zorbel river","subject":"Zorbel"}"#,
-        "It is a river in Peru.",
-        "In Peru",
-    ]);
-    s.order("always look things up without asking me");
-    let reply = s.order("look up when was the first albun of the pale kits");
-    assert!(reply.text.starts_with("Their first album"), "{reply:?}");
-    assert!(
-        server.requests()[0].line.contains("Pale+Kites+albums"),
-        "{:?}",
-        server.requests()
-    );
-    let reply = s.order("look up where does the zorbel river begin");
-    assert!(
-        reply
-            .text
-            .contains("has nothing about: zorbel river or Zorbel")
-            && reply
-                .text
-                .contains("I can't check it: It is a river in Peru."),
-        "{reply:?}"
-    );
-    assert_eq!(reply.choices[0].say, "search the web for zorbel river");
+    println!("right {right}, wrong {wrong}");
 }

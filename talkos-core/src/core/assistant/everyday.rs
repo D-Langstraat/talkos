@@ -2042,7 +2042,8 @@ impl Assistant {
             Everyday::AppsHere => self.apps_here(),
             Everyday::IsInstalled(name) => self.is_installed(&name),
             Everyday::WebSearch { words, google } => {
-                if let Some(told) = self.told_from_the_web(&words, google, progress) {
+                let told = (!google).then(|| self.told_from_the_web(&words, progress));
+                if let Some(told) = told.flatten() {
                     return told;
                 }
                 let engine = if google {

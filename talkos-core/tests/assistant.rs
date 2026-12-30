@@ -1010,6 +1010,7 @@ fn start(
         episodes_from: "http://127.0.0.1:9".into(),
         reads_from: "http://127.0.0.1:9".into(),
         searches_at: Some("http://127.0.0.1:9".into()),
+        reads_pages: false,
         pictures_from: "http://127.0.0.1:9".into(),
         pictures_second: "http://127.0.0.1:9".into(),
         manuals: match std::env::var_os("SHARE") {

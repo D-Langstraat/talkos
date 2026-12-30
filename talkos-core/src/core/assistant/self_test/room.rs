@@ -251,6 +251,7 @@ impl Room {
             episodes_from: nowhere(),
             reads_from: nowhere(),
             searches_at: Some(nowhere()),
+            reads_pages: false,
             pictures_from: nowhere(),
             pictures_second: nowhere(),
             looked_up: LookedUp::at(stores::at("looked_up.json")),

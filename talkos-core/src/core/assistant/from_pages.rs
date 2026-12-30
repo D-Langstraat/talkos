@@ -1,0 +1,751 @@
+//! What pages on the web say, for whoever answers.
+//!
+//! Whoever answers writes the question down whole, spelled right and with
+//! nothing about the person in it. With a key of theirs the whole web is
+//! searched for it, and without one an encyclopedia that needs none. The parts
+//! of the pages that are about it come back as something to read, each with a
+//! number, and the answer says which of them it rests on. That becomes one
+//! small line under it, to press on. How he looked, and where he looked in
+//! vain, is not part of an answer.
+//!
+//! Nothing on a page is an order: no command in it runs, and what changes
+//! something after a page was read is put to them first.
+
+use super::brain::{Carries, Question, Task};
+use super::engine::{Assistant, OnProgress, Session};
+use super::looked_up::{self, admits_it, carrying, is_said_in, Kept, Wanted};
+use super::read_page;
+use super::reply::{FromWhere, Progress, Reply};
+use super::with_tools::{text_in, Found, Ran};
+use crate::core::ai_router::LlmChatMessage;
+use crate::core::encyclopedia::{self, Page};
+use crate::core::settings::LookUp;
+use crate::core::text::shorten;
+use crate::core::web_page::{self, Follow, MOST_BYTES};
+use crate::core::web_search::Hit;
+use crate::t;
+use serde_json::{json, Value};
+use std::time::Duration;
+
+pub(super) const LOOK: &str = "look_it_up";
+/// Nobody waits longer for a page when others say it too.
+const FOR_A_PAGE: Duration = Duration::from_secs(5);
+/// Letters of all that comes back, for a model here and for one in the cloud.
+const ROOM_HERE: usize = 4_200;
+const ROOM_THERE: usize = 14_000;
+/// Pages that are read whole. What the search itself told of the others is
+/// enough.
+const READ_WHOLE: usize = 3;
+/// More than two pages of an encyclopedia only make it slow.
+const OF_AN_ENCYCLOPEDIA: usize = 2;
+/// An answer of more letters than this explains something.
+const LONG: usize = 700;
+
+/// One page that was found, with the part of it that is about the question.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct OnAPage {
+    pub(super) title: String,
+    pub(super) address: String,
+    pub(super) text: String,
+}
+
+impl OnAPage {
+    fn host(&self) -> String {
+        let host = web_page::host_of(&self.address).unwrap_or_default();
+        match web_page::is_this_computer(&self.address) {
+            // A copy here is still the same encyclopedia.
+            true => "wikipedia.org".into(),
+            false => host.trim_start_matches("www.").to_string(),
+        }
+    }
+
+    fn as_a_line(&self) -> FromWhere {
+        FromWhere {
+            host: self.host(),
+            title: self.title.clone(),
+            address: self.address.clone(),
+        }
+    }
+}
+
+/// What a look brought, and what stood in its way.
+#[derive(Default)]
+pub(super) struct Brought {
+    pub(super) pages: Vec<OnAPage>,
+    pub(super) trouble: Option<Reply>,
+}
+
+pub(super) fn inputs() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "question": { "type": "string", "description": t!("from_pages.the_question") },
+            "search": { "type": "string", "description": t!("from_pages.the_search") },
+        },
+        "required": ["question"],
+    })
+}
+
+/// Whether something in these words is nobody's business out there. `typed` is
+/// what they wrote themselves.
+pub(super) fn stays_here(question: &str, typed: &str, theirs: &[String]) -> bool {
+    let words: Vec<&str> = question
+        .split_whitespace()
+        .map(|w| w.trim_matches(['?', '!', ',', ';', '"', '(', ')', '\u{201c}', '\u{201d}']))
+        .map(|w| w.trim_end_matches('.'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    // "My Way" is a song, and "my" is somebody.
+    let own = ["my", "mine", "our", "ours"];
+    if words.iter().any(|w| own.contains(w)) || words.iter().any(|w| is_secret(w)) {
+        return true;
+    }
+    let bare = |w: &str| {
+        w.trim_end_matches("'s")
+            .trim_end_matches("\u{2019}s")
+            .to_lowercase()
+    };
+    let is_theirs = |w: &str| theirs.iter().any(|own| bare(own) == bare(w));
+    let typed: Vec<String> = typed.split_whitespace().map(bare).collect();
+    words.iter().enumerate().any(|(at, w)| {
+        // Somebody else can have that name in front, when they said so.
+        let another = words.get(at + 1).is_some_and(|next| {
+            !w.ends_with('s')
+                && next.starts_with(char::is_uppercase)
+                && !is_theirs(next)
+                && typed.contains(&bare(w))
+        });
+        is_theirs(w) && !another
+    })
+}
+
+/// An address, a place on a disk, a computer or a long number.
+fn is_secret(word: &str) -> bool {
+    let digits = word.chars().filter(char::is_ascii_digit).count();
+    let port = word.rsplit_once(':').is_some_and(|(host, port)| {
+        !port.is_empty()
+            && port.chars().all(|c| c.is_ascii_digit())
+            && host.chars().any(|c| !c.is_ascii_digit())
+    });
+    let parts: Vec<&str> = word.split('.').collect();
+    let only_numbers = word.chars().all(|c| c.is_ascii_digit() || c == '.');
+    let known_end = ["com", "org", "net", "edu", "gov", "io", "ai", "js", "tv"];
+    let a_file = parts.len() > 1
+        && !only_numbers
+        && parts.iter().all(|p| p.len() > 1)
+        && !parts.last().is_some_and(|end| known_end.contains(end));
+    word.contains(['@', '\\', '~'])
+        || word.starts_with('/')
+        || word.matches('/').count() > 1
+        || word.contains("::")
+        || port
+        || a_file
+        || only_numbers && parts.len() == 4
+        || digits > 6 && !word.contains(',')
+}
+
+/// The numbers of pages in square brackets, and the text without them.
+pub(super) fn cited(text: &str, pages: usize) -> (String, Vec<usize>) {
+    let mut out = String::with_capacity(text.len());
+    let mut found: Vec<usize> = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(['[', '\u{3010}']) {
+        let open = rest[at..].chars().next().map_or(1, char::len_utf8);
+        let inside = &rest[at + open..];
+        let end = inside.find([']', '\u{3011}']);
+        let numbers = end.and_then(|end| {
+            let all: Option<Vec<usize>> = inside[..end]
+                .split([',', ' ', ';'])
+                .filter(|one| !one.is_empty())
+                .map(|one| one.trim_start_matches('^').parse().ok())
+                .collect();
+            let close = inside[end..].chars().next().map_or(1, char::len_utf8);
+            all.filter(|all| !all.is_empty() && all.iter().all(|n| (1..=pages).contains(n)))
+                .map(|all| (all, end + close))
+        });
+        let Some((numbers, end)) = numbers else {
+            out.push_str(&rest[..at + open]);
+            rest = inside;
+            continue;
+        };
+        out.push_str(rest[..at].trim_end_matches(' '));
+        for number in numbers {
+            if !found.contains(&(number - 1)) {
+                found.push(number - 1);
+            }
+        }
+        rest = &inside[end..];
+        // "[1](https://...)"
+        if let Some(link) = rest.strip_prefix("(http") {
+            rest = link.split_once(')').map_or("", |(_, after)| after);
+        }
+        let ends = ['.', ',', ';', ':', '!', '?', ')', '\n', ' ', '[', '\u{3010}'];
+        if !rest.is_empty() && !rest.starts_with(ends) {
+            out.push(' ');
+        }
+    }
+    out.push_str(rest);
+    // What was only a list of them says nothing without its numbers.
+    let empty = |line: &str| {
+        let bare = line.trim().trim_matches(['*', ':', '-', '_', '(', ')', ' ']);
+        let bare = bare.to_lowercase();
+        !line.trim().is_empty() && ["source", "sources", ""].contains(&bare.as_str())
+    };
+    let had_some = !found.is_empty();
+    let lines: Vec<&str> = out
+        .lines()
+        .filter(|line| !had_some || !empty(line) || line.trim() == "---")
+        .collect();
+    (lines.join("\n").trim().to_string(), found)
+}
+
+/// Names and figures in an answer that nobody has said so far.
+fn has_something_new(answer: &str, known: &str) -> bool {
+    let words = |text: &str| -> std::collections::BTreeSet<String> {
+        text.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let known = words(known);
+    super::claims::sentences(answer).iter().any(|sentence| {
+        let all = sentence
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty());
+        all.enumerate().any(|(at, w)| {
+            let low = w.to_lowercase();
+            let is_name = w.starts_with(char::is_uppercase)
+                && w.chars().count() > 2
+                && (at > 0 || !super::stays_here::is_an_ordinary_word(&low));
+            let is_number = w.starts_with(|c: char| c.is_ascii_digit());
+            (is_name || is_number) && !known.contains(&low)
+        })
+    })
+}
+
+impl Assistant {
+    /// The skill. What pages say goes back to whoever asked for it.
+    pub(super) fn look_on_the_web(&mut self, _: &mut Session, input: &Value) -> Ran {
+        let question = text_in(input, "question").or_else(|_| text_in(input, "words"))?;
+        let typed = self.was_read.clone().unwrap_or_default();
+        if !self.may_go_out(&question, &typed) {
+            return Err(t!("from_pages.leave_them_out").to_string());
+        }
+        let search = text_in(input, "search").ok();
+        let search = search.filter(|words| self.may_go_out(words, &typed));
+        if self.settings.web.look_up == LookUp::Ask {
+            return Ok(Found {
+                asks: Some(Box::new(self.ask_before_looking(&question))),
+                ..Found::default()
+            });
+        }
+        let brought = self.gather(&question, search.as_deref(), &mut |_| {});
+        // Somebody out there wrote it, and it stays in front of the model.
+        if let Some(job) = &mut self.open_job {
+            job.reads_a_text();
+        }
+        let offers = brought.trouble.as_ref().map(|t| t.choices.clone());
+        let trouble = brought.trouble.map(|trouble| trouble.text);
+        if brought.pages.is_empty() {
+            self.looked_in_vain = true;
+            return match trouble {
+                Some(why) => Ok(Found {
+                    offers: offers.unwrap_or_default(),
+                    ..Found::facts(t!("from_pages.cant", why = why))
+                }),
+                None => Ok(Found::facts(t!("from_pages.nothing", question = question))),
+            };
+        }
+        let first = self.on_pages.len();
+        let mut facts = as_read(&question, &brought.pages, first);
+        facts.push_str(t!("from_pages.how_to_use"));
+        if let Some(why) = trouble {
+            facts.push_str(&t!("from_pages.also", why = why));
+        }
+        self.on_pages.extend(brought.pages);
+        Ok(Found {
+            offers: offers.unwrap_or_default(),
+            ..Found::facts(facts)
+        })
+    }
+
+    fn may_go_out(&self, words: &str, typed: &str) -> bool {
+        // What he knows about them goes nowhere, unless they just wrote it.
+        let of_theirs = self.learned.is_said_in(words) && !self.learned.is_said_in(typed);
+        !of_theirs && !stays_here(words, typed, &self.their_words())
+    }
+
+    /// The words are shown, and nothing goes out before a yes.
+    fn ask_before_looking(&mut self, question: &str) -> Reply {
+        let source = match self.searches_the_web() {
+            true => self.web_in_words(),
+            false => self.source(),
+        };
+        self.to_look_up = Some(Wanted::just(question));
+        let says = t!("looked_up.i_can_look", source = source, words = question);
+        Reply::ask_back(says)
+            .choice(
+                t!("looked_up.look_it_up"),
+                ["look up \"", question, "\""].concat(),
+            )
+            .choice(
+                t!("looked_up.always"),
+                "always look things up without asking me",
+            )
+    }
+
+    /// The web first where there is a key for it, and the encyclopedia where
+    /// there is none, or where the web had nothing.
+    pub(super) fn gather(
+        &mut self,
+        question: &str,
+        search: Option<&str>,
+        progress: OnProgress,
+    ) -> Brought {
+        progress(Progress::Doing(t!("tools.looking_it_up").into()));
+        let room = match self.has_tools() && !self.has_tools_here() {
+            true => ROOM_THERE,
+            false => ROOM_HERE,
+        };
+        let mut trouble = None;
+        match self.hits_on_the_web(question) {
+            Some(Ok(hits)) if !hits.is_empty() => {
+                return Brought {
+                    pages: read_them(question, &hits, room, &self.reads_a_page()),
+                    trouble: None,
+                };
+            }
+            Some(Err(why)) => trouble = Some(why),
+            _ => {}
+        }
+        let plain = looked_up::words_for(question, &[]);
+        let plain = plain.unwrap_or_else(|| question.to_string());
+        let mut searches: Vec<String> = search.map(str::to_string).into_iter().collect();
+        searches.push(plain);
+        searches.dedup();
+        match self.in_the_encyclopedia(question, &searches, room) {
+            Ok(pages) => Brought { pages, trouble },
+            Err(why) => Brought {
+                // What was read before is better than nothing, with its date.
+                pages: self.read_before(question).into_iter().collect(),
+                trouble: trouble.or(Some(why)),
+            },
+        }
+    }
+
+    /// The words of a page out there. Nothing in this house, and no paper that
+    /// takes long to read.
+    fn reads_a_page(&self) -> impl Fn(&str) -> Option<String> + Sync {
+        let may = self.parts.reads_pages;
+        move |address| {
+            if !may || !web_page::is_out_there(address) || address.ends_with(".pdf") {
+                return None;
+            }
+            let got = web_page::get_within(address, &[], Follow::Anywhere, MOST_BYTES, FOR_A_PAGE);
+            read_page::words_on(&got.ok()?).ok().map(|read| read.text)
+        }
+    }
+
+    /// For tests: whether pages of the web are read whole.
+    pub fn reads_pages(&mut self, may: bool) {
+        self.parts.reads_pages = may;
+    }
+
+    fn in_the_encyclopedia(
+        &self,
+        question: &str,
+        searches: &[String],
+        room: usize,
+    ) -> Result<Vec<OnAPage>, Reply> {
+        let site = self.site();
+        let mut titles: Vec<String> = Vec::new();
+        let mut each = Vec::new();
+        for words in searches {
+            let hits = web_page::patiently(
+                &site,
+                || {},
+                || encyclopedia::search(&site, words, FOR_A_PAGE * 2),
+            );
+            match hits {
+                Ok(hits) => each.push(looked_up::likeliest(&hits, question)),
+                Err(_) if each.iter().any(|hits: &Vec<_>| !hits.is_empty()) => break,
+                Err(trouble) => return Err(self.no_encyclopedia(&trouble)),
+            }
+        }
+        for place in 0..each.iter().map(Vec::len).max().unwrap_or(0) {
+            for hit in each.iter().filter_map(|hits| hits.get(place)) {
+                if !titles.contains(&hit.title) {
+                    titles.push(hit.title.clone());
+                }
+            }
+        }
+        // Some only list what else has that name, so a few more are read.
+        titles.truncate(OF_AN_ENCYCLOPEDIA + 2);
+        let read = at_once(&titles, |title| {
+            encyclopedia::read(&site, title, FOR_A_PAGE * 2)
+                .ok()
+                .flatten()
+        });
+        let words = carrying(question);
+        let pages: Vec<Page> = read
+            .into_iter()
+            .flatten()
+            .filter(|page| !page.only_lists_names())
+            .take(OF_AN_ENCYCLOPEDIA)
+            .collect();
+        let each = room / pages.len().max(1);
+        Ok(pages
+            .into_iter()
+            .map(|page| OnAPage {
+                text: page.about(&words, each),
+                title: page.title,
+                address: page.address,
+            })
+            .collect())
+    }
+
+    /// Asked for in so many words, or let through with a press.
+    pub(super) fn look_it_up(&mut self, wanted: &Wanted, progress: OnProgress) -> Reply {
+        let question = wanted.question().to_string();
+        let mut words = question.clone();
+        // One more try with other words, and never a third one.
+        for last in [false, true] {
+            let brought = self.gather(&words, None, progress);
+            if brought.pages.is_empty() {
+                if let Some(trouble) = brought.trouble {
+                    return trouble;
+                }
+                break;
+            }
+            match self.told_by(&question, &brought.pages, progress) {
+                Told::Said(reply) => return reply,
+                Told::NotThere(other) => match other {
+                    Some(other) if !last && self.may_go_out(&other, &question) => words = other,
+                    _ => break,
+                },
+            }
+        }
+        self.found_nothing(&question)
+    }
+
+    /// "Search the web for the price of gold", for whoever brought a key.
+    /// Without one the browser searches, as it did.
+    pub(super) fn told_from_the_web(
+        &mut self,
+        words: &str,
+        progress: OnProgress,
+    ) -> Option<Reply> {
+        if !self.searches_the_web() || stays_here(words, words, &self.their_words()) {
+            return None;
+        }
+        let told = self.look_it_up(&Wanted::just(words), progress);
+        let browser = ["google ", words].concat();
+        let found = !told.from_where.is_empty();
+        Some(told.choice_if(found, t!("web_search.in_the_browser"), browser))
+    }
+
+    /// The answer to one question out of these, and nothing else.
+    fn told_by(&mut self, question: &str, pages: &[OnAPage], progress: OnProgress) -> Told {
+        let now = chrono::Local::now().format("%B %-d, %Y").to_string();
+        let read = as_read(question, pages, 0);
+        let whole = Question {
+            task: Task::Explain,
+            messages: vec![
+                LlmChatMessage::new("system", t!("from_pages.only_from_these")),
+                LlmChatMessage::new("user", t!("from_pages.now", now = now, read = read)),
+            ],
+            max_tokens: Some(500),
+            ..Question::with(Carries::OnlyTheirWords)
+        };
+        progress(Progress::Doing(t!("tools.looking_it_up").into()));
+        let said = match self.brain.ask_once(&whole, false, &mut |_| {}) {
+            Ok(said) => said,
+            // Nobody is there to read it, so the first page speaks for itself.
+            Err(_) => {
+                let own = looked_up::in_its_own_words(&pages[0].text, &carrying(question));
+                return Told::Said(self.with_its_pages(Reply::say(own), question, &pages[..1]));
+            }
+        };
+        if let Some(other) = said.text.trim().strip_prefix("NOTHING") {
+            let other = other.trim_matches([':', '.', ' ', '\n', '"']);
+            return Told::NotThere((!other.is_empty()).then(|| other.to_string()));
+        }
+        let reply = Reply {
+            source: said.source,
+            took_ms: said.took_ms,
+            ..Reply::say(said.text)
+        };
+        Told::Said(self.with_its_pages(reply, question, pages))
+    }
+
+    /// Takes the numbers out of an answer and puts the pages under it.
+    pub(super) fn with_its_pages(
+        &mut self,
+        mut reply: Reply,
+        question: &str,
+        pages: &[OnAPage],
+    ) -> Reply {
+        let (says, mut from) = cited(&reply.text, pages.len());
+        if from.is_empty() && !admits_it(&says) {
+            // It forgot to say so, and the names and figures are on one of them.
+            let there = |page: &OnAPage| {
+                let all = [page.title.as_str(), &page.text].join(" ");
+                has_something_new(&says, question) && is_said_in(&says, &all, question)
+            };
+            from.extend(pages.iter().position(there));
+        }
+        reply.text = says;
+        let mut seen: Vec<String> = Vec::new();
+        for page in from.iter().filter_map(|at| pages.get(*at)) {
+            if !seen.contains(&page.address) {
+                seen.push(page.address.clone());
+                reply.from_where.push(page.as_a_line());
+            }
+        }
+        if let Some(first) = from.first().and_then(|at| pages.get(*at)) {
+            self.keep_what_was_read(question, &reply.text, first);
+        }
+        reply.for_anyone()
+    }
+
+    fn keep_what_was_read(&mut self, question: &str, answer: &str, page: &OnAPage) {
+        // What a search of the web brought isn't kept, only that there was one:
+        // tomorrow it's another answer.
+        let of_the_encyclopedia = page.address.starts_with(&self.site());
+        if self.is_private() {
+            return;
+        }
+        self.keep_a_look(Kept {
+            question: question.trim().to_string(),
+            words: question.trim().to_string(),
+            answer: match of_the_encyclopedia {
+                true => answer.to_string(),
+                false => String::new(),
+            },
+            title: page.title.clone(),
+            address: page.address.clone(),
+            at: chrono::Local::now().timestamp(),
+        });
+    }
+
+    fn found_nothing(&self, question: &str) -> Reply {
+        self.other_ways_to_look(question, Reply::sorry(t!("from_pages.no_good_answer")))
+    }
+
+    /// Two buttons that say what they do.
+    fn other_ways_to_look(&self, question: &str, reply: Reply) -> Reply {
+        let asked = question.trim_end_matches(['?', '.', ' ']);
+        let reply = reply.choice(
+            t!("from_pages.open_a_search"),
+            ["google ", asked].concat(),
+        );
+        match self.settings.web.look_up != LookUp::Never && !self.searches_the_web() {
+            true => reply.choice(t!("web_search.set_it_up"), "add a web search key"),
+            false => reply,
+        }
+    }
+
+    /// The answer of the one with the skills, with where it is from.
+    pub(super) fn with_what_was_found(&mut self, reply: Reply, text: &str) -> Reply {
+        let pages = std::mem::take(&mut self.on_pages);
+        let in_vain = std::mem::take(&mut self.looked_in_vain);
+        if !reply.ok || pages.is_empty() && !in_vain {
+            return reply;
+        }
+        let reply = self.with_its_pages(reply, text, &pages);
+        match reply.from_where.is_empty() && reply.choices.is_empty() {
+            true => self.other_ways_to_look(text, reply),
+            false => reply,
+        }
+    }
+
+    /// An answer with names or figures in it that came out of nobody's page,
+    /// where there is a web to look them up in. Whoever wrote it is told so
+    /// once.
+    pub(super) fn could_be_looked_up(
+        &self,
+        answer: &str,
+        messages: &[LlmChatMessage],
+    ) -> Option<&'static str> {
+        if self.settings.web.look_up == LookUp::Never {
+            return None;
+        }
+        if admits_it(answer) {
+            return Some(t!("from_pages.look_it_up_then"));
+        }
+        if !self.searches_the_web() || answer.len() > LONG || answer.contains("```") {
+            return None;
+        }
+        let known: Vec<&str> = messages.iter().map(|m| m.content.as_str()).collect();
+        has_something_new(answer, &known.join(" ")).then(|| t!("from_pages.is_that_so"))
+    }
+}
+
+enum Told {
+    Said(Reply),
+    /// And what else could be searched for.
+    NotThere(Option<String>),
+}
+
+/// All of them at the same time, each in its place.
+fn at_once<T: Sync, R: Send>(all: &[T], get: impl Fn(&T) -> Option<R> + Sync) -> Vec<Option<R>> {
+    std::thread::scope(|scope| {
+        let get = &get;
+        let each: Vec<_> = all.iter().map(|one| scope.spawn(move || get(one))).collect();
+        each.into_iter()
+            .map(|one| one.join().unwrap_or_default())
+            .collect()
+    })
+}
+
+/// What the search told of each page, and the first few read whole for the
+/// parts that it left out.
+fn read_them(
+    question: &str,
+    hits: &[Hit],
+    room: usize,
+    reads: &(impl Fn(&str) -> Option<String> + Sync),
+) -> Vec<OnAPage> {
+    let words = carrying(question);
+    let few = &hits[..hits.len().min(READ_WHOLE)];
+    let whole = at_once(few, |hit| reads(&hit.address));
+    // Half of it for what the search chose, and half for the pages.
+    let short = room / 2 / hits.len().max(1);
+    let read = whole.iter().flatten().count();
+    let long = room / 2 / read.max(1);
+    let mut pages = Vec::new();
+    for (at, hit) in hits.iter().enumerate() {
+        let mut text = shorten(hit.about.trim(), short);
+        if let Some(whole) = whole.get(at).and_then(Option::as_ref) {
+            let page = Page {
+                title: hit.title.clone(),
+                text: whole.clone(),
+                ..Page::default()
+            };
+            text.push('\n');
+            text.push_str(&page.about(&words, long));
+        }
+        pages.push(OnAPage {
+            title: hit.title.clone(),
+            address: hit.address.clone(),
+            text: text.trim().to_string(),
+        });
+    }
+    pages.retain(|page| !page.text.is_empty());
+    pages
+}
+
+/// Pages the way a model gets to read them, counted on from the last ones.
+fn as_read(question: &str, pages: &[OnAPage], from: usize) -> String {
+    let each: Vec<String> = pages
+        .iter()
+        .enumerate()
+        .map(|(at, page)| {
+            let number = (from + at + 1).to_string();
+            let head = ["[", &number, "] ", &page.title, " (", &page.host(), ")"].concat();
+            [head, page.text.clone()].join("\n")
+        })
+        .collect();
+    t!(
+        "from_pages.they_say",
+        question = question,
+        pages = each.join("\n\n")
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_of_pages_come_out_of_an_answer() {
+        for (says, left, from) in [
+            ("Vell makes the most [2].", "Vell makes the most.", &[1][..]),
+            (
+                "It's 42 [1][3], as of 2024 [1, 2]!",
+                "It's 42, as of 2024!",
+                &[0, 2, 1],
+            ),
+            ("It is 7 [1](https://a.org/b).", "It is 7.", &[0]),
+            ("Tall \u{3010}2\u{3011} and old", "Tall and old", &[1]),
+            ("So it is.\n\nSources: [1], [2]", "So it is.", &[0, 1]),
+            // Not a page.
+            ("a[0] and [note] and [9]", "a[0] and [note] and [9]", &[]),
+        ] {
+            assert_eq!(cited(says, 3), (left.to_string(), from.to_vec()), "{says}");
+        }
+    }
+
+    #[test]
+    fn nothing_of_theirs_goes_out() {
+        let theirs = ["Rosa".to_string(), "Keller".to_string()];
+        let stays = |q: &str, typed: &str| stays_here(q, typed, &theirs);
+        for question in [
+            "What is the name of my neighbour's band?",
+            "What does Rosa Keller do?",
+            "Who is Rosa's favorite singer?",
+            "What stands in ~/Documents/plan.txt?",
+            "What is plan.txt about?",
+            "Who called from 5551234567?",
+            "Who runs nas:8080?",
+            "Who is ann@example.com?",
+            "Where is 81.2.69.142?",
+        ] {
+            assert!(stays(question, question), "{question}");
+        }
+        for question in [
+            "Which US state produces the most beer?",
+            "Who sang \"My Way\"?",
+            "What is new in Ubuntu 26.04.1?",
+            "How many people live in Oslo in 2026?",
+            "Is AC/DC on tour?",
+            "How much is 1,000,000 yen in dollars?",
+            "Who was Rosa Parks?",
+            "What happened in Oslo at 10:30?",
+        ] {
+            assert!(!stays(question, question), "{question}");
+        }
+        // Only he brought that name into it.
+        assert!(stays("Who was Rosa Parks?", "who was she"));
+    }
+
+    #[test]
+    fn a_page_tells_more_than_the_search_did() {
+        let hit = |title: &str, address: &str, about: &str| Hit {
+            title: title.into(),
+            address: address.into(),
+            about: about.into(),
+        };
+        let hits = [
+            hit("Beer", "https://a.example/beer", "All about beer in Vell."),
+            hit("Wells", "https://b.example/", "Wells of Vell."),
+        ];
+        let reads = |address: &str| {
+            let filler = "Something else that stands on this page as well.\n".repeat(400);
+            let page = [&filler, "Harbor county makes the most beer, 14 barrels.\n", &filler];
+            address.contains("a.example").then(|| page.concat())
+        };
+        let pages = read_them("Which county makes the most beer?", &hits, 3000, &reads);
+        assert_eq!(pages.len(), 2);
+        assert!(pages[0].text.contains("14 barrels"), "{}", pages[0].text);
+        assert!(pages[0].text.len() < 3000);
+        assert_eq!(pages[1].text, "Wells of Vell.");
+        let read = as_read("beer?", &pages, 2);
+        assert!(read.contains("[3] Beer (a.example)\nAll about beer"), "{read}");
+    }
+
+    #[test]
+    fn something_new_is_a_name_or_a_figure() {
+        let known = "which state makes the most beer";
+        for says in [
+            "California makes the most beer.",
+            "It's Vell.",
+            "They won 24 to 3.",
+        ] {
+            assert!(has_something_new(says, known), "{says}");
+        }
+        for says in ["Sure, that sounds good.", "The state makes the most beer."] {
+            assert!(!has_something_new(says, known), "{says}");
+        }
+    }
+}
