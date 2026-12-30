@@ -51,6 +51,10 @@ pub(super) fn exactly(text: &str) -> Option<Intent> {
         let command = command.trim();
         return (!command.is_empty()).then(|| Intent::Command(command.to_string()));
     }
+    // In quotes it is word for word that, also where it ends with "now".
+    if let Some(words) = forgets_in_quotes(text) {
+        return Some(Intent::Forget(words.to_string()));
+    }
     let said = Said::new(text);
     if said.is_empty() {
         return None;
@@ -59,6 +63,14 @@ pub(super) fn exactly(text: &str) -> Option<Intent> {
         return Some(Intent::Command(text.to_string()));
     }
     recognise(&said)
+}
+
+/// `forget "tea time"`, as the button under a list of phrases says it.
+fn forgets_in_quotes(text: &str) -> Option<&str> {
+    let (verb, rest) = text.split_once(' ')?;
+    let words = rest.trim().strip_prefix('"')?.strip_suffix('"')?.trim();
+    let is_it = verb.eq_ignore_ascii_case("forget") && !words.is_empty() && !words.contains('"');
+    is_it.then_some(words)
 }
 
 fn recognise(said: &Said) -> Option<Intent> {
@@ -3473,6 +3485,8 @@ mod tests {
         );
         assert_eq!(u("what do you know about me?"), Some(Intent::WhatYouKnow));
         assert_eq!(u("forget my name"), Some(Intent::Forget("name".into())));
+        let whole = Some(Intent::Forget("kettle now".into()));
+        assert_eq!(u("forget \"kettle now\""), whole);
         assert_eq!(
             u("forget everything you know about me"),
             Some(Intent::Forget(String::new()))

@@ -16,11 +16,23 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+pub(crate) mod start;
+pub(crate) use start::list;
+
 /// The tables as they are here. A step for every number, in `move_on`.
-const FORMAT: i64 = 1;
+const FORMAT: i64 = 2;
 /// How a deed is written down. An order is only good for as long as it is
 /// still an order here, and that is checked when it is used.
 const DEED: i64 = 1;
+
+/// What came out of the list of phrases that everybody starts with, see
+/// `start.rs`.
+const OF_THE_START: &str = "
+    CREATE TABLE IF NOT EXISTS learned_start (
+        tidy TEXT PRIMARY KEY,
+        meant TEXT NOT NULL
+    ) WITHOUT ROWID;
+";
 
 const TABLES: &str = "
     CREATE TABLE IF NOT EXISTS learned_ways (
@@ -94,6 +106,8 @@ pub enum How {
     Undone,
     /// He asked, and they went on with something else.
     PassedOver,
+    /// Nobody said it. It is what everybody starts with.
+    Start,
 }
 
 impl How {
@@ -106,6 +120,7 @@ impl How {
             Self::No => "no",
             Self::Undone => "undone",
             Self::PassedOver => "passed over",
+            Self::Start => "start",
         }
     }
 
@@ -117,6 +132,7 @@ impl How {
             Self::No,
             Self::Undone,
             Self::PassedOver,
+            Self::Start,
         ]
         .into_iter()
         .find(|how| how.key() == key)
@@ -205,7 +221,11 @@ pub struct Ways {
 impl Ways {
     pub fn at(file: &Path) -> Result<Self, String> {
         let ways = Self { file: file.into() };
-        ways.open().and_then(|db| move_on(&db)).map_err(text)?;
+        let begin = |mut db: Connection| {
+            move_on(&db)?;
+            start::fill(&mut db)
+        };
+        ways.open().and_then(begin).map_err(text)?;
         Ok(ways)
     }
 
@@ -220,7 +240,12 @@ impl Ways {
 
     /// What these very words stand for.
     pub fn exactly(&self, said: &str) -> Option<Way> {
-        let db = self.open().ok()?;
+        let mut db = self.open().ok()?;
+        // Somebody cleared it all from outside, and this goes on.
+        let begun = "SELECT EXISTS (SELECT 1 FROM learned_start)";
+        if matches!(db.query_row(begun, [], |row| row.get(0)), Ok(false)) {
+            start::fill(&mut db).ok()?;
+        }
         let ask = format!("SELECT {COLUMNS} FROM learned_ways WHERE tidy = ?1 AND works = 1");
         db.query_row(&ask, [tidy(said)], way).optional().ok()?
     }
@@ -283,15 +308,16 @@ impl Ways {
         find().unwrap_or_default()
     }
 
-    /// All of them, the one that was used last first. `like` picks those with
-    /// these letters in them.
+    /// All that is theirs, the one that was used last first. `like` picks those
+    /// with these letters in them.
     pub fn all(&self, like: &str, from: usize, most: usize) -> Vec<Way> {
         let find = || -> rusqlite::Result<Vec<Way>> {
             let db = self.open()?;
             let mut ask = db.prepare(&format!(
                 "SELECT {COLUMNS} FROM learned_ways
-                 WHERE ?1 = '' OR instr(tidy, ?1) > 0 OR instr(lower(meant), ?1) > 0
-                 ORDER BY last_ms DESC, id DESC LIMIT ?2 OFFSET ?3"
+                 WHERE {} AND (?1 = '' OR instr(tidy, ?1) > 0 OR instr(lower(meant), ?1) > 0)
+                 ORDER BY last_ms DESC, id DESC LIMIT ?2 OFFSET ?3",
+                start::NOT_THEIRS
             ))?;
             let found = ask.query_map(params![tidy(like), most as i64, from as i64], way)?;
             found.collect()
@@ -299,8 +325,25 @@ impl Ways {
         find().unwrap_or_default()
     }
 
+    /// Those that everybody starts with, as they are now, in the order of the
+    /// list.
+    pub fn all_from_the_start(&self) -> Vec<Way> {
+        let find = || -> rusqlite::Result<Vec<Way>> {
+            let ask = format!("SELECT {COLUMNS} FROM learned_ways WHERE how = 'start' ORDER BY id");
+            let db = self.open()?;
+            let mut ask = db.prepare(&ask)?;
+            let found = ask.query_map([], way)?;
+            found.collect()
+        };
+        find().unwrap_or_default()
+    }
+
+    /// How many are theirs.
     pub fn count(&self) -> usize {
-        let count = "SELECT count(*) FROM learned_ways";
+        let count = &format!(
+            "SELECT count(*) FROM learned_ways WHERE {}",
+            start::NOT_THEIRS
+        );
         let count = self
             .open()
             .and_then(|db| db.query_row(count, [], |r| r.get::<_, i64>(0)));
@@ -348,11 +391,16 @@ impl Ways {
                 "learned_words",
                 "learned_near",
                 "learned_questions",
+                "learned_start",
             ] {
                 all.execute(&format!("DELETE FROM {table}"), [])?;
             }
-            let gone = all.execute("DELETE FROM learned_ways", [])?;
+            let theirs = format!("DELETE FROM learned_ways WHERE {}", start::NOT_THEIRS);
+            let gone = all.execute(&theirs, [])?;
+            all.execute("DELETE FROM learned_ways", [])?;
             all.commit()?;
+            // As on the first day, and then there was a list too.
+            start::fill(&mut db)?;
             Ok(gone)
         };
         forget().map_err(text)
@@ -390,6 +438,9 @@ fn move_on(db: &Connection) -> rusqlite::Result<()> {
     let format: i64 = db.query_row("SELECT format FROM learned_format", [], |r| r.get(0))?;
     if format < 1 {
         db.execute_batch(&["BEGIN;", TABLES, OF_OLDER_ONES, "COMMIT;"].concat())?;
+    }
+    if format < 2 {
+        db.execute_batch(OF_THE_START)?;
     }
     if format < FORMAT {
         db.execute("UPDATE learned_format SET format = ?1", [FORMAT])?;

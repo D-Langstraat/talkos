@@ -6,6 +6,8 @@ use super::learned::Way;
 use super::menu::{self, Kind, Row, Section};
 use super::read_in::date_in_words;
 use super::reply::Reply;
+use super::shortcuts::{key, words_of};
+use crate::core::ways::How;
 use crate::t;
 
 /// The page with them.
@@ -34,7 +36,7 @@ fn line(way: &Way) -> Row {
         (true, false) => t!("how_you_talk.as_he_says_it").to_string(),
         (false, _) => t!("how_you_talk.not_that", meant = way.meant),
     });
-    row.aside = Some(match way.used {
+    row.aside = (way.used > 0 || way.how != How::Start).then(|| match way.used {
         0 => t!("how_you_talk.since", day = date_in_words(day(way.since_ms))),
         used => t!("how_you_talk.used", count = used as usize),
     });
@@ -60,7 +62,7 @@ impl Assistant {
         let ways = self.learned.ways_from(0, ON_THE_PAGE);
         let told = (!told.is_empty()).then(|| menu::section(t!("how_you_talk.told"), told));
         if ways.is_empty() {
-            return told.into_iter().collect();
+            return told.into_iter().chain(self.what_he_came_with()).collect();
         }
         let all = menu::row(
             "",
@@ -79,7 +81,22 @@ impl Assistant {
             ));
         }
         sections.push(menu::section("", vec![all]));
+        sections.extend(self.what_he_came_with());
         sections
+    }
+
+    /// What everybody starts with, one line for each order. What they told him
+    /// themselves for the same words stands above and goes first.
+    fn what_he_came_with(&self) -> Option<Section> {
+        let theirs: Vec<String> = self.shortcuts().iter().map(|t| key(words_of(t))).collect();
+        let (mut ways, changed) = self.learned.from_the_start();
+        ways.retain(|way| !theirs.contains(&key(&way.said)));
+        let mut rows: Vec<Row> = ways.iter().map(line).collect();
+        if changed {
+            let button = [(t!("how_you_talk.put_back"), super::meant::START_OVER)];
+            rows.push(menu::row("", Kind::Acts, &button, None));
+        }
+        (!rows.is_empty()).then(|| menu::section(t!("how_you_talk.from_the_start"), rows))
     }
 
     pub(super) fn forget_one_phrase(&mut self, id: i64) -> Reply {

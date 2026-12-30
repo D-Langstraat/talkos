@@ -88,6 +88,8 @@ pub const ALL: [Bin; 10] = [
             "learned_near",
             "learned_questions",
             "learned_format",
+            // Comes back by itself, as on the first day.
+            "learned_start",
         ],
         ..NOTHING
     },
@@ -226,7 +228,12 @@ fn rows(db: &Connection, table: &str) -> rusqlite::Result<usize> {
     if !has_table(db, table)? {
         return Ok(0);
     }
-    let count = format!("SELECT count(*) FROM {table}");
+    // What everybody starts with is nothing of theirs.
+    let count = match table {
+        "learned_start" => return Ok(0),
+        "learned_ways" => "SELECT count(*) FROM learned_ways WHERE how != 'start'".to_string(),
+        _ => format!("SELECT count(*) FROM {table}"),
+    };
     let count: i64 = db.query_row(&count, [], |row| row.get(0))?;
     Ok(usize::try_from(count).unwrap_or_default())
 }

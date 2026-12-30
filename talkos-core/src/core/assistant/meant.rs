@@ -9,6 +9,7 @@
 use super::again;
 use super::did_that;
 use super::engine::{confirmation, is_known_exactly, Assistant, Confirmation};
+use super::front;
 use super::instead::{self, Instead};
 use super::intent::{FileChange, Intent};
 use super::my_data;
@@ -23,19 +24,35 @@ use super::settings;
 use super::slips;
 use super::understand::{exactly, understand as built_in};
 use super::whereis;
-use crate::core::desktop::apps::{self, Found};
+use crate::core::desktop::apps::{self, App, Found};
 use crate::core::files::find::{self, Query};
 use crate::core::paths;
 use crate::core::theme::Theme;
 use crate::core::ways::How;
 use crate::t;
+use std::collections::HashSet;
+use std::sync::OnceLock;
 
 pub(super) const SHOW_WAYS: &str = "show how i say things";
 pub(super) const FORGET_WAYS: &str = "forget how i say things";
 
-/// What I picked up of how they talk: to see it, or, when true, to forget it.
-pub(super) fn about_ways(text: &str) -> Option<bool> {
+pub(super) const START_OVER: &str = "put back the phrases you came with";
+
+/// What they want with the phrases that he knows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Phrases {
+    /// To see what I picked up of how they talk.
+    Show,
+    Forget,
+    /// Those that everybody starts with, as they came.
+    PutBack,
+}
+
+pub(super) fn about_ways(text: &str) -> Option<Phrases> {
     let low = text.trim().to_lowercase();
+    if low == START_OVER {
+        return Some(Phrases::PutBack);
+    }
     let theirs = [
         "how i say things",
         "how i talk",
@@ -54,9 +71,9 @@ pub(super) fn about_ways(text: &str) -> Option<bool> {
             .any(|w| words.contains(&w))
     };
     if has(&["forget", "delete", "clear", "erase", "drop", "remove"]) {
-        return Some(true);
+        return Some(Phrases::Forget);
     }
-    has(&["show", "list", "what", "see", "learned", "know"]).then_some(false)
+    has(&["show", "list", "what", "see", "learned", "know"]).then_some(Phrases::Show)
 }
 
 /// Something new that a request started, and that a correction ends.
@@ -407,6 +424,72 @@ fn shows(request: &str) -> bool {
 /// Longer than this is a letter and not a way to say something.
 const LONGEST_KEPT: usize = 60;
 
+/// "Play something by them" became "play Blue Door by them" that day, and a
+/// folder got the name that came to his mind. Next time it may be another one,
+/// so a name or a number in the order that nobody said is no part of the wish.
+///
+/// What he calls things himself is something else: "make it quiet" is "mute the
+/// sound", every time.
+fn picks_one(said: &str, meant: &str, apps: &[App]) -> bool {
+    let words = |text: &str| -> Vec<String> {
+        let low = text.to_lowercase();
+        low.split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty() && !front::is_small(word))
+            .map(String::from)
+            .collect()
+    };
+    let has_digit = |word: &str| word.contains(|c: char| c.is_ascii_digit());
+    let said = words(said);
+    // Typed in a hurry, it is still the same word.
+    let is_said = |word: &String| {
+        said.iter().any(|one| {
+            let apart = match word.chars().count() {
+                0..=3 => 0,
+                4..=6 => 1,
+                _ => 2,
+            };
+            one == word || !has_digit(word) && crate::core::text::edit_distance(one, word) <= apart
+        })
+    };
+    let plays = meant.trim().to_lowercase().starts_with("play ");
+    // Of a file its name counts, and not where it lies or of what kind it is.
+    let file = meant
+        .rsplit_once('/')
+        .map(|(_, name)| name.trim_matches(['"', '\'']));
+    if let Some(name) = file.filter(|name| !name.is_empty()) {
+        let name = name.rsplit_once('.').map_or(name, |(name, _)| name);
+        return words(name).iter().any(|word| !is_said(word));
+    }
+    let ours = words_of_his_own();
+    let app = |word: &String| apps.iter().any(|app| words(&app.name).contains(word));
+    words(meant).iter().any(|word| {
+        let is_ours = if plays {
+            ["play", "music", "song", "songs", "random", "something"].contains(&word.as_str())
+        } else {
+            ours.contains(word) || app(word)
+        };
+        !is_said(word) && (has_digit(word) || !is_ours)
+    })
+}
+
+/// Every word that stands in an order of his own: the ones he starts with, one
+/// for each thing that he can do, and the names of the settings.
+fn words_of_his_own() -> &'static HashSet<String> {
+    static WORDS: OnceLock<HashSet<String>> = OnceLock::new();
+    WORDS.get_or_init(|| {
+        let start = crate::core::ways::list().flat_map(|(said, meant)| [said, meant]);
+        let can = super::abilities::requests();
+        let set = preferences::names();
+        let all = start.chain(can).map(str::to_lowercase);
+        let all = all.chain([set.to_lowercase()]);
+        all.flat_map(|line| {
+            let words = line.split(|c: char| !c.is_alphanumeric());
+            words.map(String::from).collect::<Vec<_>>()
+        })
+        .collect()
+    })
+}
+
 /// "On the 28th" is what "tomorrow" meant that day, and no other.
 fn only_that_day(said: &str, meant: &str) -> bool {
     const DAYS: &[&str] = &[
@@ -518,7 +601,9 @@ impl Assistant {
     /// Remember how they say this.
     pub(super) fn pick_up(&mut self, said: &str, meant: &str, how: How) {
         let short = said.split_whitespace().count() <= LONGEST_KEPT;
-        let useful = !only_that_day(said, meant);
+        let taught = matches!(how, How::Told | How::Corrected);
+        let picked = !taught && picks_one(said, meant, &(self.parts.apps)());
+        let useful = !only_that_day(said, meant) && !picked;
         let command = matches!(
             exactly(meant),
             Some(Intent::Command(_) | Intent::Several(_))
@@ -537,8 +622,14 @@ impl Assistant {
         if let Some(id) = super::how_they_talk::one_to_forget(text) {
             return Some(self.forget_one_phrase(id));
         }
-        let forgets = about_ways(text)?;
-        if !forgets {
+        let wants = about_ways(text)?;
+        if wants == Phrases::PutBack {
+            return Some(match self.learned.back_to_the_start() {
+                Ok(()) => Reply::say(t!("how_you_talk.as_they_came")),
+                Err(e) => Reply::sorry(t!("meant.i_couldnt_forget_that", e = e)),
+            });
+        }
+        if wants == Phrases::Show {
             let mut ways = self.shortcuts_in_words();
             ways.extend(self.learned.ways());
             ways.extend(self.titles_they_gave());
@@ -676,6 +767,36 @@ impl Assistant {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pick_of_that_day_is_no_part_of_the_wish() {
+        for (said, meant) in [
+            (
+                "play something by the harbor cats",
+                "play Blue Door by the Harbor Cats",
+            ),
+            ("put on a movie", "play The Long Pier"),
+            ("open my newest letter", "open ~/Documents/to-the-bank.txt"),
+            ("a bit louder", "set the volume to 65"),
+            ("whats it like out there", "weather in Bergen"),
+        ] {
+            assert!(picks_one(said, meant, &[]), "{said}");
+        }
+        for (said, meant) in [
+            ("play the harbr cats", "play the harbor cats"),
+            ("make it quiet", "mute the sound"),
+            ("lights out", "turn on dark mode"),
+            ("letters bigger pls", "make the text size bigger"),
+            ("volume 65", "set the volume to 65"),
+            ("put some music on", "play music"),
+            (
+                "open the shoping list",
+                "open ~/Documents/Trip/shopping list.txt",
+            ),
+        ] {
+            assert!(!picks_one(said, meant, &[]), "{said}");
+        }
+    }
 
     #[test]
     fn corrections_are_understood() {

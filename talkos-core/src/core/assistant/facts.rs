@@ -39,6 +39,30 @@ impl Fact {
         self.whose == other.whose && self.kind == other.kind
     }
 
+    /// Whether only one of the two can be so. "My horse is called Juno" and "my
+    /// horse is scared of umbrellas" are about the same thing and go together;
+    /// two favorite colors, two names or two places don't.
+    pub fn rules_out(&self, other: &Fact) -> bool {
+        const ONE_OF_A_KIND: &[&str] = &["home", "work", "occupation", "name", "from"];
+        const ONE_AT_A_TIME: &[&str] = &[
+            "name", "nickname", "color", "colour", "size", "number", "phone", "email", "address",
+            "age", "height", "weight", "goal", "title", "username",
+        ];
+        if !self.same_question(other) {
+            return false;
+        }
+        let kind = self.kind.as_str();
+        let last = kind.rsplit(' ').next().unwrap_or(kind);
+        let plain = ONE_OF_A_KIND.contains(&kind)
+            || self.is_fixed()
+            || ["plan for ", "favorite ", "favourite "]
+                .iter()
+                .any(|start| kind.starts_with(start))
+            || ONE_AT_A_TIME.contains(&last);
+        let sort = sort_of(&self.value);
+        plain || self.same_value(other) || sort != Sort::Other && sort == sort_of(&other.value)
+    }
+
     pub fn same_value(&self, other: &Fact) -> bool {
         self.value.eq_ignore_ascii_case(&other.value)
     }
@@ -147,6 +171,30 @@ impl Fact {
                 }
             }
         })
+    }
+}
+
+/// What a value tells: what something is called, where or when it is, or how
+/// much. All else can be true side by side.
+#[derive(PartialEq, Eq)]
+pub(super) enum Sort {
+    Name,
+    Place,
+    Number,
+    Other,
+}
+
+pub(super) fn sort_of(value: &str) -> Sort {
+    const PLACES: &[&str] = &[
+        "in", "on", "at", "under", "behind", "next", "beside", "near", "between", "above", "below",
+        "inside", "outside",
+    ];
+    let low = value.to_lowercase();
+    match low.split_whitespace().next().unwrap_or_default() {
+        "called" | "named" => Sort::Name,
+        first if PLACES.contains(&first) => Sort::Place,
+        first if first.starts_with(|c: char| c.is_ascii_digit()) => Sort::Number,
+        _ => Sort::Other,
     }
 }
 

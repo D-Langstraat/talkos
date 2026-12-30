@@ -30,12 +30,12 @@ fn the_same_words_are_found_and_nothing_else_is() {
 #[test]
 fn a_new_meaning_takes_the_place_of_the_old_one_and_he_knows_why() {
     let (_dir, ways) = new_ones();
-    let first = ways.learn(&new("browser", "open Firefox"), How::Done, true);
+    let first = ways.learn(&new("snorfle", "open Firefox"), How::Done, true);
     assert_eq!(first.unwrap(), None);
-    let then = ways.learn(&new("browser", "open Chromium"), How::Corrected, true);
+    let then = ways.learn(&new("snorfle", "open Chromium"), How::Corrected, true);
     assert_eq!(then.unwrap().as_deref(), Some("open Firefox"));
     assert_eq!(ways.count(), 1);
-    let way = ways.exactly("browser").unwrap();
+    let way = ways.exactly("snorfle").unwrap();
     let history = ways.history(way.id);
     let what: Vec<_> = history.iter().map(|e| (e.how, e.meant.as_str())).collect();
     assert_eq!(
@@ -187,4 +187,55 @@ fn years_of_it() {
         size / 1_000_000,
         filled.as_secs_f64()
     );
+}
+
+#[test]
+fn he_starts_with_a_list_and_what_they_did_to_it_stays() {
+    let (dir, ways) = new_ones();
+    let file = dir.path().join("memory.db");
+    let start = ways.exactly("Reboot!").unwrap();
+    assert_eq!((start.how, start.works), (How::Start, true));
+    // None of it was learned from them.
+    assert_eq!((ways.count(), ways.all("", 0, 9).len()), (0, 0));
+    assert_eq!(ways.from_the_start().0, ways.from_the_start().1);
+
+    ways.learn(&new("reboot", "restart to the bios"), How::Told, true)
+        .unwrap();
+    let gone = ways.exactly("full volume").unwrap();
+    ways.forget(&[gone.id]).unwrap();
+    // As after every start and every update.
+    let ways = Ways::at(&file).unwrap();
+    assert_eq!(ways.exactly("reboot").unwrap().meant, "restart to the bios");
+    assert!(ways.exactly("full volume").is_none());
+    assert_eq!(ways.count(), 1);
+
+    // A new version says it another way: that reaches only what nobody touched.
+    let old = "UPDATE learned_start SET meant = 'an old order' WHERE tidy IN ('reboot', 'mute')";
+    let row = "UPDATE learned_ways SET meant = 'an old order' WHERE tidy = 'mute'";
+    ways.open()
+        .unwrap()
+        .execute_batch(&[old, ";", row].concat())
+        .unwrap();
+    let ways = Ways::at(&file).unwrap();
+    assert_ne!(ways.exactly("mute").unwrap().meant, "an old order");
+    assert_eq!(ways.exactly("reboot").unwrap().meant, "restart to the bios");
+
+    ways.back_to_the_start().unwrap();
+    assert_eq!(ways.exactly("reboot").unwrap().meant, start.meant);
+    assert!(ways.exactly("full volume").is_some());
+}
+
+#[test]
+fn a_cleared_table_begins_again_with_the_list() {
+    let (_dir, ways) = new_ones();
+    ways.learn(&new("yeet the bar", "hide the dock"), How::Yes, true)
+        .unwrap();
+    for table in ["learned_ways", "learned_start", "learned_format"] {
+        ways.open()
+            .unwrap()
+            .execute(&["DELETE FROM ", table].concat(), [])
+            .unwrap();
+    }
+    assert!(ways.exactly("yeet the bar").is_none());
+    assert_eq!(ways.exactly("reboot").unwrap().how, How::Start);
 }

@@ -452,6 +452,12 @@ pub(super) fn words_of(todo: &Todo) -> &str {
     }
 }
 
+/// The words and what they do, on one line.
+pub(super) fn line_of(todo: &Todo) -> String {
+    let does = in_words(&todo.text);
+    t!("shortcuts.line", words = words_of(todo), does = does)
+}
+
 /// "Print good morning everyone" as a step: the words are what was asked for,
 /// and they are here already. `knows` tells whether it is an order for
 /// something else, like "show the weather".
@@ -755,16 +761,7 @@ impl Assistant {
     }
 
     pub(super) fn shortcuts_in_words(&self) -> Vec<String> {
-        self.shortcuts()
-            .iter()
-            .map(|todo| {
-                t!(
-                    "shortcuts.line",
-                    words = words_of(todo),
-                    does = in_words(&todo.text)
-                )
-            })
-            .collect()
+        self.shortcuts().iter().map(line_of).collect()
     }
 }
 

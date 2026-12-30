@@ -199,6 +199,33 @@ impl Lesson {
             })
     }
 
+    /// "The key is under the mat" and "the key is in the shed", or a size of 42
+    /// and one of 43. "My dog is called Rex" and "my dog is afraid of thunder"
+    /// go together, so both stay. Where that isn't plain, both stay as well:
+    /// one fact too many does less harm than one that is lost.
+    fn cant_both_be_true(a: &str, b: &str) -> bool {
+        let about = (Self::subject(a), Self::subject(b));
+        if !matches!(&about, (Some(a), Some(b)) if a == b) {
+            return false;
+        }
+        let value = |text: &str| {
+            let said = text.to_lowercase();
+            let after = ["is", "are", "was", "will be", "changed to", "moved to"]
+                .iter()
+                .filter_map(|verb| {
+                    let verb = format!(" {verb} ");
+                    said.find(&verb).map(|at| (at, at + verb.len()))
+                })
+                .min()
+                .map(|(_, after)| after)?;
+            Some(facts::sort_of(&said[after..]))
+        };
+        match (value(a), value(b)) {
+            (Some(a), Some(b)) => a != facts::Sort::Other && a == b,
+            _ => false,
+        }
+    }
+
     fn replaced_by(&self, new: &Lesson) -> bool {
         match (self, new) {
             (Lesson::CallMe(_), Lesson::CallMe(_)) | (Lesson::Brief(_), Lesson::Brief(_)) => true,
@@ -207,8 +234,7 @@ impl Lesson {
             (Lesson::NotThat { .. }, Lesson::NotThat { .. }) => self == new,
             (Lesson::Hush(a), Lesson::Hush(b)) => a == b,
             (Lesson::Note(a), Lesson::Note(b)) => {
-                let subjects = (Self::subject(a), Self::subject(b));
-                a.eq_ignore_ascii_case(b) || matches!(subjects, (Some(a), Some(b)) if a == b)
+                a.eq_ignore_ascii_case(b) || Self::cant_both_be_true(a, b)
             }
             _ => false,
         }
@@ -431,7 +457,7 @@ const MOST_IN_A_LIST: usize = 300;
 
 impl Lesson {
     /// What the words of such a lesson stand for.
-    fn is_a_way(&self) -> Option<&str> {
+    pub(super) fn is_a_way(&self) -> Option<&str> {
         match self {
             Lesson::Wants { meant, .. } => Some(meant),
             Lesson::NotThat { took_for, .. } => Some(took_for),
@@ -439,7 +465,7 @@ impl Lesson {
         }
     }
 
-    fn said(&self) -> &str {
+    pub(super) fn said(&self) -> &str {
         match self {
             Lesson::Wants { said, .. } | Lesson::NotThat { said, .. } => said,
             _ => "",
@@ -495,16 +521,33 @@ pub struct Learned {
     /// What their words stand for, in tables of its own. `None` when only
     /// what was told in a talk is looked at.
     ways: Option<Ways>,
+    /// Lines that another version wrote and this one can't read. They stay.
+    others: Vec<serde_json::Value>,
+    /// The list couldn't be read at all, so nothing is written over it.
+    is_closed: bool,
+}
+
+/// Each line for itself, so that one that can't be read costs no other.
+fn read_lines(text: &str) -> Option<(Vec<Kept>, Vec<serde_json::Value>)> {
+    let all: Vec<serde_json::Value> = serde_json::from_str(text).ok()?;
+    let (mut kept, mut others) = (Vec::new(), Vec::new());
+    for one in all {
+        match serde_json::from_value(one.clone()) {
+            Ok(line) => kept.push(line),
+            Err(_) => others.push(one),
+        }
+    }
+    Some((kept, others))
 }
 
 impl Learned {
     pub fn load(memory: &MemoryCache) -> Self {
-        let kept = memory
-            .get_value(KEY)
-            .ok()
-            .flatten()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default();
+        let read = match memory.get_value(KEY) {
+            Ok(text) => text.map_or(Some(Default::default()), |text| read_lines(&text)),
+            Err(_) => None,
+        };
+        let is_closed = read.is_none();
+        let (kept, others) = read.unwrap_or_default();
         let ways = match Ways::at(memory.path()) {
             Ok(ways) => Some(ways),
             Err(e) => {
@@ -512,7 +555,12 @@ impl Learned {
                 None
             }
         };
-        let mut learned = Self { kept, ways };
+        let mut learned = Self {
+            kept,
+            ways,
+            others,
+            is_closed,
+        };
         learned.move_the_ways(memory);
         // Notes from before facts were read, or by older rules.
         for kept in learned.kept.iter_mut().filter(|k| k.fact.is_none()) {
@@ -700,7 +748,7 @@ impl Learned {
         let clash = |k: &Kept| {
             k.ended.is_none()
                 && match (&k.fact, &kept.fact) {
-                    (Some(old), Some(new)) => old.same_question(new),
+                    (Some(old), Some(new)) => old.rules_out(new),
                     _ => k.lesson.replaced_by(&kept.lesson),
                 }
         };
@@ -752,66 +800,210 @@ impl Learned {
         Ok(result)
     }
 
-    /// Forget what matches the words, or everything when there are none.
-    /// Returns what was forgotten, with the versions it had replaced.
-    pub fn forget(&mut self, words: &str, memory: &MemoryCache) -> Result<Vec<Lesson>, String> {
+    /// Which of the facts that count now go with these words, and which ways of
+    /// saying things. What is about just that comes before what only has the
+    /// words in it: "my name" is theirs, and not that of their sister.
+    fn picked(&self, words: &str) -> (Vec<usize>, Vec<Way>) {
         let wanted = key_words(words);
-        let matches = |kept: &Kept| {
-            let extra = match &kept.lesson {
-                Lesson::CallMe(_) => " name",
-                Lesson::Brief(_) => " answers length",
-                _ => "",
-            };
-            let text = kept.lesson.describe() + extra;
+        // Nothing to go by is never everything.
+        if wanted.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
+        // Just that phrase, or just that fact as he says it himself. "Forget 1"
+        // is about "1", and not about each line with a 1 in it.
+        let exact = tidy(words);
+        let as_it_stands = |way: &Way| tidy(&way.said) == exact || tidy(&way.in_words()) == exact;
+        let ways = self.ways.iter().flat_map(|ways| {
+            let near = ways.all(&wanted[0], 0, usize::MAX >> 1).into_iter();
+            let word = ways.exactly(words).into_iter();
+            word.chain(near)
+        });
+        let mut ways: Vec<Way> = ways.filter(as_it_stands).collect();
+        ways.dedup_by_key(|way| way.id);
+        ways.sort_by_key(|way| way.id);
+        ways.dedup_by_key(|way| way.id);
+        let mut facts = self.kept.iter();
+        let fact =
+            facts.position(|kept| kept.ended.is_none() && tidy(&kept.lesson.describe()) == exact);
+        if !ways.is_empty() || fact.is_some() {
+            return (fact.into_iter().collect(), ways);
+        }
+        let own = |kept: &Kept| match &kept.lesson {
+            Lesson::CallMe(_) => vec!["name".to_string()],
+            Lesson::Brief(_) => vec!["answers".to_string(), "length".to_string()],
+            Lesson::Note(text) => {
+                Lesson::subject(text).map_or_else(Vec::new, |about| key_words(&about))
+            }
+            _ => Vec::new(),
+        };
+        let has = |kept: &Kept| {
+            let text = [kept.lesson.describe(), own(kept).join(" ")].join(" ");
             fits(&wanted, &key_words(&text))
         };
-        // Forgetting where someone lives means where they lived before too.
-        let closed: Vec<Fact> = self
-            .current()
-            .filter(|k| matches(k))
-            .filter_map(|k| k.fact.clone())
-            .collect();
-        let goes = |kept: &Kept| {
-            matches(kept)
-                || kept.ended.is_some()
-                    && kept
-                        .fact
-                        .as_ref()
-                        .is_some_and(|f| closed.iter().any(|c| c.same_question(f)))
+        let is_just_that = |kept: &Kept| {
+            let own = own(kept);
+            !own.is_empty() && fits(&wanted, &own) && fits(&own, &wanted)
         };
+        let now = |test: &dyn Fn(&Kept) -> bool| -> Vec<usize> {
+            let all = self.kept.iter().enumerate();
+            let all = all.filter(|(_, kept)| kept.ended.is_none() && test(kept));
+            all.map(|(at, _)| at).collect()
+        };
+        let exact = now(&is_just_that);
+        if !exact.is_empty() {
+            return (exact, Vec::new());
+        }
+        let ways = self.ways.iter().flat_map(|ways| {
+            let found = ways.all(&wanted[0], 0, usize::MAX >> 1).into_iter();
+            found.filter(|way| fits(&wanted, &key_words(&way.in_words())))
+        });
+        (now(&has), ways.collect())
+    }
+
+    /// What `forget` would take: each as one line, and as the words that are
+    /// about nothing else.
+    pub fn would_go(&self, words: &str) -> Vec<(String, String)> {
+        let (facts, ways) = self.picked(words);
+        self.in_two_ways(facts, ways)
+    }
+
+    /// What has any of these words in it, the most of them first, for when
+    /// nothing has them all.
+    pub fn comes_near(&self, words: &str, most: usize) -> Vec<(String, String)> {
+        let wanted = key_words(words);
+        let shares = |text: &str| {
+            let has = key_words(text);
+            wanted.iter().filter(|word| has.contains(word)).count()
+        };
+        let facts = self.kept.iter().enumerate();
+        let facts = facts.filter(|(_, kept)| kept.ended.is_none());
+        let facts = facts.map(|(at, kept)| (shares(&kept.lesson.describe()), at));
+        let mut facts: Vec<_> = facts.filter(|(shared, _)| *shared > 0).collect();
+        facts.sort_by_key(|(shared, _)| std::cmp::Reverse(*shared));
+        let ways = self
+            .ways
+            .iter()
+            .flat_map(|ways| ways.all("", 0, usize::MAX >> 1));
+        let ways = ways.map(|way| (shares(&way.in_words()), way));
+        let mut ways: Vec<_> = ways.filter(|(shared, _)| *shared > 0).collect();
+        ways.sort_by_key(|(shared, _)| std::cmp::Reverse(*shared));
+        // "The phrase reboot" names one that is only its last word.
+        if let Some(named) = self.at_the_end_of(words) {
+            ways.retain(|(_, way)| way.id != named.id);
+            ways.insert(0, (1, named));
+        }
+        let facts = facts.into_iter().take(most).map(|(_, at)| at).collect();
+        let ways = ways.into_iter().take(most).map(|(_, way)| way).collect();
+        let mut all = self.in_two_ways(facts, ways);
+        all.truncate(most);
+        all
+    }
+
+    /// The longest phrase of theirs that these words end with.
+    fn at_the_end_of(&self, words: &str) -> Option<Way> {
+        let ways = self.ways.as_ref()?;
+        let words: Vec<&str> = words.split_whitespace().collect();
+        (1..words.len()).find_map(|from| ways.exactly(&words[from..].join(" ")))
+    }
+
+    fn in_two_ways(&self, facts: Vec<usize>, ways: Vec<Way>) -> Vec<(String, String)> {
+        let facts = facts.into_iter().map(|at| {
+            let line = self.kept[at].lesson.describe();
+            (line.clone(), line)
+        });
+        let ways = ways.into_iter().map(|way| (way.in_words(), way.said));
+        facts.chain(ways).collect()
+    }
+
+    /// Whether one of them is just that, and not only something with the same
+    /// words in it.
+    pub fn has_just_that(&self, words: &str) -> bool {
+        let exact = tidy(words);
+        self.ways
+            .as_ref()
+            .and_then(|ways| ways.exactly(words))
+            .is_some()
+            || self
+                .current()
+                .any(|kept| tidy(&kept.lesson.describe()) == exact)
+    }
+
+    /// Whether every telling word is in this line too.
+    pub fn has_all(words: &str, line: &str) -> bool {
+        fits(&key_words(words), &key_words(line))
+    }
+
+    /// Whether the words say anything that could be looked for.
+    pub fn says_what(words: &str) -> bool {
+        !key_words(words).is_empty()
+    }
+
+    /// Forget what goes with the words. Returns what was forgotten, with the
+    /// versions it had replaced.
+    pub fn forget(&mut self, words: &str, memory: &MemoryCache) -> Result<Vec<Lesson>, String> {
+        let (facts, ways) = self.picked(words);
+        let wanted = key_words(words);
+        // Forgetting where someone lives means where they lived before too.
+        let closed: Vec<Fact> = facts
+            .iter()
+            .filter_map(|at| self.kept[*at].fact.clone())
+            .collect();
+        let mut at = 0;
+        let (gone, stay): (Vec<Kept>, Vec<Kept>) = self.kept.drain(..).partition(|kept| {
+            at += 1;
+            let is_past = kept.ended.is_some() && !wanted.is_empty();
+            facts.contains(&(at - 1))
+                || is_past
+                    && (fits(&wanted, &key_words(&kept.lesson.describe()))
+                        || kept
+                            .fact
+                            .as_ref()
+                            .is_some_and(|fact| closed.iter().any(|one| one.same_question(fact))))
+        });
+        self.kept = stay;
         let mut forgotten = Vec::new();
-        if let Some(ways) = &self.ways {
-            // Everything goes when they name nothing, and else what has all
-            // of these words in it.
-            let found = match wanted.first() {
-                None => ways.all("", 0, usize::MAX >> 1),
-                Some(word) => ways.all(word, 0, usize::MAX >> 1),
-            };
-            let found = found.into_iter();
-            let found = found.filter(|way| fits(&wanted, &key_words(&way.in_words())));
+        if let Some(all) = &self.ways {
             let (ids, lessons): (Vec<i64>, Vec<Lesson>) =
-                found.map(|way| (way.id, way.lesson())).unzip();
+                ways.into_iter().map(|way| (way.id, way.lesson())).unzip();
             for id in &ids {
-                let before = ways.history(*id).into_iter().map(|event| event.meant);
+                let before = all.history(*id).into_iter().map(|event| event.meant);
                 forgotten.extend(before.map(|meant| Lesson::Wants {
                     said: String::new(),
                     meant,
                 }));
             }
-            match wanted.is_empty() {
-                true => ways.forget_all().map(|_| ())?,
-                false => ways.forget(&ids)?,
-            }
+            all.forget(&ids)?;
             // The meanings before it are only wanted where they still stand.
             forgotten.retain(|before| !lessons.iter().any(|l| l.is_a_way() == before.is_a_way()));
             forgotten.splice(0..0, lessons);
         }
-        let (gone, stay): (Vec<Kept>, Vec<Kept>) = self.kept.drain(..).partition(goes);
-        self.kept = stay;
         self.save(memory)?;
         let gone = gone.into_iter();
         let gone = gone.flat_map(|k| std::iter::once(k.lesson).chain(k.before));
         Ok(gone.chain(forgotten).collect())
+    }
+
+    /// All that they told, and all their ways of saying things. Only for whoever
+    /// asked for just that, and said yes to it.
+    pub fn forget_everything(&mut self, memory: &MemoryCache) -> Result<Vec<Lesson>, String> {
+        let mut gone: Vec<Lesson> = Vec::new();
+        for kept in self.kept.drain(..) {
+            gone.push(kept.lesson);
+            gone.extend(kept.before);
+        }
+        if let Some(ways) = &self.ways {
+            for way in ways.all("", 0, usize::MAX >> 1) {
+                let before = ways.history(way.id).into_iter().map(|event| event.meant);
+                gone.push(way.lesson());
+                gone.extend(before.map(|meant| Lesson::Wants {
+                    said: String::new(),
+                    meant,
+                }));
+            }
+            ways.forget_all()?;
+        }
+        self.save(memory)?;
+        Ok(gone)
     }
 
     /// What was learned in these conversations, in words.
@@ -857,7 +1049,18 @@ impl Learned {
     }
 
     fn save(&self, memory: &MemoryCache) -> Result<(), String> {
-        let text = serde_json::to_string(&self.kept).map_err(|e| e.to_string())?;
+        if self.is_closed {
+            return Err(t!("learned.cant_be_read").to_string());
+        }
+        let mut all = Vec::new();
+        for kept in &self.kept {
+            all.push(serde_json::to_value(kept).map_err(|e| e.to_string())?);
+        }
+        // With all of it forgotten, these are as well.
+        if !all.is_empty() {
+            all.extend(self.others.iter().cloned());
+        }
+        let text = serde_json::to_string(&all).map_err(|e| e.to_string())?;
         memory.set(KEY, &text).map_err(|e| e.to_string())
     }
 
@@ -1009,6 +1212,19 @@ impl Learned {
 
     pub fn forget_ways(&mut self) -> Result<usize, String> {
         self.ways.as_ref().map_or(Ok(0), Ways::forget_all)
+    }
+
+    /// The phrases that everybody starts with, as they are now, and whether some
+    /// of them are gone or changed.
+    pub fn from_the_start(&self) -> (Vec<Way>, bool) {
+        self.ways.as_ref().map_or((Vec::new(), false), |ways| {
+            let (there, all) = ways.from_the_start();
+            (ways.all_from_the_start(), there < all)
+        })
+    }
+
+    pub fn back_to_the_start(&mut self) -> Result<(), String> {
+        self.ways.as_ref().map_or(Ok(()), Ways::back_to_the_start)
     }
 
     /// Forget one of them.
@@ -1668,6 +1884,29 @@ mod tests {
         Lesson::Note(text.to_string())
     }
 
+    /// One line of another version, or a list that is broken, costs nothing of
+    /// what was there.
+    #[test]
+    fn what_cant_be_read_isnt_written_over() {
+        let (_dir, memory) = memory();
+        let mut learned = Learned::load(&memory);
+        learned.add(note("my cat is Milo"), false, &memory).unwrap();
+        let text = memory.get_value(KEY).unwrap().unwrap();
+        let other = r#"{"lesson":{"FromLater":1},"since":"today"}"#;
+        let both = [&text[..text.len() - 1], ",", other, "]"].concat();
+        memory.set(KEY, &both).unwrap();
+        let mut learned = Learned::load(&memory);
+        learned.add(note("my dog is Bo"), false, &memory).unwrap();
+        let now = memory.get_value(KEY).unwrap().unwrap();
+        for word in ["Milo", "Bo", "FromLater"] {
+            assert!(now.contains(word), "{now}");
+        }
+        memory.set(KEY, "[{\"lesson\": half").unwrap();
+        let mut learned = Learned::load(&memory);
+        assert!(learned.add(note("my fish is Al"), false, &memory).is_err());
+        assert!(memory.get_value(KEY).unwrap().unwrap().contains("half"));
+    }
+
     #[test]
     fn remembers_across_restarts_and_different_wording() {
         let (_dir, memory) = memory();
@@ -1739,8 +1978,63 @@ mod tests {
             .unwrap();
         assert_eq!(learned.forget("my dog", &memory).unwrap().len(), 1);
         assert_eq!(Learned::load(&memory).recall("what is my dog called"), None);
-        learned.forget("", &memory).unwrap();
+        // Words that say nothing are no word for everything.
+        for nothing in ["", "that", "it", "this one", "the"] {
+            assert!(
+                learned.forget(nothing, &memory).unwrap().is_empty(),
+                "{nothing}"
+            );
+        }
+        assert!(!Learned::load(&memory).is_empty());
+        learned.forget_everything(&memory).unwrap();
         assert!(Learned::load(&memory).is_empty());
+    }
+
+    #[test]
+    fn only_what_was_named_is_forgotten() {
+        let (_dir, memory) = memory();
+        let mut learned = Learned::load(&memory);
+        for fact in [
+            "my sister's name is Ines",
+            "my cat is called Miso",
+            "my cat is scared of the vacuum",
+            "my boat's name is Tern",
+        ] {
+            learned.add(note(fact), false, &memory).unwrap();
+        }
+        let me = Lesson::CallMe("Oda".into());
+        learned.add(me.clone(), false, &memory).unwrap();
+        assert_eq!(learned.forget("my name", &memory).unwrap(), [me]);
+        let left = Learned::load(&memory);
+        let sister = left.recall("what is my sister called");
+        assert_eq!(sister.unwrap(), "Your sister's name is Ines.");
+        assert!(left.recall("whats my name").is_none());
+        // Both are about the cat, and both are named before they go.
+        assert_eq!(learned.would_go("the cat").len(), 2);
+        assert_eq!(learned.would_go("the vacuum").len(), 1);
+        assert_eq!(learned.forget("the vacuum", &memory).unwrap().len(), 1);
+        assert_eq!(learned.would_go("cat").len(), 1);
+    }
+
+    #[test]
+    fn a_second_fact_about_the_same_thing_joins_the_first() {
+        let (_dir, memory) = memory();
+        let mut learned = Learned::load(&memory);
+        let mut add = |fact: &str| learned.add(note(fact), false, &memory).unwrap();
+        add("my horse is called Juno");
+        assert_eq!(add("my horse is scared of umbrellas"), KeptAs::New);
+        assert_eq!(add("my horse is brown"), KeptAs::New);
+        assert_eq!(add("the shed is green"), KeptAs::New);
+        assert_eq!(add("the shed is always locked"), KeptAs::New);
+        // These can't both be so.
+        add("the spare key is under the mat");
+        let moved = add("the spare key is in the shed");
+        assert!(!matches!(moved, KeptAs::New), "{moved:?}");
+        add("my shoe size is 42");
+        assert_ne!(add("my shoe size is 43"), KeptAs::New);
+        add("my favorite color is green");
+        assert_ne!(add("my favorite color is blue"), KeptAs::New);
+        assert_eq!(learned.current().count(), 8);
     }
 
     #[test]
