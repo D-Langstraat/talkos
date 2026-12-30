@@ -1,13 +1,24 @@
-//! Bash, or talk?
-//!
-//! The first thing to know about what someone typed or pasted. Bash goes to
-//! Bash as a whole, whatever words are inside it: a script that echoes "empty
-//! the trash" empties nothing. Everything else is talk, and only talk reaches
-//! what I can do, and the model.
-//!
-//! No sign in front is needed. The shape of a line tells: options, paths,
-//! variables, loops, pipes, and the programs that are on this computer or
-//! could be. Where only the words speak for a command, it is talk.
+// ============================================================================
+// File: talkos-core/src/core/assistant/bash_or_talk.rs
+// Module: Bash or Talk
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Decides the first thing to know about what someone typed or pasted: whether
+// it is a command for Bash or something said to Paco.
+//
+//   - Bash goes to Bash as a whole, whatever words are inside it: a script
+//     that echoes "empty the trash" empties nothing. Everything else is talk,
+//     and only talk reaches what TalkOS can do, and the model.
+//   - No sign in front is needed. The shape of a line tells: options, paths,
+//     variables, loops, pipes, and the programs that are on this computer or
+//     could be. Where only the words speak for a command, it is talk.
+//   - How it fits in: the engine calls read_here() before anything else looks
+//     at the words. The window (talkos-overlay) uses is_bash() to show a text
+//     the way it will be read.
+//   - Limit: it is a set of rules and can be wrong. Two lists of examples in
+//     tests/people keep the number of mistakes small.
+// ============================================================================
 
 use super::said_at::Said;
 use rusqlite::{Connection, OpenFlags};
@@ -19,6 +30,7 @@ use super::{diagnose, mistyped, slips, typed_in};
 use crate::core::desktop::apps::App;
 use crate::core::exec::lexer;
 
+/// What a message turned out to be.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Read {
     /// Runs as it stands. `certain` when it can't be the answer to a question
@@ -37,11 +49,20 @@ pub(super) enum Read {
         ask: String,
         script: String,
     },
+    // Something said, for all the other readers.
     Talk,
 }
 
+// ============================================================================
+// Internal Helpers: What Is Known About Words
+// ============================================================================
+
 /// What this computer knows about words.
+///
+/// The questions are functions, so that a test can answer them without a real
+/// computer.
 pub(super) struct Words<'a> {
+    /// The programs that are on this computer.
     pub programs: &'a BTreeSet<String>,
     /// Whether it is a word in the language of this person.
     pub is_a_word: &'a dyn Fn(&str) -> bool,
@@ -52,10 +73,13 @@ pub(super) struct Words<'a> {
     pub is_said_in_talk: &'a dyn Fn(&str) -> bool,
 }
 
+/// Whether a name is a word that people say, and not only a program.
 fn is_word(name: &str, words: &Words) -> bool {
     name.len() == 1 || slips::any_everyday_word(name) || (words.is_a_word)(name)
 }
 
+/// Whether a word after the first one looks like an option, such as "-l" or
+/// "--all".
 fn has_option(line: &str) -> bool {
     let mut rest = line.split_whitespace().skip(1);
     rest.any(|w| {
@@ -69,11 +93,19 @@ fn has_option(line: &str) -> bool {
 enum Line {
     /// Nothing but Bash looks like this.
     Bash,
-    /// Belongs to Bash or to a sentence: a comment, "done", "date".
+    /// Belongs to Bash or to a sentence: a comment, "done", or the name of a
+    /// program all alone.
     Either,
+    /// A sentence, or nothing that can be told.
     Talk,
 }
 
+// ============================================================================
+// Public API
+// ============================================================================
+
+/// Reads a message with what this computer knows: its programs, its apps, and
+/// the words of the user's language.
 pub(super) fn read_here(text: &str, apps: &[App]) -> Read {
     read(
         text,
@@ -90,7 +122,8 @@ pub(super) fn read_here(text: &str, apps: &[App]) -> Read {
     )
 }
 
-/// For a window that shows it the way it will be read.
+/// Whether a text would be read as Bash. For a window that shows it that way
+/// while it is still being typed.
 pub fn is_bash(text: &str) -> bool {
     matches!(
         read_here(text, &[]),
@@ -98,7 +131,9 @@ pub fn is_bash(text: &str) -> bool {
     )
 }
 
-/// Which of these are commands. The programs are looked up once for all.
+/// Marks which of these messages are commands. The programs are looked up once
+/// for all of them. What could be installed is not asked, so a command that
+/// needs a missing program is not marked.
 pub(super) fn mark(talk: &mut [Said], apps: &[App]) {
     let programs = diagnose::programs();
     let words = Words {
@@ -112,6 +147,11 @@ pub(super) fn mark(talk: &mut [Said], apps: &[App]) {
     }
 }
 
+/// Reads a message, with `words` as all that is known about words.
+///
+/// From the surest sign to the weakest: a block between fences, the "$ " of a
+/// prompt, one line, a whole script, and at last a question with a script under
+/// it.
 pub(super) fn read(text: &str, words: &Words) -> Read {
     let text = text.trim().replace("\r\n", "\n");
     if let Some((script, language)) = fenced(&text) {
@@ -131,6 +171,8 @@ pub(super) fn read(text: &str, words: &Words) -> Read {
     if lines.len() < 2 {
         return match one_line(&text, words) {
             Line::Bash => whole(&text, words, is_certain(&text)),
+            // Not Bash as it stands. It may still be a command whose program is
+            // missing.
             _ => match mistyped::unknown_program(&text, words.programs)
                 // "cats > dogs"
                 .filter(|name| has_option(&text) || !is_word(name, words))
@@ -147,7 +189,8 @@ pub(super) fn read(text: &str, words: &Words) -> Read {
     if text.starts_with("#!") || is_a_script(&text, words) {
         return whole(&text, words, true);
     }
-    // "What does this do?" and the script under it.
+    // "What does this do?" and the script under it. The question may be up to
+    // three lines long, so each place for the cut is tried.
     for from in 1..lines.len().min(4) {
         let script = lines[from..].join("\n");
         let script = script.trim();
@@ -168,6 +211,10 @@ pub(super) fn read(text: &str, words: &Words) -> Read {
     Read::Talk
 }
 
+// ============================================================================
+// Internal Helpers: The Whole Text
+// ============================================================================
+
 /// Part of Bash too, and words that sentences start with. Inside a line that is
 /// Bash already, they are no program that is missing.
 const BASH_ONLY: &[&str] = &[
@@ -176,6 +223,8 @@ const BASH_ONLY: &[&str] = &[
 ];
 
 /// Bash for sure, unless a program in it is missing.
+///
+/// `certain` is passed on: see Read::Bash.
 fn whole(script: &str, words: &Words, certain: bool) -> Read {
     let missing = match lexer::parse(script) {
         // What it installs, it will have.
@@ -205,6 +254,8 @@ fn whole(script: &str, words: &Words, certain: bool) -> Read {
 }
 
 /// The text between two lines of ```, and the language it names.
+///
+/// None when it is not one single block.
 fn fenced(text: &str) -> Option<(String, &str)> {
     let rest = text.strip_prefix("```")?;
     let (language, rest) = rest.split_once('\n')?;
@@ -214,6 +265,8 @@ fn fenced(text: &str) -> Option<(String, &str)> {
 
 /// Lines copied with the "$ " that a guide or a terminal puts in front, and
 /// the "!" that other tools ask for.
+///
+/// Returns the lines without those signs, or None when they have none.
 fn after_the_prompt(text: &str) -> Option<String> {
     let bare = |line: &str| line.strip_prefix("$ ").map(|l| l.trim().to_string());
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
@@ -227,6 +280,8 @@ fn after_the_prompt(text: &str) -> Option<String> {
 
 /// The usual ones count as known. When one of those is missing, its own error
 /// leads to the same offer.
+///
+/// Returns true for a path too, because it names a file and no word.
 fn is_known(name: &str, words: &Words) -> bool {
     name.contains('/')
         || BUILT_IN.contains(&name)
@@ -234,6 +289,8 @@ fn is_known(name: &str, words: &Words) -> bool {
         || words.programs.contains(name)
 }
 
+/// Whether it could be the name of a program: it begins with a small letter and
+/// has only letters, digits and a few signs.
 fn is_plain_name(name: &str) -> bool {
     name.starts_with(|c: char| c.is_ascii_lowercase())
         && name
@@ -242,6 +299,9 @@ fn is_plain_name(name: &str) -> bool {
 }
 
 /// Several lines. A sentence in between makes it something else.
+///
+/// Counts the lines that are surely Bash, surely talk, and in doubt. It is a
+/// script when nothing is talk and something is Bash.
 fn is_a_script(text: &str, words: &Words) -> bool {
     let (mut bash, mut talk, mut maybe) = (0, 0, 0);
     let mut until: Option<String> = None;
@@ -277,6 +337,7 @@ fn is_a_script(text: &str, words: &Words) -> bool {
         until = here_document(line);
         goes_on = line.ends_with(['\\', '|']) || line.ends_with("&&") || has_open_quote(line);
     }
+    // Lines in doubt are forgiven while there are more sure ones.
     talk += if maybe < bash { 0 } else { maybe };
     let programs_only = talk == 0
         && text
@@ -297,17 +358,30 @@ fn here_document(line: &str) -> Option<String> {
     Some(word.trim_matches(['"', '\'']).to_string()).filter(|w| !w.is_empty())
 }
 
+/// Whether a quote is opened on this line and not closed, so that the next line
+/// belongs to it.
 fn has_open_quote(line: &str) -> bool {
     lexer::parse(line).is_err_and(|why| why == "a quote isn't closed")
 }
 
 /// Loops and tests are written like nothing else.
+///
+/// Then it is run even when a question is waiting for an answer.
 fn is_certain(line: &str) -> bool {
     ["; do", "; then", "&&", "||", "$(", " | "]
         .iter()
         .any(|sign| line.contains(sign))
 }
 
+// ============================================================================
+// Internal Helpers: One Line
+// ============================================================================
+
+/// Reads one line by itself.
+///
+/// The order matters: first what only Bash writes, then what only people write,
+/// and at the end the programs whose names are ordinary words, which need a
+/// closer look.
 fn one_line(line: &str, words: &Words) -> Line {
     let line = line.trim();
     if line.starts_with('#') {
@@ -356,6 +430,7 @@ fn one_line(line: &str, words: &Words) -> Line {
             .all(|w| w.trim_start_matches('+').parse::<f64>().is_ok());
     let braces = rest.iter().any(|w| w.contains('{') && w.contains(','));
     let format = second.starts_with("+%") || second.starts_with("'+%");
+    // What has to follow each of these programs before it counts as a command.
     let fits = match first {
         "echo" | "printf" | "alias" | "unset" | "umask" | "ulimit" | "eval" => !rest.is_empty(),
         "export" | "declare" | "local" | "readonly" => rest.iter().all(|w| {
@@ -385,6 +460,8 @@ fn one_line(line: &str, words: &Words) -> Line {
 }
 
 /// "{ echo a; echo b; } > x" and "( cd /tmp; ls )"
+///
+/// They are read by what is inside the brackets.
 fn is_a_group(line: &str, words: &Words) -> bool {
     [("{ ", '}'), ("(", ')')].iter().any(|(opens, closes)| {
         let inside = line
@@ -400,6 +477,9 @@ fn is_a_group(line: &str, words: &Words) -> bool {
 
 /// "man ls", "which python3", "man 5 fstab": these are given the name of
 /// another program, or of a page, and nothing more.
+///
+/// True only when those names are known, or when the manual has a page for
+/// them.
 fn is_about_a_program(said: &[&str], words: &Words) -> bool {
     let (names, is_a_page) = match said {
         ["man", nth, page] if nth.len() == 1 && nth.starts_with(|c: char| c.is_ascii_digit()) => {
@@ -461,6 +541,9 @@ fn reads_or_writes_a_file(said: &[&str], everyday: bool) -> bool {
 }
 
 /// "pwd; ls; date", where every part is a program and not a sentence.
+///
+/// Two ways to be sure: each part between semicolons is one, or the parser
+/// finds several commands that are all known.
 fn several_commands(line: &str, words: &Words) -> bool {
     if !line.contains([';', '|', '&']) {
         return false;
@@ -485,7 +568,8 @@ fn several_commands(line: &str, words: &Words) -> bool {
     script.commands.len() > 1 && all_known && wordy == 0
 }
 
-/// "done", "fi", "}", "else": says nothing alone.
+/// Whether a line is only a word of a loop or a test: "done", "fi", "}", "else".
+/// Such a line says nothing alone.
 fn is_part_of_a_script(line: &str) -> bool {
     let line = line.split(" #").next().unwrap_or(line).trim();
     [
@@ -501,6 +585,9 @@ fn is_part_of_a_script(line: &str) -> bool {
 }
 
 /// What follows `NAME=value` at the start of a line.
+///
+/// Returns an empty text when nothing follows, and None when the line does not
+/// begin with an assignment.
 fn after_assignments(line: &str) -> Option<&str> {
     let name = line.split(['=', ' ']).next()?;
     let is_name = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
@@ -513,6 +600,8 @@ fn after_assignments(line: &str) -> Option<&str> {
     if !is_name || value.starts_with([' ', '=']) {
         return None;
     }
+    // A space only ends the value outside of quotes and brackets, as in x="a b"
+    // or x=$(ls -l).
     let (mut quote, mut depth) = (None, 0);
     for (at, c) in value.char_indices() {
         match (quote, c) {
@@ -529,6 +618,9 @@ fn after_assignments(line: &str) -> Option<&str> {
 }
 
 /// A loop, a test, a case or a function that begins here.
+///
+/// The words "for" and "if" begin sentences too, so each needs something behind
+/// it that only Bash has.
 fn opens_a_block(line: &str, words: &Words) -> bool {
     let said: Vec<&str> = line.split_whitespace().collect();
     let first = said.first().copied().unwrap_or_default();
@@ -573,6 +665,8 @@ fn opens_a_block(line: &str, words: &Words) -> bool {
 
 /// A line that begins with the name of a program which isn't here but could
 /// be, and which means nothing in the language of this person.
+///
+/// Returns the name of that program, or None.
 fn one_to_get(line: &str, words: &Words) -> Option<String> {
     let said: Vec<&str> = line.split_whitespace().collect();
     let name = *said.first()?;
@@ -584,6 +678,11 @@ fn one_to_get(line: &str, words: &Words) -> Option<String> {
     (!is_word(name, words) && (words.is_to_be_had)(name)).then(|| name.to_string())
 }
 
+// ============================================================================
+// Public API: Questions About a Command
+// ============================================================================
+
+/// Whether the text is one single word that could be the name of a program.
 pub(super) fn is_one_word(text: &str) -> bool {
     let text = text.trim();
     !text.contains(char::is_whitespace) && is_plain_name(text)
@@ -618,19 +717,28 @@ pub(super) fn runs_alone(text: &str) -> bool {
     diagnose::programs().contains(name) && (ANSWER_ALONE.contains(&name) || !word)
 }
 
+// ============================================================================
+// Internal Helpers: What Could Be Installed
+// ============================================================================
+
 /// The index of all programs that the system can install, which it keeps for
 /// the message about a missing command.
 const INDEX: &str = "/var/lib/command-not-found/commands.db";
 
+/// Whether a package of the system brings a program with this name.
 pub(super) fn is_to_be_had(name: &str) -> bool {
     package_for(name).is_some()
 }
 
+/// Returns the name of the package that brings a program, or None when there is
+/// none or the index is missing.
 pub(super) fn package_for(name: &str) -> Option<String> {
     package_with(Path::new(INDEX), name)
 }
 
 /// The package that brings a program: the one with its own name, if there is.
+///
+/// `index` is the file of the database. It is opened for reading only.
 fn package_with(index: &Path, name: &str) -> Option<String> {
     let db = Connection::open_with_flags(index, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
     db.query_row(
@@ -642,10 +750,15 @@ fn package_with(index: &Path, name: &str) -> Option<String> {
     .ok()
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    // The programs that these tests take as installed.
     const HERE: &str = "ls cd pwd cat grep ps df du git ssh curl wget tar chmod mkdir rm cp mv \
         sudo apt systemctl journalctl ip ping uname whoami sed awk free uptime lsblk lscpu find \
         make sort head tail kill test time python3 node date who w sleep notify-send touch wc \
@@ -653,6 +766,11 @@ mod tests {
         open play copy file look write mail sync cowsay ffplay evince true false bash sh ln id tee xargs tr cut \
         man which whereis";
 
+    /// Reads a list of examples and compares.
+    ///
+    /// `lines` has one example in a line: what it is, a tab, and the text.
+    /// Returns what was wrongly taken for talk, what was wrongly taken for
+    /// Bash, and how many there were.
     fn score(lines: &str) -> (Vec<String>, Vec<String>, usize) {
         let programs = HERE.split_whitespace().map(String::from).collect();
         // Every word that the made-up people use stands for their language.
@@ -684,8 +802,8 @@ mod tests {
             .filter(|l| !l.starts_with("# ") && !l.is_empty())
         {
             let (kind, text) = line.split_once('\t').unwrap();
+            // The lists write a line break as a backslash and an n.
             let text = text.replace("\\n", "\n");
-            // A new line inside a format stays what it is.
             all += 1;
             let got = read(&text, &words);
             let right = match kind {
@@ -704,6 +822,8 @@ mod tests {
         (taken_for_talk, taken_for_bash, all)
     }
 
+    /// Checks the examples that were used to write the rules. None may be
+    /// wrong.
     #[test]
     fn tells_bash_from_talk() {
         let (talk, bash, all) = score(include_str!("../../../tests/people/bash_or_talk_seen.tsv"));
@@ -716,7 +836,8 @@ mod tests {
         );
     }
 
-    /// Nobody looks at which ones are wrong: only the number counts.
+    /// Checks examples that were never looked at while writing the rules, so only
+    /// the number of mistakes counts and nobody sees which ones they are.
     #[test]
     fn tells_bash_from_talk_for_people_nobody_looked_at() {
         let (talk, bash, all) = score(include_str!(
@@ -730,6 +851,7 @@ mod tests {
         assert!(bash.len() <= 1 && talk.len() <= 6);
     }
 
+    /// Checks that a question with a script under it is read as both parts.
     #[test]
     fn a_question_about_a_script_is_not_the_script() {
         let programs = HERE.split_whitespace().map(String::from).collect();
@@ -749,3 +871,5 @@ mod tests {
         );
     }
 }
+
+// END OF FILE

@@ -1,39 +1,33 @@
 // ============================================================================
 // File: talkos-core/src/core/skills/builtin/system_weather.rs
-// Module: Built-in Skill - system.weather (v5.5 - No caching, cleaner)
+// Module: Built-in Skill: Weather
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
-// Real network-backed weather skill using Open-Meteo.
-// Supports BOTH argument styles:
-//   A) Structured args: { "location": "...", "when": "...", "unit": "f|c" }
-//   B) Query-only args: { "query": "weather tomorrow in new york city in c" }
+// Gets the weather from Open-Meteo, a free service on the internet that needs
+// no key. There are two ways in:
 //
-// ENHANCEMENTS (v5.5)
-// -------------------
-// - Removed caching (simpler, cleaner code)
-// - Added Canada provinces & territories to state expansion
-// - Improved error messages with specific troubleshooting
-// - Added precipitation probability to forecasts
-// - Better TTS formatting for all responses
+//   - `WeatherSkill` is the skill of the shell. It gives one finished sentence
+//     for now, today or tomorrow.
+//   - `outlook` gives the numbers for all days to the assistant, which puts them
+//     into words itself (core/assistant/weather.rs).
 //
-// This version adds query inference for:
-//   - when: now/today/tomorrow
-//   - unit: Fahrenheit/Celsius
+// The skill takes its arguments in one of two forms:
+//   A) one by one: { "location": "...", "when": "...", "unit": "f|c" }
+//   B) as a sentence: { "query": "weather tomorrow in new york city in c" }
+// From a sentence it reads the place, the day (now, today, tomorrow) and the
+// unit. A place like "denver tomorrow" would not be found, so words for the day
+// and the unit are taken off its end.
 //
-// IMPORTANT FIX
-// -------------
-// When the user says: "weather in denver tomorrow"
-// naive parsing can produce a location string like "denver tomorrow".
-// That breaks geocoding.
+// The service first turns a name into coordinates, and then gives the forecast
+// for those. "Denver, CO" is also tried as "Denver, Colorado", for the states of
+// the USA and the provinces and territories of Canada.
 //
-// We fix that by stripping trailing time/unit words from the inferred location.
-//
-// NOTE: Contains scaffolded helper functions from initial ambitious design.
-// These helpers were written but never used in the final simpler implementation.
-// Suppressing warnings since this skill is considered feature-complete.
+// Limits: nothing is cached, so every call asks the service, and the thread
+// waits for the answer.
 // ============================================================================
 
+// Left over from an earlier version that had helper functions without a use.
 #![allow(dead_code)]
 
 use serde::Deserialize;
@@ -42,10 +36,11 @@ use std::time::Duration;
 
 use crate::core::skills::skill::{SkillBackend, SkillResult};
 
-// ----------------------------------------------------------------------------
-// Constants (tune as needed)
-// ----------------------------------------------------------------------------
+// ============================================================================
+// Initialization: Constants
+// ============================================================================
 
+// Used by the skill when no place was named.
 const DEFAULT_LOCATION: &str = "Denver, CO";
 
 // Hard time limits so the shell never "hangs" on bad networks.
@@ -55,17 +50,24 @@ const HTTP_TOTAL_TIMEOUT_SECS: u64 = 10;
 /// How many days the service knows, today included.
 pub const AHEAD: u64 = 16;
 
-// ----------------------------------------------------------------------------
-// Skill Implementation
-// ----------------------------------------------------------------------------
+// ============================================================================
+// Public API: The Skill
+// ============================================================================
 
+/// The skill that tells the weather. It holds no data.
 pub struct WeatherSkill;
 
 impl SkillBackend for WeatherSkill {
+    /// Returns the fixed name of this skill. The shell registers it as
+    /// "weather".
     fn id(&self) -> &'static str {
         "system.weather"
     }
 
+    /// Returns the weather as data and as a sentence. An argument of its own
+    /// counts more than what the sentence in "query" says, and without either
+    /// it is Denver, now, in Fahrenheit. If anything goes wrong, the result is
+    /// an error with something to say.
     fn execute(&self, args: Value) -> SkillResult {
         let inferred_location = infer_location_from_args(&args);
         let inferred_when = infer_when_from_args(&args);
@@ -166,6 +168,9 @@ impl SkillBackend for WeatherSkill {
             When::Today => daily_response(&geo, &input_location, &unit, &forecast, 0),
             When::Tomorrow => daily_response(&geo, &input_location, &unit, &forecast, 1),
             When::Other => {
+                // A day that is not known here, like "sunday", gives the
+                // weather now. The second call always has "now", so it does not
+                // come here again.
                 let fallback_args = json!({
                     "location": input_location,
                     "when": "now",
@@ -177,9 +182,9 @@ impl SkillBackend for WeatherSkill {
     }
 }
 
-// ----------------------------------------------------------------------------
-// Everything at once, for whoever puts it into words
-// ----------------------------------------------------------------------------
+// ============================================================================
+// Public API: Everything at Once
+// ============================================================================
 
 /// The weather now and in the days to come.
 #[derive(Debug, Clone)]
@@ -192,6 +197,7 @@ pub struct Outlook {
     pub days: Vec<Day>,
 }
 
+/// The weather at this moment, in the units that `metric` of the Outlook says.
 #[derive(Debug, Clone)]
 pub struct Now {
     pub degrees: f64,
@@ -200,6 +206,7 @@ pub struct Now {
     pub wind: f64,
 }
 
+/// The forecast for one day. The wind is the strongest of the day.
 #[derive(Debug, Clone)]
 pub struct Day {
     pub date: chrono::NaiveDate,
@@ -212,6 +219,7 @@ pub struct Day {
 }
 
 impl Outlook {
+    /// Returns the unit of the wind, as it is written.
     pub fn speed(&self) -> &'static str {
         if self.metric {
             "km/h"
@@ -220,7 +228,7 @@ impl Outlook {
         }
     }
 
-    /// From here on the wind is worth a word.
+    /// Returns the speed of the wind from which on it is worth a word.
     pub fn strong_wind(&self) -> f64 {
         if self.metric {
             40.0
@@ -230,7 +238,10 @@ impl Outlook {
     }
 }
 
-/// What the service knows about a town. An error is something to say.
+/// Asks the service for the weather in a town, now and for the coming days.
+///
+/// `metric` chooses Celsius and km/h, or else Fahrenheit and mph. The error is
+/// a sentence that can be shown to the user as it is.
 pub fn outlook(town: &str, metric: bool) -> Result<Outlook, String> {
     let unit = if metric {
         TempUnit::Celsius
@@ -254,6 +265,8 @@ pub fn outlook(town: &str, metric: bool) -> Result<Outlook, String> {
         .time
         .iter()
         .enumerate()
+        // The list ends at the first day that has no date, conditions or
+        // temperatures. Only the chance of rain and the wind may be missing.
         .map_while(|(i, date)| {
             Some(Day {
                 date: date.parse().ok()?,
@@ -287,25 +300,31 @@ pub fn outlook(town: &str, metric: bool) -> Result<Outlook, String> {
     })
 }
 
-// ----------------------------------------------------------------------------
-// Query-only argument support
-// ----------------------------------------------------------------------------
+// ============================================================================
+// Internal Helpers: Reading a Sentence
+// ============================================================================
 
+/// Returns the place named in the argument "query", or None.
 fn infer_location_from_args(args: &Value) -> Option<String> {
     let query = args.get("query").and_then(|v| v.as_str())?;
     infer_location_from_query(query)
 }
 
+/// Returns "now", "today" or "tomorrow" from the argument "query", or None.
 fn infer_when_from_args(args: &Value) -> Option<String> {
     let query = args.get("query").and_then(|v| v.as_str())?;
     infer_when_from_query(query)
 }
 
+/// Returns "c" or "f" from the argument "query", or None.
 fn infer_unit_from_args(args: &Value) -> Option<String> {
     let query = args.get("query").and_then(|v| v.as_str())?;
     infer_unit_from_query(query)
 }
 
+/// Returns the place in a sentence like "weather in denver tomorrow", without
+/// the words for the day and the unit. None if no "in", "at" or "for" stands
+/// before a place.
 fn infer_location_from_query(query: &str) -> Option<String> {
     let original = query.trim();
     if original.is_empty() {
@@ -355,6 +374,8 @@ fn infer_location_from_query(query: &str) -> Option<String> {
     None
 }
 
+/// Returns the day that a sentence names, or None if it names none, so that the
+/// usual one is used.
 fn infer_when_from_query(query: &str) -> Option<String> {
     let q = query.to_lowercase();
 
@@ -382,6 +403,7 @@ fn infer_when_from_query(query: &str) -> Option<String> {
     None
 }
 
+/// Returns "c" or "f" if a sentence names a unit, or else None.
 fn infer_unit_from_query(query: &str) -> Option<String> {
     let q = query.to_lowercase();
 
@@ -423,17 +445,16 @@ fn infer_unit_from_query(query: &str) -> Option<String> {
     None
 }
 
+/// Returns a place without the words for the day and the unit at its end, and
+/// without the punctuation there.
 fn strip_trailing_location_hints(s: &str) -> String {
     let mut trimmed = s.trim().to_string();
     if trimmed.is_empty() {
         return trimmed;
     }
 
-    // We run a small loop because the user can stack hints:
-    // "new york city tomorrow in c"
-    // We want to peel:
-    // - " in c"
-    // - " tomorrow"
+    // The words can be stacked, like "new york city tomorrow in c". So one is
+    // taken off in each round, until nothing more fits.
     loop {
         let mut changed_any = false;
 
@@ -488,8 +509,11 @@ fn strip_trailing_location_hints(s: &str) -> String {
     trimmed
 }
 
+/// Returns true if `needle` stands in `hay` as a word of its own: "now" is in
+/// "now?", but not in "snow".
 fn contains_wordish(hay: &str, needle: &str) -> bool {
-    // Soft word boundary match (no regex, no extra crates).
+    // The bytes are compared, and a word ends where no ASCII letter or digit
+    // follows. This saves a regex.
     let h = hay.as_bytes();
     let n = needle.as_bytes();
 
@@ -522,22 +546,27 @@ fn contains_wordish(hay: &str, needle: &str) -> bool {
     false
 }
 
+/// Returns true if `hint`, which can be several words, stands in `hay` between
+/// spaces or at an end.
 fn contains_hint_token(hay: &str, hint: &str) -> bool {
-    // Match a phrase-like hint with simple spacing boundaries.
+    // Spaces around both make the beginning and the end look like any other
+    // place in the text.
     let h = hay.trim();
     let pattern = format!(" {} ", hint.trim());
     let padded = format!(" {} ", h);
     padded.contains(&pattern)
 }
 
+/// Returns true if the byte is an ASCII letter or digit.
 fn is_ascii_alnum(b: u8) -> bool {
     b.is_ascii_digit() || b.is_ascii_lowercase() || b.is_ascii_uppercase()
 }
 
-// ----------------------------------------------------------------------------
-// "When" normalization
-// ----------------------------------------------------------------------------
+// ============================================================================
+// Internal Helpers: Days and Units
+// ============================================================================
 
+/// The day that is asked for. `Other` is one that the skill does not know.
 #[derive(Copy, Clone, Debug)]
 enum When {
     Now,
@@ -546,6 +575,7 @@ enum When {
     Other,
 }
 
+/// Returns the day for a word, in any case.
 fn normalize_when(raw: &str) -> When {
     match raw.to_lowercase().as_str() {
         "now" | "current" | "currently" => When::Now,
@@ -555,12 +585,14 @@ fn normalize_when(raw: &str) -> When {
     }
 }
 
+/// The unit of the temperature. The unit of the wind goes with it.
 #[derive(Clone, Debug)]
 enum TempUnit {
     Fahrenheit,
     Celsius,
 }
 
+/// Returns Celsius for "c" or "celsius", and Fahrenheit for everything else.
 fn normalize_unit(raw: &str) -> TempUnit {
     match raw {
         "c" | "celsius" => TempUnit::Celsius,
@@ -568,6 +600,7 @@ fn normalize_unit(raw: &str) -> TempUnit {
     }
 }
 
+/// Returns the unit of the temperature as a letter, for the data.
 fn unit_label_short(unit: &TempUnit) -> &'static str {
     match unit {
         TempUnit::Celsius => "C",
@@ -575,6 +608,7 @@ fn unit_label_short(unit: &TempUnit) -> &'static str {
     }
 }
 
+/// Returns the unit of the temperature as a word, for speech.
 fn unit_label_long(unit: &TempUnit) -> &'static str {
     match unit {
         TempUnit::Celsius => "Celsius",
@@ -582,6 +616,7 @@ fn unit_label_long(unit: &TempUnit) -> &'static str {
     }
 }
 
+/// Returns the unit of the wind for the data, as the service calls it.
 fn wind_unit_short(unit: &TempUnit) -> &'static str {
     match unit {
         TempUnit::Celsius => "kmh",
@@ -589,6 +624,7 @@ fn wind_unit_short(unit: &TempUnit) -> &'static str {
     }
 }
 
+/// Returns the unit of the wind in words, for speech.
 fn wind_unit_long(unit: &TempUnit) -> &'static str {
     match unit {
         TempUnit::Celsius => "kilometers per hour",
@@ -596,10 +632,12 @@ fn wind_unit_long(unit: &TempUnit) -> &'static str {
     }
 }
 
-// ----------------------------------------------------------------------------
-// HTTP + API types
-// ----------------------------------------------------------------------------
+// ============================================================================
+// Integration Points: Open-Meteo
+// ============================================================================
 
+/// Returns the client for all requests, with the time limits above. The error
+/// says why it could not be made.
 fn build_http_client() -> Result<reqwest::blocking::Client, String> {
     let client = reqwest::blocking::Client::builder()
         .connect_timeout(Duration::from_secs(HTTP_CONNECT_TIMEOUT_SECS))
@@ -611,11 +649,14 @@ fn build_http_client() -> Result<reqwest::blocking::Client, String> {
     Ok(client)
 }
 
+/// The answer of the service to the search for a place. `results` is missing
+/// when there is none.
 #[derive(Debug, Deserialize)]
 struct GeocodeResponse {
     results: Option<Vec<GeocodeResult>>,
 }
 
+/// One place that the service knows. `admin1` is the state or province.
 #[derive(Debug, Deserialize)]
 struct GeocodeResult {
     name: String,
@@ -625,6 +666,7 @@ struct GeocodeResult {
     admin1: Option<String>,
 }
 
+/// A place that was found, with its full name and its coordinates.
 #[derive(Debug)]
 struct ResolvedLocation {
     display_name: String,
@@ -632,10 +674,9 @@ struct ResolvedLocation {
     longitude: f64,
 }
 
-// ----------------------------------------------------------------------------
-// Geocoding with fallbacks
-// ----------------------------------------------------------------------------
-
+/// Returns the coordinates for a name. Several spellings are tried one after
+/// the other, and the first that is found wins. The error is that of the last
+/// one tried; `outlook` reads it to tell an unknown town from a silent service.
 fn geocode_location(
     client: &reqwest::blocking::Client,
     name: &str,
@@ -659,6 +700,8 @@ fn geocode_location(
     Err(last_err.unwrap_or_else(|| "no geocoding results".to_string()))
 }
 
+/// Asks the service for one spelling. Returns the best place, None if it knows
+/// none, or an error if the request failed.
 fn geocode_once(
     client: &reqwest::blocking::Client,
     name: &str,
@@ -703,6 +746,9 @@ fn geocode_once(
     }))
 }
 
+/// Returns the spellings to try, the likeliest first and each only once: as it
+/// was said, with the full name of the state, without the comma, and the town
+/// alone.
 fn build_geocode_candidates(input: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
 
@@ -742,6 +788,7 @@ fn build_geocode_candidates(input: &str) -> Vec<String> {
     dedup
 }
 
+/// Splits "Denver, CO" at the first comma, or returns None if there is none.
 fn split_city_rest(s: &str) -> Option<(&str, &str)> {
     let idx = s.find(',')?;
     let (a, b) = s.split_at(idx);
@@ -749,6 +796,8 @@ fn split_city_rest(s: &str) -> Option<(&str, &str)> {
     Some((a.trim(), rest.trim()))
 }
 
+/// Returns "Denver, Colorado" for "Denver, CO". None if there are no two
+/// letters after the comma, or if they stand for no state or province.
 fn expand_na_state_abbrev(input: &str) -> Option<String> {
     let (city, rest) = split_city_rest(input)?;
     if city.is_empty() || rest.is_empty() {
@@ -765,6 +814,8 @@ fn expand_na_state_abbrev(input: &str) -> Option<String> {
     Some(format!("{}, {}", city, full))
 }
 
+/// Returns the name of a state of the USA or a province or territory of Canada
+/// for its two capital letters.
 fn na_state_full_name(code: &str) -> Option<&'static str> {
     match code {
         // United States (50 states + DC)
@@ -839,6 +890,8 @@ fn na_state_full_name(code: &str) -> Option<&'static str> {
     }
 }
 
+/// Returns the full name of a place, like "Denver, Colorado, United States".
+/// Parts that the service does not give are left out.
 fn build_location_display(g: &GeocodeResult) -> String {
     let mut parts: Vec<String> = Vec::new();
     parts.push(g.name.clone());
@@ -858,12 +911,14 @@ fn build_location_display(g: &GeocodeResult) -> String {
     parts.join(", ")
 }
 
+/// The answer of the service to the question for a forecast.
 #[derive(Debug, Deserialize)]
 struct ForecastResponse {
     current: Option<CurrentWeather>,
     daily: Option<DailyWeather>,
 }
 
+/// The weather now. The names of the fields are those of the service.
 #[derive(Debug, Deserialize)]
 struct CurrentWeather {
     temperature_2m: f64,
@@ -872,6 +927,8 @@ struct CurrentWeather {
     weather_code: i32,
 }
 
+/// The coming days: one list for each value, and the same place in all lists is
+/// the same day. The first is today.
 #[derive(Debug, Deserialize)]
 struct DailyWeather {
     time: Vec<String>,
@@ -882,6 +939,8 @@ struct DailyWeather {
     precipitation_probability_max: Option<Vec<Option<i32>>>,
 }
 
+/// Asks the service for the weather at these coordinates, now and for the next
+/// AHEAD days. The error says what failed.
 fn fetch_forecast(
     client: &reqwest::blocking::Client,
     latitude: f64,
@@ -915,6 +974,7 @@ fn fetch_forecast(
             ),
             ("temperature_unit", temp_unit.to_string()),
             ("wind_speed_unit", wind_unit.to_string()),
+            // The days begin and end by the clock of that place, not by UTC.
             ("timezone", "auto".to_string()),
             ("forecast_days", AHEAD.to_string()),
         ])
@@ -932,10 +992,12 @@ fn fetch_forecast(
     Ok(body)
 }
 
-// ----------------------------------------------------------------------------
-// Daily response builder
-// ----------------------------------------------------------------------------
+// ============================================================================
+// Internal Helpers: Answers
+// ============================================================================
 
+/// Returns the answer of the skill for one day: 0 is today, anything else is
+/// called tomorrow. An error if the forecast has no such day.
 fn daily_response(
     geo: &ResolvedLocation,
     input_location: &str,
@@ -1035,10 +1097,8 @@ fn daily_response(
     SkillResult::ok_with_speech("Weather data returned.", data, speech_text)
 }
 
-// ----------------------------------------------------------------------------
-// Error handling with specific user feedback
-// ----------------------------------------------------------------------------
-
+/// Returns the answer for a place that was not found. `detail` goes into the
+/// message, not into the spoken text.
 fn soft_fail_location_not_found(location: &str, detail: &str) -> SkillResult {
     let speech = format!(
         "I couldn't find a location called {}. Try being more specific, like Denver comma Colorado, or Toronto comma Ontario.",
@@ -1048,6 +1108,7 @@ fn soft_fail_location_not_found(location: &str, detail: &str) -> SkillResult {
     SkillResult::error_with_speech(format!("Location not found: {}", detail), speech)
 }
 
+/// Returns the answer for when the client for the requests can not be made.
 fn soft_fail_network(location: &str, detail: &str) -> SkillResult {
     let speech = format!(
         "I'm having trouble connecting to the weather service for {}. Please try again in a moment.",
@@ -1057,6 +1118,7 @@ fn soft_fail_network(location: &str, detail: &str) -> SkillResult {
     SkillResult::error_with_speech(format!("Network error: {}", detail), speech)
 }
 
+/// Returns the answer for when the forecast did not come or misses something.
 fn soft_fail_api_error(location: &str, detail: &str) -> SkillResult {
     let speech = format!(
         "Sorry, I couldn't get weather information for {} right now. The weather service may be temporarily unavailable.",
@@ -1066,10 +1128,8 @@ fn soft_fail_api_error(location: &str, detail: &str) -> SkillResult {
     SkillResult::error_with_speech(format!("API error: {}", detail), speech)
 }
 
-// ----------------------------------------------------------------------------
-// Weather code mapping (Open-Meteo WMO interpretation codes)
-// ----------------------------------------------------------------------------
-
+/// Returns the words for a weather code. The numbers are the WMO codes that
+/// Open-Meteo uses.
 fn weather_code_to_text(code: i32) -> &'static str {
     match code {
         0 => "Clear sky",
@@ -1104,18 +1164,14 @@ fn weather_code_to_text(code: i32) -> &'static str {
     }
 }
 
-// ----------------------------------------------------------------------------
-// Tiny formatting helpers (stable, speech-friendly)
-// ----------------------------------------------------------------------------
-
+/// Returns the number rounded to a whole one.
 fn round_0(v: f64) -> i32 {
     (v.round()) as i32
 }
 
+/// Returns the number rounded to one place after the point.
 fn round_1(v: f64) -> f64 {
     (v * 10.0).round() / 10.0
 }
 
-// ============================================================================
 // END OF FILE
-// ============================================================================

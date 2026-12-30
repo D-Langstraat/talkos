@@ -1,11 +1,20 @@
-//! Episodes by title, when their files only have numbers.
-//!
-//! The list of a show's episodes comes from TVmaze, after a yes. Only the name
-//! of the show goes there, the list stays on this computer, and from then on a
-//! title needs no internet. TVmaze shares its data under CC BY-SA and wants to
-//! be named as the source, so it is.
-//!
-//! Without the list, a number that someone gives for a title is remembered.
+// ============================================================================
+// File: talkos-core/src/core/assistant/episodes.rs
+// Module: Episodes by Title (assistant)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Finds episodes by title, when their files only have numbers. The player
+// (playing.rs) uses it for "play the one with the kite".
+//
+//   - Source: the list of a show's episodes comes from TVmaze, after a yes.
+//     Only the name of the show goes there, the list stays on this computer,
+//     and from then on a title needs no internet.
+//   - Credit: TVmaze shares its data under CC BY-SA and wants to be named as
+//     the source, so it is.
+//   - Without the list: a number that someone gives for a title is remembered
+//     (`Paired`).
+// ============================================================================
 
 use crate::t;
 use serde::{Deserialize, Serialize};
@@ -14,10 +23,11 @@ use std::time::Duration;
 
 use crate::core::files::media::{self, Item, Kind, Wanted};
 
+/// The address of the TVmaze service. Tests put another one in its place.
 pub const SITE: &str = "https://api.tvmaze.com";
-/// How the source is called when I speak of it.
+/// What the source is called when Paco speaks of it.
 pub(super) const SOURCE: &str = "TVmaze";
-/// More shows than this of the same name aren't told apart.
+/// So many shows of the same name are looked at. More aren't told apart.
 const NAMESAKES: usize = 3;
 
 /// The episodes of one show, as TVmaze counts them.
@@ -27,6 +37,7 @@ pub(super) struct ShowList {
     pub episodes: Vec<Listed>,
 }
 
+/// One episode in the list of a show.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct Listed {
     pub season: u32,
@@ -34,7 +45,7 @@ pub(super) struct Listed {
     pub title: String,
 }
 
-/// "The one with the kite" is number 7, because someone said so.
+/// A number that someone gave for a title: "the one with the kite" is number 7.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct Paired {
     pub said: String,
@@ -46,10 +57,12 @@ pub(super) struct Paired {
 }
 
 impl Paired {
+    /// Returns whether this file is the episode that was meant.
     pub fn is(&self, item: &Item) -> bool {
         item.group == self.group && item.season == self.season && item.number == Some(self.number)
     }
 
+    /// Says the pair in a sentence, for the list of what Paco remembers.
     pub fn describe(&self) -> String {
         let season = self.season.map(|s| format!("season {s} "));
         t!(
@@ -62,17 +75,20 @@ impl Paired {
     }
 }
 
+/// One answer of the TVmaze search, as it comes in JSON.
 #[derive(Deserialize)]
 struct Hit {
     show: Show,
 }
 
+/// The show in such an answer. The number is needed to ask for its episodes.
 #[derive(Deserialize)]
 struct Show {
     id: u64,
     name: String,
 }
 
+/// One episode as TVmaze sends it.
 #[derive(Deserialize)]
 struct Episode {
     #[serde(default)]
@@ -84,8 +100,9 @@ struct Episode {
 }
 
 impl ShowList {
-    /// The season and number of a file, by this list. Files without a season
-    /// belong to the only one there is.
+    /// Returns the title of a file with this season and number. A file without a
+    /// season belongs to the only season there is. None when the list has no such
+    /// episode, or no title for it.
     pub fn title_of(&self, season: Option<u32>, number: u32) -> Option<&str> {
         let seasons: BTreeSet<u32> = self.episodes.iter().map(|e| e.season).collect();
         let season = season.or_else(|| seasons.first().copied().filter(|_| seasons.len() == 1))?;
@@ -96,7 +113,7 @@ impl ShowList {
             .filter(|title| !title.is_empty())
     }
 
-    /// How many of these files the list knows.
+    /// Returns how many of these files the list has a title for.
     fn knows(&self, here: &[&Item]) -> usize {
         here.iter()
             .filter(|i| {
@@ -106,14 +123,17 @@ impl ShowList {
             .count()
     }
 
-    /// Whether the files are counted another way: one of them has a number
-    /// that this list doesn't.
+    /// Returns whether the files are counted another way than here: for at least
+    /// one of them the list has no title.
     pub fn counts_otherwise(&self, here: &[&Item]) -> bool {
         self.knows(here) < here.len()
     }
 
-    /// The episode with this title, whether its file is here or not.
+    /// Returns the episode with this title, whether its file is here or not. None
+    /// when no title fits, or more than one.
     pub fn named(&self, name: &str) -> Option<&Listed> {
+        // The search for files is good at titles, so each episode is dressed up
+        // as a file. Its path is made up and is never opened.
         let items: Vec<Item> = self
             .episodes
             .iter()
@@ -142,7 +162,15 @@ impl ShowList {
     }
 }
 
-/// Get the list of a show from the internet. `None` when there is no such show.
+// ============================================================================
+// Integration Points: TVmaze
+// ============================================================================
+
+/// Gets the list of a show from the internet.
+///
+/// `site` is the address of the service, `name` the show and `here` the files
+/// that are on this computer. Ok(None) means that there is no such show, or
+/// one without episodes. An error says in words what went wrong.
 pub(super) fn fetch(site: &str, name: &str, here: &[&Item]) -> Result<Option<ShowList>, String> {
     let client = reqwest::blocking::Client::builder()
         .user_agent("TalkOS")
@@ -151,6 +179,8 @@ pub(super) fn fetch(site: &str, name: &str, here: &[&Item]) -> Result<Option<Sho
         .build()
         .map_err(|e| e.to_string())?;
     let get = |address: &str, query: &[(&str, &str)]| {
+        // The address holds the name of the show. `without_url` keeps it out of
+        // the error, which ends up in the log.
         let answer = client
             .get(address)
             .query(query)
@@ -204,12 +234,19 @@ pub(super) fn fetch(site: &str, name: &str, here: &[&Item]) -> Result<Option<Sho
         .filter(|list| !list.episodes.is_empty()))
 }
 
-/// A name from outside is a name and nothing else.
+/// Keeps a name from outside a plain name: no control characters, and at most
+/// 120 letters.
 fn clean(name: &str) -> String {
     name.chars().filter(|c| !c.is_control()).take(120).collect()
 }
 
-/// The number in "7", "episode 7", "the 7th", "s4e7" or "season 4 episode 7".
+// ============================================================================
+// Public API: Reading a Number
+// ============================================================================
+
+/// Reads the season, if there is one, and the number from an answer like "7",
+/// "episode 7", "the 7th", "s4e7" or "season 4 episode 7". Returns None when
+/// the answer says anything else, like "7 days".
 pub(super) fn number_in(answer: &str) -> Option<(Option<u32>, u32)> {
     let low = answer.trim().to_lowercase();
     let low = low.trim_end_matches(['.', '!', '?']);
@@ -245,10 +282,16 @@ pub(super) fn number_in(answer: &str) -> Option<(Option<u32>, u32)> {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Proves that the usual ways to say a number are read, and that other
+    /// sentences give none.
     #[test]
     fn a_number_is_said_in_many_ways() {
         for (said, number) in [
@@ -266,3 +309,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

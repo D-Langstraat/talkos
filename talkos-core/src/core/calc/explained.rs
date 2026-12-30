@@ -1,9 +1,19 @@
-//! What the words of statistics mean, in the way the calculator shows its own
-//! work: one line on what it is for, the formula in words, a small example and
-//! the usual trap.
-//!
-//! A small model tells the idea well and gets the example wrong. So these are
-//! written once, and a test works every line of them out again.
+// ============================================================================
+// File: talkos-core/src/core/calc/explained.rs
+// Module: Terms Explained (calculator)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Says what the words of statistics mean, in the way the calculator shows its
+// own work: one line on what it is for, the formula in words, a small example
+// and the usual trap.
+//
+//   - Why it is written down: a small model tells the idea well and gets the
+//     example wrong. So these are written once, and a test works every line of
+//     them out again.
+//   - The texts and the names of the terms are in the language files.
+//   - Status: at the moment only tests call `answers`.
+// ============================================================================
 
 use crate::core::lang;
 use crate::t;
@@ -104,7 +114,7 @@ const ASKS: &[&str] = &[
     "just",
 ];
 
-/// One thing: the names it goes by, and what there is to say.
+/// Returns every term: the names it goes by, and what there is to say.
 fn all() -> Vec<(&'static [String], &'static str)> {
     let all = [
         ("explained.mean_names", t!("explained.mean")),
@@ -130,7 +140,8 @@ fn all() -> Vec<(&'static [String], &'static str)> {
     all.map(|(names, says)| (lang::list(names), says)).to_vec()
 }
 
-/// Those that a text speaks of, in its order, and the words that are left.
+/// Finds the terms that a text speaks of. Returns their explanations, in the
+/// order of the text, and the words that are left.
 fn spoken_of(text: &str) -> (Vec<&'static str>, Vec<String>) {
     let words: Vec<String> = text
         .to_lowercase()
@@ -141,12 +152,14 @@ fn spoken_of(text: &str) -> (Vec<&'static str>, Vec<String>) {
         .collect();
     let mut names: Vec<(Vec<&str>, &'static str)> = Vec::new();
     for (each, says) in all() {
+        // Each name is cut into its words, so that it can be held against the
+        // words of the text one by one.
         names.extend(
             each.iter()
                 .map(|name| (name.split([' ', '-']).collect(), says)),
         );
     }
-    // "Standard error of the mean" before "mean".
+    // Longest first: "standard error of the mean" before "mean".
     names.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
     let (mut found, mut left) = (Vec::new(), Vec::new());
     let mut at = 0;
@@ -172,11 +185,13 @@ fn spoken_of(text: &str) -> (Vec<&'static str>, Vec<String>) {
     (found, left)
 }
 
+/// Returns whether `word` is this name, or its plural with an s.
 fn same(name: &str, word: &str) -> bool {
     word == name || word.strip_suffix('s') == Some(name)
 }
 
-/// "What does it mean", and not "the mean".
+/// Returns whether "mean" at position `at` is the verb: "what does it mean",
+/// and not "the mean".
 fn is_the_verb(words: &[String], at: usize) -> bool {
     let before = &words[..at];
     before
@@ -185,8 +200,12 @@ fn is_the_verb(words: &[String], at: usize) -> bool {
         && at + 1 == words.len()
 }
 
-/// The answer to a question that asks for the meaning of one or two of them
-/// and for nothing else.
+// ============================================================================
+// Public API
+// ============================================================================
+
+/// Returns the answer to a question that asks for the meaning of one or two of
+/// the terms and for nothing else. None for any other text.
 #[must_use]
 pub fn answers(text: &str) -> Option<String> {
     let (found, left) = spoken_of(text);
@@ -194,10 +213,16 @@ pub fn answers(text: &str) -> Option<String> {
     (only_asks && matches!(found.len(), 1 | 2)).then(|| found.join("\n\n\n"))
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Different ways to ask lead to the right term, and two terms give two
+    /// explanations.
     #[test]
     fn a_question_about_one_is_answered() {
         for (text, first) in [
@@ -223,6 +248,7 @@ mod tests {
         assert!(both.contains("Variance") && both.contains("Standard deviation"));
     }
 
+    /// Questions that only have a term in them are not answered from here.
     #[test]
     fn a_question_about_more_is_not() {
         for text in [
@@ -239,6 +265,9 @@ mod tests {
     }
 
     /// Every "this = that" with nothing but numbers on both sides.
+    ///
+    /// The sides are turned into a sum that a parser can read, and may differ
+    /// by no more than the rounding of the last digit.
     #[test]
     fn each_example_is_right() {
         let mut worked = 0;
@@ -293,3 +322,5 @@ mod tests {
         assert!(worked > 22, "{worked}");
     }
 }
+
+// END OF FILE

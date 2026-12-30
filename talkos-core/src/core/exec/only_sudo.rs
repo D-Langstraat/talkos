@@ -1,12 +1,23 @@
-//! Whether nothing but `sudo` runs in the terminal where a password is open.
-//!
-//! What runs next to it as the person could ask `sudo` for anything, and get
-//! it. So the terminal that stays open is only for lines in which every
-//! program is started by `sudo` itself.
+// ============================================================================
+// File: talkos-core/src/core/exec/only_sudo.rs
+// Module: Only sudo
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Tells whether nothing but `sudo` runs in the terminal where a password is
+// open. one_job.rs asks this before it lets a command into such a terminal.
+//
+//   - Why: what runs next to it as the person could ask `sudo` for anything,
+//     and get it. So the terminal that stays open is only for lines in which
+//     every program is started by `sudo` itself.
+//   - Whatever can't be read with certainty counts as a no. The person is
+//     then asked for the password again, and nothing else happens.
+// ============================================================================
 
 use super::lexer;
 
-/// Everything in this line runs through `sudo`, and as the administrator.
+/// Returns true if everything in this line runs through `sudo`, and as the
+/// administrator. A line that can't be read gives false.
 pub fn is_all_there_is(line: &str) -> bool {
     let Ok(script) = lexer::parse(line) else {
         return false;
@@ -16,6 +27,8 @@ pub fn is_all_there_is(line: &str) -> bool {
         && !script.defines_function
         && script.sets.is_empty()
         && script.commands.iter().all(|command| {
+            // The word at this place, if Bash uses it exactly as it stands
+            // there.
             let plain = |at: usize| command.words.get(at).filter(|word| !word.expands);
             command.assignments.is_empty()
                 && !command.background
@@ -34,6 +47,8 @@ pub fn is_all_there_is(line: &str) -> bool {
 mod tests {
     use super::is_all_there_is;
 
+    /// Checks lines that are fine, and many ways to get something else into the
+    /// line.
     #[test]
     fn nothing_else_sits_beside_it() {
         for line in [
@@ -95,3 +110,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

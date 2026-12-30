@@ -1,13 +1,22 @@
-//! One word in place of another.
-//!
-//! "Not beans, I meant beets", "I meant 6", "no, Tuesday": the request was
-//! fine but for one part of it. The part is found in the request itself, by
-//! what was said to be wrong, or by being the same sort of thing as what is
-//! right: a time stands for a time, and a day for a day.
+// ============================================================================
+// File: talkos-core/src/core/assistant/instead.rs
+// Module: Instead (assistant)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// One word in place of another: "not beans, I meant beets", "I meant 6",
+// "no, Tuesday". The request was fine but for one part of it, and this file
+// puts the right part in. It is used where corrections are read (meant.rs).
+//
+//   - How the part is found: in the request itself, by what was said to be
+//     wrong, or by being the same sort of thing as what is right. A time
+//     stands for a time, and a day for a day.
+//   - Careful: when two parts could be meant, nothing is changed.
+// ============================================================================
 
 use super::everyday::is_a_color;
 
-/// Around one part of a request there are only so many words.
+/// So many words at most make up one part of a request.
 const PART: usize = 4;
 
 const DAYS: &[&str] = &[
@@ -45,6 +54,10 @@ const NUMBERS: &[&str] = &[
     "twelve",
 ];
 
+// ============================================================================
+// Public API: Reading a Correction
+// ============================================================================
+
 /// What was wrong, and what is right.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Instead {
@@ -52,13 +65,15 @@ pub(super) struct Instead {
     pub is: String,
 }
 
+/// Returns the word in lower case, without the signs around it.
 fn bare(word: &str) -> String {
     word.trim_matches(|c: char| ",.!?;\"'".contains(c))
         .to_lowercase()
         .replace('\u{2019}', "'")
 }
 
-/// "Not beans, I meant beets", "beets, not beans", "I said beets not beans".
+/// Reads what was wrong and what is right: "not beans, I meant beets", "beets,
+/// not beans", "I said beets not beans". None when it is no such correction.
 pub(super) fn read(text: &str) -> Option<Instead> {
     let text = text.trim().trim_end_matches(['.', '!', ' ']);
     if text.contains('?') || text.lines().count() > 1 {
@@ -78,7 +93,7 @@ pub(super) fn read(text: &str) -> Option<Instead> {
         (1..=PART).contains(&words.len()).then(|| words.join(" "))
     };
     let said = |words: &[&str]| -> usize {
-        // How many words "I meant" and the like take up at the start.
+        // Returns how many words "I meant" and the like take up at the start.
         let low: Vec<String> = words.iter().take(3).map(|w| bare(w)).collect();
         let is = |start: &[&str]| {
             low.len() >= start.len() && start.iter().zip(&low).all(|(a, b)| a == b)
@@ -114,8 +129,9 @@ pub(super) fn read(text: &str) -> Option<Instead> {
     })
 }
 
-/// "Sorry, 25", "no, Tuesday", "make that 7 pm": a value and nothing else,
-/// after a word that takes something back.
+/// Reads a value and nothing else, after or before a word that takes something
+/// back: "sorry, 25", "no, Tuesday", "make that 7 pm". Returns the value as it
+/// was written, or None.
 pub(super) fn only_a_value(text: &str) -> Option<String> {
     let words: Vec<&str> = text.split_whitespace().collect();
     if words.len() > 7 || text.contains('?') {
@@ -149,15 +165,18 @@ pub(super) fn only_a_value(text: &str) -> Option<String> {
 }
 
 impl Instead {
-    /// The request with the right part in it, when the wrong one was there.
+    /// Returns the request with the right part in it, or None when the wrong one
+    /// was not there exactly once.
     pub(super) fn in_request(&self, last: &str) -> Option<String> {
         let words: Vec<&str> = last.split_whitespace().collect();
         let was: Vec<String> = self.was.split_whitespace().map(bare).collect();
-        // "Not the beans" is about beans.
+        // "Not the beans" is about beans, so the small word stays as it was.
         let was = match was.first().map(String::as_str) {
             Some("the" | "my" | "a") if was.len() > 1 => &was[1..],
             _ => &was[..],
         };
+        // The same for what is right: its "the" goes, unless the request holds
+        // it already.
         let is = match last.to_lowercase().contains(&self.is.to_lowercase()) {
             true => self.is.as_str(),
             false => ["the ", "a "]
@@ -178,7 +197,12 @@ impl Instead {
     }
 }
 
-/// `new` in place of `count` words, with the comma that was behind them.
+// ============================================================================
+// Internal Helpers
+// ============================================================================
+
+/// Returns the words with `new` in place of `count` words from `at` on, and
+/// with the comma that was behind them.
 fn put(words: &[&str], at: usize, count: usize, new: &str) -> String {
     let last = words[at + count - 1];
     let kept = last
@@ -191,6 +215,7 @@ fn put(words: &[&str], at: usize, count: usize, new: &str) -> String {
     all.join(" ")
 }
 
+/// The sorts of things that can stand for each other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Sort {
     Number,
@@ -200,6 +225,8 @@ enum Sort {
     Side,
 }
 
+/// Returns what sort of thing a word is, or None. Times like "6:30", "5pm" and
+/// "40%" are numbers too.
 fn sort_of(word: &str) -> Option<Sort> {
     let word = bare(word);
     let word = word.as_str();
@@ -219,13 +246,16 @@ fn sort_of(word: &str) -> Option<Sort> {
     .map(|(_, sort)| sort)
 }
 
+/// Small words that may stand around a value.
 const AROUND: &[&str] = &["at", "on", "the", "in", "to", "for", "percent", "all"];
+/// What a number can count.
 const UNITS: &[&str] = &[
     "second", "seconds", "minute", "minutes", "min", "mins", "hour", "hours", "day", "days",
     "week", "weeks", "percent",
 ];
 
-/// How many words name a color from here on: "dark blue" is one color.
+/// Returns how many words name a color from here on, or 0 if none does. "Dark
+/// blue" is one color, so two words are tried before one.
 fn color_at(words: &[&str]) -> usize {
     [2, 1]
         .into_iter()
@@ -236,7 +266,8 @@ fn color_at(words: &[&str]) -> usize {
         .unwrap_or(0)
 }
 
-/// The one color in the request, in another.
+/// Returns the request with its one color changed to the one that was `told`.
+/// None when there is no color in it, or more than one.
 fn another_color(words: &[&str], told: &[&str]) -> Option<String> {
     if told.is_empty() || color_at(told) != told.len() {
         return None;
@@ -248,8 +279,13 @@ fn another_color(words: &[&str], told: &[&str]) -> Option<String> {
     (!more).then(|| put(words, at, count, &new.join(" ")))
 }
 
-/// "I meant 6" after "remind me at 5": the one thing of that sort in the
-/// request. With two of them it could be either.
+// ============================================================================
+// Public API: The Same Sort of Thing
+// ============================================================================
+
+/// Returns the request with the one thing of the same sort changed: "I meant 6"
+/// after "remind me at 5". With two of them it could be either, so that gives
+/// None.
 pub(super) fn same_sort(last: &str, meant: &str) -> Option<String> {
     let words: Vec<&str> = last.split_whitespace().collect();
     let told: Vec<&str> = meant
@@ -279,7 +315,8 @@ pub(super) fn same_sort(last: &str, meant: &str) -> Option<String> {
     if found.next().is_some() {
         return None;
     }
-    // "5 pm" stays in the afternoon as "6 pm", and "6 am" takes its place.
+    // "5 pm" stays in the afternoon as "6 pm", and "6 am" takes its place. The
+    // same for "5pm" in one word, and for a percent sign.
     let old_half = words.get(at + 1).is_some_and(|w| half(w));
     let own_half = new.ends_with("am") || new.ends_with("pm");
     let was = bare(words[at]);
@@ -293,10 +330,16 @@ pub(super) fn same_sort(last: &str, meant: &str) -> Option<String> {
     Some(put(&words, at, 1 + usize::from(old_half && own_half), &new))
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Proves that both parts are found in the usual ways to say it, and that a
+    /// "not" in other sentences is left alone.
     #[test]
     fn what_was_wrong_and_what_is_right() {
         for (said, was, is) in [
@@ -324,6 +367,8 @@ mod tests {
         }
     }
 
+    /// Proves that the right part takes the place of the wrong one, signs
+    /// included.
     #[test]
     fn the_right_part_goes_where_the_wrong_one_was() {
         let right = |last: &str, said: &str| read(said).and_then(|i| i.in_request(last));
@@ -343,6 +388,8 @@ mod tests {
         assert_eq!(right("open firefox", "it's fun, not boring"), None);
     }
 
+    /// Proves that a value needs a word that takes something back, and that
+    /// nothing else may be said.
     #[test]
     fn a_value_alone_can_take_back_another() {
         for (said, value) in [
@@ -364,6 +411,8 @@ mod tests {
         }
     }
 
+    /// Proves that times, days, sides, colors and lengths replace their own
+    /// kind, and that two of a kind change nothing.
     #[test]
     fn a_time_stands_for_a_time() {
         for (last, meant, whole) in [
@@ -408,3 +457,5 @@ mod tests {
         assert_eq!(same_sort("open taxes", "2024"), None);
     }
 }
+
+// END OF FILE

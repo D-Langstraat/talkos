@@ -1,12 +1,16 @@
 // ============================================================================
-// Test: Paco Canon Validation
+// File: talkos-core/src/core/canon/test_paco_canon_validation.rs
+// Module: Paco Canon Validation (tests)
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
 // Validates that all questions in Paco's character canon:
 //   1. Do NOT conflict with OS canon (OS canon takes priority)
 //   2. Resolve correctly through the CanonResolver
-//   3. Are not falling to LLM when they should be in canon
+//   3. Get their answer from the character canon and not from the OS canon
+//
+// The questions come from the language files. So a new fact there is tested
+// without changing anything here.
 // ============================================================================
 
 #[cfg(test)]
@@ -16,6 +20,8 @@ mod tests {
     use crate::core::characters::paco::PacoCharacter;
     use crate::core::characters::Character;
 
+    /// No question of Paco is also in the OS canon. If it were, his own answer
+    /// would never be heard.
     #[test]
     fn test_all_paco_canon_questions_not_in_os_canon() {
         let os_canon = OsCanon::new();
@@ -68,6 +74,7 @@ mod tests {
         }
     }
 
+    /// Every question that Paco's canon lists also has an answer in it.
     #[test]
     fn test_all_paco_canon_questions_resolve() {
         let resolver = CanonResolver::new();
@@ -102,6 +109,8 @@ mod tests {
         }
     }
 
+    /// The resolver names the character canon as the source of every one of
+    /// them.
     #[test]
     fn test_paco_canon_source_tracking() {
         let resolver = CanonResolver::new();
@@ -144,3 +153,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

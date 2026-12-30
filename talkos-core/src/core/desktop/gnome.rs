@@ -1,12 +1,28 @@
-//! GNOME, as shipped with Ubuntu LTS.
+// ============================================================================
+// File: talkos-core/src/core/desktop/gnome.rs
+// Module: GNOME (desktop adapter)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Turns requests into command lines for GNOME, as shipped with Ubuntu LTS.
+// It is the adapter behind the Desktop trait in desktop/mod.rs.
+//
+//   - It only returns text. Running the commands is up to the caller.
+//   - What isn't special to GNOME, like volume or Wi-Fi, is handed on to the
+//     adapter for plain Linux.
+//   - Settings are changed with gsettings, and running parts of GNOME are
+//     asked with gdbus.
+// ============================================================================
 
 use super::{begun, Desktop, Level, Plain, PowerAction, SystemAction};
 use crate::core::exec::plan::quote;
 
+/// The adapter for GNOME. It holds no data.
 pub struct Gnome;
 
 /// Our entry in GNOME's list of custom shortcuts.
 const SHORTCUT: &str = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/talkos/";
+/// The group of GNOME's settings that holds the list of custom shortcuts.
 const MEDIA_KEYS: &str = "org.gnome.settings-daemon.plugins.media-keys";
 
 /// Settings pages, as (what people say, GNOME's name).
@@ -52,7 +68,8 @@ pub const PAGES: &[(&str, &str)] = &[
     ("system", "system"),
 ];
 
-/// The settings page for a word like "wifi", if GNOME has one.
+/// Returns GNOME's name for the settings page that people call by a word like
+/// "wifi", or None if there is none.
 pub fn settings_page(words: &str) -> Option<&'static str> {
     PAGES
         .iter()
@@ -60,15 +77,25 @@ pub fn settings_page(words: &str) -> Option<&'static str> {
         .map(|(_, page)| *page)
 }
 
+/// Returns the command that sets one of GNOME's settings. The value is quoted
+/// for the shell.
 fn set(schema: &str, key: &str, value: &str) -> String {
     format!("gsettings set {schema} {key} {}", quote(value))
 }
 
+// ============================================================================
+// Public API
+// ============================================================================
+
 impl Gnome {
-    /// Take our shortcut away again, leaving the user's own in place.
+    /// Returns the commands that take our shortcut away again and leave the
+    /// user's own in place.
     pub fn remove_hotkey_commands(&self) -> Vec<String> {
         vec![
             format!(
+                // The entry can stand after another, before another or alone.
+                // The three parts for sed are for these three cases, so no
+                // comma is left over.
                 "list=$(gsettings get {MEDIA_KEYS} custom-keybindings); \
                  list=$(printf %s \"$list\" | sed \"s|, '{SHORTCUT}'||; s|'{SHORTCUT}', ||; s|'{SHORTCUT}'||\"); \
                  gsettings set {MEDIA_KEYS} custom-keybindings \"$list\""
@@ -78,11 +105,17 @@ impl Gnome {
     }
 }
 
+// ============================================================================
+// Integration Points: The Desktop Trait
+// ============================================================================
+
 impl Desktop for Gnome {
+    /// Returns the name of this desktop for people.
     fn name(&self) -> &'static str {
         "GNOME"
     }
 
+    /// Returns the command for something that can be switched or adjusted.
     fn system_command(&self, action: &SystemAction) -> Option<String> {
         const POWER: &str = "gdbus call --session --dest org.gnome.SettingsDaemon.Power \
                              --object-path /org/gnome/SettingsDaemon/Power --method";
@@ -108,6 +141,8 @@ impl Desktop for Gnome {
             SystemAction::DoNotDisturb(on) => set(
                 "org.gnome.desktop.notifications",
                 "show-banners",
+                // GNOME's setting says whether messages are shown, so it is the
+                // other way round.
                 &(!on).to_string(),
             ),
             SystemAction::Screenshot => "gdbus call --session \
@@ -120,6 +155,7 @@ impl Desktop for Gnome {
         })
     }
 
+    /// Returns the command for shutting down, sleeping, locking and so on.
     fn power_command(&self, action: PowerAction) -> Option<String> {
         match action {
             PowerAction::Lock => Some(
@@ -133,15 +169,20 @@ impl Desktop for Gnome {
         }
     }
 
+    /// Returns the command that opens the settings, at `page` if GNOME has it
+    /// and else at the start.
     fn settings_command(&self, page: Option<&str>) -> Option<String> {
         let page = page.and_then(settings_page).unwrap_or_default();
         Some(begun(format!("gnome-control-center {page}").trim_end()))
     }
 
+    /// Returns true: preferences.rs knows where GNOME keeps its settings.
     fn has_preferences(&self) -> bool {
         true
     }
 
+    /// Returns the commands that make `key` run `command` from anywhere. They
+    /// have to run in this order.
     fn hotkey_commands(&self, key: &str, command: &str) -> Vec<String> {
         let ours = |name: &str, value: &str| {
             format!(
@@ -168,6 +209,8 @@ impl Desktop for Gnome {
             ours("name", "TalkOS"),
             ours("command", command),
             // Add our entry to the list without dropping the user's own.
+            // Three cases: our entry is there already, the list is empty, or it
+            // has other entries. An empty list is written as "@as []" by GNOME.
             format!(
                 "list=$(gsettings get {MEDIA_KEYS} custom-keybindings); \
                  case \"$list\" in *{SHORTCUT}*) ;; \
@@ -179,11 +222,17 @@ impl Desktop for Gnome {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::core::exec::lexer;
 
+    /// Checks that our own reader of commands can read every command for the
+    /// system.
     #[test]
     fn every_command_is_well_formed() {
         use SystemAction::*;
@@ -226,6 +275,8 @@ mod tests {
         }
     }
 
+    /// Checks that the volume stays at 100 percent or less, and the brightness
+    /// at 5 or more.
     #[test]
     fn levels_stay_in_range() {
         let volume = Gnome.system_command(&SystemAction::Volume(Level::Set(255)));
@@ -234,6 +285,7 @@ mod tests {
         assert!(brightness.unwrap().contains("int32 5"));
     }
 
+    /// Checks that "do not disturb" switches messages off and not on.
     #[test]
     fn do_not_disturb_hides_banners() {
         let command = Gnome
@@ -242,6 +294,8 @@ mod tests {
         assert!(command.ends_with("show-banners false"));
     }
 
+    /// Checks that an everyday name opens the right page, and that other text
+    /// does not get into the command.
     #[test]
     fn settings_open_on_the_page_people_name() {
         let wifi = Gnome.settings_command(Some("wi-fi")).unwrap();
@@ -250,3 +304,5 @@ mod tests {
         assert!(!unknown.contains("rm"));
     }
 }
+
+// END OF FILE

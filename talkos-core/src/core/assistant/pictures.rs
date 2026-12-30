@@ -1,6 +1,19 @@
-//! "What's in this picture?" Whoever thinks looks at it, when that one can
-//! see: a small copy goes to the model, and the file stays as it is. Without
-//! eyes it says so at once and names what else can be done with a picture.
+// ============================================================================
+// File: talkos-core/src/core/assistant/pictures.rs
+// Module: Pictures (looking at them)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// "What's in this picture?" Whoever thinks looks at it, when that one can
+// see: a small copy goes to the model, and the file stays as it is.
+//
+//   - Without eyes it says so at once and names what else can be done with a
+//     picture.
+//   - The copy has no notes of the camera in it, like where it was taken.
+//   - Closed folders and files that look secret are never shown to a model.
+//   - Before a picture goes to the cloud, the user is asked where that is
+//     needed. The part that sends decides it.
+// ============================================================================
 
 use super::brain::{Carries, NoAnswer, Question};
 use super::brought::AT_MOST;
@@ -15,13 +28,16 @@ use image::{DynamicImage, ImageDecoder, ImageReader, Limits, Rgba, RgbaImage};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
-/// How many dots the longer side has that a model gets. More of them take a
-/// computer without a graphics card minutes, and say little more.
+/// How many dots the longer side has that a model on this computer gets. More
+/// of them take a computer without a graphics card minutes, and say little
+/// more.
 pub(super) const WIDE_HERE: u32 = 768;
+/// The same for a model in the cloud.
 pub(super) const WIDE_THERE: u32 = 1536;
+/// A picture that needs more memory than this to be opened is not read.
 const MOST_MEMORY: u64 = 400 * 1024 * 1024;
 
-/// Words for a picture.
+/// Words for a picture, and for several.
 const PICTURE: &[&str] = &[
     "pic",
     "picture",
@@ -69,11 +85,13 @@ const SEES: &[&str] = &[
     "critique",
 ];
 
+/// Words that begin a question.
 const ASKS: &[&str] = &[
     "what", "what's", "whats", "who", "who's", "is", "are", "does", "do", "how", "which", "tell",
 ];
 
-/// A question about the file, and that can be answered.
+/// With one of these it is a question about the file, or something to do with
+/// it. That needs no eyes.
 const ABOUT_THE_FILE: &[&str] = &[
     "size",
     "big",
@@ -104,7 +122,12 @@ const ABOUT_THE_FILE: &[&str] = &[
     "delete",
 ];
 
-/// Pasted, it has no name that tells anyone anything.
+// ============================================================================
+// Internal Helpers: Reading the Words
+// ============================================================================
+
+/// Returns where a picture is from, to be shown with the answer. A pasted one
+/// has no name that tells anyone anything, so it is only called that.
 fn where_from(one: &Path) -> String {
     let in_a_chat = one.starts_with(crate::core::chat_pictures::folder());
     match in_a_chat || crate::core::boxes::was_pasted(one) {
@@ -113,6 +136,7 @@ fn where_from(one: &Path) -> String {
     }
 }
 
+/// Whether a file is a picture, going by the ending of its name.
 pub(super) fn is_one(path: &Path) -> bool {
     path.extension().is_some_and(|end| {
         [
@@ -122,6 +146,7 @@ pub(super) fn is_one(path: &Path) -> bool {
     })
 }
 
+/// Returns the words of a text in small letters, without the signs around them.
 fn words_of(text: &str) -> Vec<String> {
     text.to_lowercase()
         .replace('\u{2019}', "'")
@@ -131,7 +156,8 @@ fn words_of(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether the answer to this is in what a picture shows.
+/// Whether the answer to this is in what a picture shows. "Describe it" needs
+/// a look, and "how big is it" doesn't.
 pub(super) fn wants_a_look(text: &str) -> bool {
     let words = words_of(text);
     let has = |any: &[&str]| words.iter().any(|w| any.contains(&w.as_str()));
@@ -145,7 +171,8 @@ pub(super) fn wants_a_look(text: &str) -> bool {
     !theirs && !has(ABOUT_THE_FILE) && (has(SEES) || asks)
 }
 
-/// "This pic", "the photo", "my screenshot", and nothing more about which one.
+/// Whether the words point at one picture, like "this pic" or "my screenshot".
+/// Which one that is has to be found out elsewhere.
 fn points_at_one(words: &[String]) -> bool {
     words.windows(2).any(|two| {
         let (which, what) = (two[0].as_str(), two[1].as_str());
@@ -156,7 +183,7 @@ fn points_at_one(words: &[String]) -> bool {
     })
 }
 
-/// One that was looked at, and what was said about it.
+/// The picture that was looked at last, and what was asked and said about it.
 pub(super) struct Looked {
     files: Vec<PathBuf>,
     said: Vec<(String, String)>,
@@ -165,8 +192,13 @@ pub(super) struct Looked {
 /// How much of what was said about a picture goes along with the next look.
 const SAID_BEFORE: usize = 3;
 
+// ============================================================================
+// Public API: Finding the Picture
+// ============================================================================
+
 impl Assistant {
-    /// The one in view came with words, and stands in the chat.
+    /// Whether the picture in view came with words or was pasted, and so stands
+    /// in the chat.
     fn was_brought(&self) -> bool {
         let pasted = |all: Vec<PathBuf>| all.iter().any(|one| crate::core::boxes::was_pasted(one));
         let last = self.turns.iter().rev().find(|turn| turn.role == "user");
@@ -174,8 +206,9 @@ impl Assistant {
             || self.pictures_in_view(0).is_some_and(pasted)
     }
 
-    /// "And the sky?", right after a look: whatever is talk then may be about
-    /// the picture, and only who sees it again can answer.
+    /// Answers "and the sky?" right after a look. Whatever is talk then may be
+    /// about the picture, and only who sees it again can answer. Returns None
+    /// if no picture is in view.
     pub(super) fn looks_again(
         &mut self,
         session: &mut Session,
@@ -193,7 +226,10 @@ impl Assistant {
         Some(self.look_at(session, &files, text, progress))
     }
 
-    /// "Describe the photo" about one that was dropped, made or named here.
+    /// Answers "describe the photo" about one that was dropped, made or named.
+    ///
+    /// A name is looked for among the last files and then in the usual folders.
+    /// Returns None if the text isn't about a picture that could be meant.
     pub(super) fn about_a_picture(
         &mut self,
         session: &mut Session,
@@ -245,8 +281,17 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Integration Points: Asking the Model
+// ============================================================================
+
 impl Assistant {
-    /// Look at one that lies here, and answer what they ask about it.
+    /// Looks at these files and returns the answer to what is asked about them.
+    ///
+    /// A model that can use tools gets them as part of the chat. Any other gets
+    /// one question with small copies and what was said about them before.
+    /// Nothing is sent when one of the files is closed, secret or can not be
+    /// read, and the answer says why.
     pub(super) fn look_at(
         &mut self,
         session: &mut Session,
@@ -354,19 +399,28 @@ impl Assistant {
     }
 }
 
-/// A smaller one, the right way up and without what a camera writes into it,
-/// like where it was taken. As a JPEG file in base64.
+// ============================================================================
+// Internal Helpers: The Small Copy
+// ============================================================================
+
+/// Returns a smaller copy of a picture as a JPEG file in base64, which is text
+/// that can stand in a message to a model. None if it can not be read.
+///
+/// It is the right way up and without what a camera writes into it, like
+/// where it was taken. `wide` is the most dots of its longer side.
 pub(super) fn small_copy(path: &Path, wide: u32) -> Option<String> {
     small_file(path, wide).map(|file| BASE64.encode(file))
 }
 
-/// The same as the file itself.
+/// Returns the same copy as the bytes of the file.
 pub(super) fn small_file(path: &Path, wide: u32) -> Option<Vec<u8>> {
     let mut reader = ImageReader::open(path).ok()?.with_guessed_format().ok()?;
     let mut limits = Limits::default();
     limits.max_alloc = Some(MOST_MEMORY);
     reader.limits(limits);
     let mut decoder = reader.into_decoder().ok()?;
+    // The camera notes how it was held. The copy loses that note, so the
+    // picture itself is turned.
     let turned = decoder.orientation().ok();
     let mut whole = DynamicImage::from_decoder(decoder).ok()?;
     if let Some(turned) = turned {
@@ -386,7 +440,8 @@ pub(super) fn small_file(path: &Path, wide: u32) -> Option<Vec<u8>> {
     Some(file.into_inner())
 }
 
-/// The plain truth, and what can be done with it instead.
+/// Returns the answer for when nobody can see, with buttons for what else can
+/// be done with the picture.
 pub(super) fn cant_look_at(files: &[PathBuf]) -> Reply {
     let [one] = files else {
         return Reply::say(t!("pictures.cant_look_at_these"))
@@ -399,10 +454,16 @@ pub(super) fn cant_look_at(files: &[PathBuf]) -> Reply {
         .choice(t!("dropped.wallpaper"), "make it my wallpaper")
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The copy has the right size and is white where the picture can be seen
+    /// through. A file that is no picture gives none.
     #[test]
     fn a_copy_is_small_and_white_where_nothing_is() {
         let file = std::env::temp_dir().join(format!("talkos-kite-{}.png", std::process::id()));
@@ -417,6 +478,7 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
     }
 
+    /// Questions that need eyes are told from those about the file.
     #[test]
     fn what_only_eyes_can_tell_is_told_apart() {
         for text in [
@@ -443,3 +505,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

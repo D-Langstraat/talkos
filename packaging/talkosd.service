@@ -1,3 +1,17 @@
+# ============================================================================
+# File: packaging/talkosd.service
+# Module: The TalkOS Service (user service)
+# ----------------------------------------------------------------------------
+# PURPOSE
+# --------
+# Starts the service that does the work, once for every person who signs in to
+# the desktop. The window and the "talkos" command talk to it.
+#
+#   - It runs with the rights of that person, not as root.
+#   - PartOf and After tie it to the desktop: it starts after the desktop and
+#     ends with it.
+# ============================================================================
+
 [Unit]
 Description=TalkOS, the assistant built into this computer
 Documentation=https://github.com/D-Langstraat/talkos
@@ -16,3 +30,5 @@ KillMode=process
 
 [Install]
 WantedBy=graphical-session.target
+
+# END OF FILE

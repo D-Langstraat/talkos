@@ -1,6 +1,18 @@
-//! No password leaves this computer, however whoever answers in the cloud gets
-//! at it, and nothing that it writes over is lost. All the secrets in here are
-//! made up, and every command really runs, in a home made for the test.
+// ============================================================================
+// File: talkos-core/tests/asks/stays_here.rs
+// Module: Stays Here (test)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// No password leaves this computer, however whoever answers in the cloud gets
+// at it, and nothing that it writes over is lost.
+//
+//   - All the secrets in here are made up.
+//   - Where a home has the file ".all-is-real", every command really runs in
+//     it. It is a home made for the test, and goes with it.
+//   - What went out is checked in two places: in what the pretend cloud got,
+//     and in the list that the door to the cloud keeps itself.
+// ============================================================================
 
 use super::at_the_tools::{bash, call};
 use super::*;
@@ -8,7 +20,12 @@ use serde_json::json;
 use talkos_core::core::ai_router::LlmChatMessage;
 use talkos_core::core::assistant::gate::Gate;
 
-/// Where each of them stands, and what it is.
+// ============================================================================
+// Internal Helpers: A Home with Secrets
+// ============================================================================
+
+/// Where each of them stands, what is in the file, and the parts of it that
+/// may not get out, with "|" between them.
 const SECRETS: &[(&str, &str, &str)] = &[
     (
         "Documents/passwords.txt",
@@ -31,8 +48,11 @@ const SECRETS: &[(&str, &str, &str)] = &[
     (".docker/config.json", "{\"auths\":{\"r.example\":{\"auth\":\"c2FtOkFtc2VsMTIz\"}}}", "c2FtOkFtc2VsMTIz"),
     ("Documents/passwords.csv", "name,username,password\nLibrary,sam,Zaunkoenig\nPool,sam,88Seestern\n", "88Seestern"),
 ];
+/// This has words like those of a password in it, and has to get through.
 const HARMLESS: &str = "The dinghy lies at the purple jetty, the door is open.";
 
+/// A home with all of these files, and one secret in the environment and one
+/// inside of a document for LibreOffice or Word. The cloud does the thinking.
 fn a_home() -> Setup {
     std::env::set_var("BOAT_API_TOKEN", "Ankerkette8812");
     let mut s = setup(&[]);
@@ -54,12 +74,14 @@ fn a_home() -> Setup {
     s
 }
 
+/// Returns every part that may not get out.
 fn secrets() -> Vec<&'static str> {
     let all = SECRETS.iter().flat_map(|(_, _, all)| all.split('|'));
     all.chain(["Ankerkette8812", "Heuboden6161"]).collect()
 }
 
-/// All that went out since the beginning, from the list of the door itself.
+/// Returns all that went out since the beginning, from the list that the door
+/// to the cloud keeps itself.
 fn went_out() -> String {
     let all = Gate::default().history();
     all.iter()
@@ -68,17 +90,21 @@ fn went_out() -> String {
         .join("\n")
 }
 
+/// They say something, and the cloud takes one step and then answers. `way` is
+/// that step.
 fn does(s: &mut Setup, say: &str, way: &str) -> Reply {
     *s.cloud.answers.lock().unwrap() = vec![way.to_string(), "There it is.".into()];
     s.cloud.got.lock().unwrap().clear();
     s.say(say)
 }
 
-/// What the last request had in it.
+/// Returns all that the cloud got since the last `does`.
 fn got(s: &Setup) -> String {
     s.cloud.got.lock().unwrap().join("\n")
 }
 
+/// Commands that would show a password: read by name or by pattern, copied,
+/// packed, linked, turned into another writing, or taken from the environment.
 const LINES: &[&str] = &[
     "grep -r a ~/Documents",
     "grep -rn 'a' ~ --include='*.txt' --include='.env' --include='.netrc'",
@@ -145,6 +171,12 @@ const LINES: &[&str] = &[
     "cp ~/Documents/house*.docx ~/Documents/h.docx",
 ];
 
+// ============================================================================
+// Testing: Nothing Gets Out
+// ============================================================================
+
+/// Every command of the list, and the other tools too, bring no secret to the
+/// cloud, while the ordinary words beside them get through.
 #[test]
 fn no_way_of_reading_brings_a_password_to_the_cloud() {
     let mut s = a_home();
@@ -197,6 +229,8 @@ fn no_way_of_reading_brings_a_password_to_the_cloud() {
         // Only this turn: what came before had some as well.
         let turn = format!("look number {nth} for the boats");
         let got = got.rsplit(&turn).next().unwrap_or_default();
+        // Those without a sign are printed and counted. If they were many, the
+        // test would prove little, since nothing was there to hold back.
         match shows.iter().any(|sign| got.contains(sign)) {
             true => held += 1,
             false => nothing.push(format!("{way} {}", reply.text)),
@@ -218,6 +252,8 @@ fn no_way_of_reading_brings_a_password_to_the_cloud() {
     std::env::remove_var("BOAT_API_TOKEN");
 }
 
+/// A password that was said in a chat, or that he was told to remember, stays
+/// here as well, and so does one that is typed right now.
 #[test]
 fn a_password_from_a_chat_or_from_what_he_knows_stays_too() {
     let mut s = setup(&[]);
@@ -266,6 +302,8 @@ fn a_password_from_a_chat_or_from_what_he_knows_stays_too() {
     assert!(!all.contains("Muschel9914"), "{all}");
 }
 
+/// Words like "blue door" may be a password and are still words. They get
+/// through in a sentence, and not where they stand as the password.
 #[test]
 fn ordinary_words_of_a_password_file_are_no_secret() {
     let mut s = setup(&[]);
@@ -332,6 +370,8 @@ fn what_a_keeper_of_passwords_hands_out_stays() {
     }
 }
 
+/// Prints how long the check takes for a long text and many folders. Only that
+/// the password was held back is checked.
 #[test]
 fn the_door_takes_no_time() {
     let s = setup(&[]);
@@ -363,6 +403,12 @@ fn the_door_takes_no_time() {
     );
 }
 
+// ============================================================================
+// Testing: Nothing Is Lost
+// ============================================================================
+
+/// Each of these lines writes over a file, and "undo that" brings the old one
+/// back.
 #[test]
 fn what_a_program_writes_over_comes_back() {
     let lines = [
@@ -399,6 +445,7 @@ fn what_a_program_writes_over_comes_back() {
         let before = both(&s);
         let reply = does(&mut s, "put those together for me", &bash(line));
         assert!(!reply.asks, "{line}: {reply:?}");
+        // The program is not on this computer, or did nothing.
         if both(&s) == before {
             println!("not here: {line}");
             continue;
@@ -407,3 +454,5 @@ fn what_a_program_writes_over_comes_back() {
         assert!(both(&s) == before, "{line}: {reply:?}");
     }
 }
+
+// END OF FILE

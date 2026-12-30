@@ -1,9 +1,22 @@
-//! Which programs kept this computer busy, also a while ago.
-//!
-//! "Why was it so slow this morning?" can't be answered by looking now. So
-//! TalkOS looks once a minute, and writes down only the minutes that were
-//! busy: when, which program and how much of the processor or the memory it
-//! had. Never what was open in it. It stays for two weeks, on this computer.
+// ============================================================================
+// File: talkos-core/src/core/busy.rs
+// Module: Busy Minutes (record)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Knows which programs kept this computer busy, also a while ago.
+//
+//   - Why: "why was it so slow this morning?" can't be answered by looking
+//     now. So TalkOS looks once a minute, and writes down only the minutes
+//     that were busy.
+//   - What is kept: when, which program, and how much of the processor or the
+//     memory it had. Never what was open in it.
+//   - Where: a table in the database of core/system_record.rs, on this
+//     computer. Minutes older than two weeks are deleted when a new busy one
+//     is written.
+//   - How: everything is read from /proc. What a program did is the difference
+//     between two looks.
+// ============================================================================
 
 use chrono::{DateTime, Local, TimeDelta, TimeZone};
 use rusqlite::{params, Connection};
@@ -16,15 +29,18 @@ use std::time::Instant;
 const KEPT: TimeDelta = TimeDelta::days(14);
 /// The clock that the kernel counts a program's work with, per second.
 const TICKS: f64 = 100.0;
-/// This much of the whole processor is busy, and so is one program that has
-/// this much of one core.
+/// This part of the whole processor in use makes a minute busy.
 const ALL_BUSY: f64 = 0.5;
+/// The part of one core that makes a single program busy.
 const ONE_BUSY: f64 = 0.9;
 /// With less of the memory left than this, everything gets slow.
 const TIGHT: f64 = 0.08;
 /// Less than this of a core is nothing to talk about.
 const WORTH_IT: f64 = 0.25;
 
+/// The table with one row for each program in a busy minute. `of_all` is the
+/// part of the whole processor from 0 to 1, `kb` the memory, and `tight` is 1
+/// when the memory was nearly full.
 pub(super) const TABLE: &str = "
     CREATE TABLE IF NOT EXISTS busy (
         at_ms INTEGER NOT NULL,
@@ -39,6 +55,8 @@ pub(super) const TABLE: &str = "
 ";
 
 /// One process as it is right now.
+///
+/// `ticks` is the processor time since it started, and `kb` the memory it has.
 struct Process {
     program: String,
     unit: String,
@@ -47,6 +65,9 @@ struct Process {
 }
 
 /// Everything that runs, at one moment.
+///
+/// The key of `all` is the process id together with the start time, because
+/// the system uses the id of a program that ended again for a new one.
 pub struct Look {
     at: Instant,
     all: HashMap<(u32, u64), Process>,
@@ -77,17 +98,31 @@ pub struct Minute {
     pub tight: bool,
 }
 
-/// `1234 (Web Content) S 1 ...`: a name may hold anything, also brackets.
+/// Reads one line of /proc/PID/stat and returns the name, the processor time
+/// in ticks and the start time. None if the line is not of that kind.
+///
+/// The line is like `1234 (Web Content) S 1 ...`. A name may hold anything,
+/// also brackets, so it ends at the last bracket of the line.
 fn read_stat(line: &str) -> Option<(String, u64, u64)> {
     let (from, to) = (line.find('(')?, line.rfind(')')?);
     let rest: Vec<&str> = line.get(to + 1..)?.split_whitespace().collect();
+    // `rest` starts at the third field of the line. So 11 and 12 are the time
+    // in the program and in the kernel for it (fields 14 and 15), and 19 is the
+    // start time (field 22).
     let number = |i: usize| rest.get(i)?.parse::<u64>().ok();
     let ticks = number(11)? + number(12)?;
     Some((line.get(from + 1..to)?.to_string(), ticks, number(19)?))
 }
 
+// ============================================================================
+// Public API: Taking a Look
+// ============================================================================
+
 impl Look {
-    /// `proc` is `/proc` everywhere but in tests.
+    /// Looks at everything that runs right now and returns it.
+    ///
+    /// `proc` is `/proc` everywhere but in tests. A process that ends while it is
+    /// read is left out.
     pub fn take(proc: &Path) -> Self {
         let words = |path: &Path| fs::read_to_string(path).unwrap_or_default();
         let mut all = HashMap::new();
@@ -105,6 +140,8 @@ impl Look {
             };
             let pages = words(&at.join("statm"));
             let pages = pages.split_whitespace().nth(1);
+            // The second number in statm is the memory in use, in pages of 4
+            // kB.
             let kb = pages.and_then(|p| p.parse::<u64>().ok()).unwrap_or(0) * 4;
             // The kernel's own have no size.
             if kb == 0 {
@@ -128,6 +165,8 @@ impl Look {
                 .unwrap_or(0)
         };
         let cores = words(&proc.join("stat"));
+        // One line for each core: "cpu0", "cpu1". The line "cpu " is all of
+        // them.
         let cores = cores
             .lines()
             .filter(|l| l.starts_with("cpu") && !l.starts_with("cpu "))
@@ -141,32 +180,44 @@ impl Look {
         }
     }
 
+    /// Returns the memory that programs can still get, in kB.
     pub fn free_kb(&self) -> u64 {
         self.free_kb
     }
 
+    /// Returns the whole memory of this computer, in kB.
     pub fn total_kb(&self) -> u64 {
         self.total_kb
     }
 
+    /// Returns the number of cores, at least 1.
     pub fn cores(&self) -> f64 {
         self.cores
     }
 
+    /// Returns whether the memory was nearly full. False if its size is not
+    /// known.
     fn is_tight(&self) -> bool {
         self.total_kb > 0 && (self.free_kb as f64) < self.total_kb as f64 * TIGHT
     }
 
     /// What each program did since an earlier look, the hardest worker first.
+    ///
+    /// Looks that are very close together count as 0.05 seconds apart, so
+    /// nothing is divided by zero.
     pub fn since(&self, before: &Look) -> Vec<Share> {
         let seconds = self.at.duration_since(before.at).as_secs_f64();
         self.shares(before, seconds.max(0.05))
     }
 
+    /// Does the work of `since` for a given number of seconds. Tests use it to
+    /// say that a minute went by without waiting for one.
     fn shares(&self, before: &Look, seconds: f64) -> Vec<Share> {
         let mut found: HashMap<(&str, &str), Share> = HashMap::new();
         let mut most: HashMap<(&str, &str), f64> = HashMap::new();
         for (id, now) in &self.all {
+            // A process that wasn't there before did all of its work since
+            // then.
             let did = now
                 .ticks
                 .saturating_sub(before.all.get(id).map_or(0, |then| then.ticks));
@@ -208,7 +259,15 @@ impl Look {
     }
 }
 
-/// What of a minute is worth writing down. Nothing, most of the time.
+// ============================================================================
+// Internal Helpers
+// ============================================================================
+
+/// Picks what of a minute is worth writing down. Nothing, most of the time.
+///
+/// Returns the programs, and whether it is because of the memory. With a full
+/// memory it is the two that have the most of it, otherwise up to three that
+/// worked the hardest.
 fn worth_it(look: &Look, shares: &[Share]) -> (Vec<Share>, bool) {
     if look.is_tight() {
         let mut big = shares.to_vec();
@@ -225,6 +284,15 @@ fn worth_it(look: &Look, shares: &[Share]) -> (Vec<Share>, bool) {
     (hard.take(3).cloned().collect(), false)
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
+/// Writes the busy programs of one minute into the database and returns how
+/// many there were.
+///
+/// `shares` is what `Look::since` gave for `look`. When something is written,
+/// the rows older than KEPT are deleted too.
 pub(super) fn write(
     conn: &Connection,
     at: DateTime<Local>,
@@ -254,7 +322,8 @@ pub(super) fn write(
     Ok(shares.len())
 }
 
-/// The busy minutes between two moments, the oldest first.
+/// Reads the busy minutes between two moments, the oldest first, and in one
+/// minute the hardest worker first.
 pub(super) fn between(
     conn: &Connection,
     from: DateTime<Local>,
@@ -284,10 +353,16 @@ pub(super) fn between(
     rows.collect()
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Writes the files of one made-up process below `proc`. `ticks` is its
+    /// processor time and `mb` its memory.
     fn process(proc: &Path, pid: u32, name: &str, unit: &str, ticks: u64, mb: u64) {
         let at = proc.join(pid.to_string());
         fs::create_dir_all(&at).unwrap();
@@ -298,6 +373,7 @@ mod tests {
         fs::write(at.join("cgroup"), format!("0::{unit}\n")).unwrap();
     }
 
+    /// A program whose name has brackets and spaces in it is read right.
     #[test]
     fn a_name_may_hold_brackets() {
         let line = format!("7 (a) b) c) S {}30 12 0 0 20 0 1 0 555 1", "0 ".repeat(10));
@@ -305,6 +381,8 @@ mod tests {
         assert_eq!(read_stat("nothing"), None);
     }
 
+    /// Only the work between two looks counts, a group of processes is one app,
+    /// and quiet minutes are not written down.
     #[test]
     fn what_worked_since_then_counts_and_not_what_worked_before() {
         let dir = tempfile::tempdir().unwrap();
@@ -357,3 +435,5 @@ mod tests {
         assert_eq!(kept[0].kb, 800 * 1024);
     }
 }
+
+// END OF FILE

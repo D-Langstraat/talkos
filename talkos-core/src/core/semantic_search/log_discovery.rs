@@ -2,16 +2,18 @@
 // File: talkos-core/src/core/semantic_search/log_discovery.rs
 // Module: Log Discovery
 // ----------------------------------------------------------------------------
-// PURPOSE (ST-0802)
+// PURPOSE
 // --------
-// Discovers log files from .talkos/logs/runtime/ and .talkos/logs/build/
-// with deterministic ordering and per-subtype scan limits.
+// Finds the log files that are worth indexing, in the folders logs/runtime and
+// logs/build of the TalkOS data folder (ST-0802). The search service reads and
+// chunks what is returned here.
 //
-// Features:
-//   - Per-subtype scan limits (100 files, 100 MB each)
-//   - Deterministic ordering (mtime DESC, path ASC)
-//   - Age and size filtering
-//   - UTF-8 validation (handled at ingestion level)
+//   - Limits: each folder has its own, so many build logs never push out the
+//     runtime logs. See `LogDiscoveryConfig`.
+//   - Order: newest first, and by path when the times are equal. The limits
+//     then leave out the oldest files, and every run gives the same list.
+//   - Only names and sizes are looked at. Whether a file is valid text is
+//     checked later, when it is read.
 // ============================================================================
 
 use crate::core::stores;
@@ -20,7 +22,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Configuration for log discovery
+/// Limits for the search for logs. "Per subtype" means that the runtime logs
+/// and the build logs are counted apart.
 pub struct LogDiscoveryConfig {
     pub max_files_per_source: usize,     // Default: 100 (per subtype)
     pub max_total_bytes_per_source: u64, // Default: 100 MB (per subtype)
@@ -29,6 +32,7 @@ pub struct LogDiscoveryConfig {
 }
 
 impl Default for LogDiscoveryConfig {
+    /// Returns the usual limits.
     fn default() -> Self {
         Self {
             max_files_per_source: 100,
@@ -39,7 +43,8 @@ impl Default for LogDiscoveryConfig {
     }
 }
 
-/// Discovered log file metadata
+/// One log file that was found: where it is, its name in the index, which kind
+/// it is, when it was changed and how big it is.
 pub struct DiscoveredLog {
     pub abs_path: PathBuf, // Absolute path for reading
     pub rel_path: String,  // Repo-relative (".talkos/<path>"), forward slashes
@@ -48,10 +53,10 @@ pub struct DiscoveredLog {
     pub size_bytes: u64,
 }
 
-/// Discover all log files from runtime and build directories.
+/// Returns the runtime logs and then the build logs that are worth indexing.
 ///
-/// Returns discovered logs sorted by mtime DESC, path ASC (deterministic).
-/// Each subtype (runtime/build) gets its own scan budget (100 files, 100 MB).
+/// Within each kind the newest comes first. A folder that does not exist is
+/// skipped; one that can not be read gives an error.
 pub fn discover_logs(config: &LogDiscoveryConfig) -> io::Result<Vec<DiscoveredLog>> {
     let mut discovered = Vec::new();
 
@@ -70,9 +75,10 @@ pub fn discover_logs(config: &LogDiscoveryConfig) -> io::Result<Vec<DiscoveredLo
     Ok(discovered)
 }
 
-/// Discover log files for a specific subtype (runtime or build).
+/// Finds the logs in one folder, newest first, within the limits of `config`.
 ///
-/// Applies per-subtype scan limits and deterministic ordering.
+/// `subtype` ("runtime" or "build") is only noted with each file. Folders
+/// inside `root` are not searched.
 fn discover_subtype(
     root: &Path,
     subtype: &str,
@@ -160,11 +166,11 @@ fn discover_subtype(
             break;
         }
 
-        // Compute repo-relative path (LOCKED: skip deterministically if outside repo)
+        // The name in the index begins with ".talkos/" wherever the data folder is.
+        // A file outside of that folder has no such name and is skipped.
         let rel_path: String = match path.strip_prefix(&state_root) {
             Ok(rel) => format!(".talkos/{}", rel.to_string_lossy().replace('\\', "/")),
             Err(_) => {
-                // Skip files outside repo root (increment counter deterministically)
                 continue;
             }
         };
@@ -182,3 +188,5 @@ fn discover_subtype(
 
     Ok(discovered)
 }
+
+// END OF FILE

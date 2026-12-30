@@ -1,10 +1,20 @@
-//! One plain color for something that has a background: the desktop, or the
-//! Smart Terminal itself.
-//!
-//! People have many names for these, so all of them are kept here, in one
-//! place. "Background" and "screen" fit both. Then the one that was just
-//! changed is meant, or the one that this person meant last time, and before
-//! either is known, they are asked once.
+// ============================================================================
+// File: talkos-core/src/core/assistant/one_color.rs
+// Module: One Color (plain backgrounds)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// One plain color for something that has a background: the desktop, or the
+// Smart Terminal itself.
+//
+//   - People have many names for these, so all of them are kept here, in one
+//     place.
+//   - "Background" and "screen" fit both. Then the one that was just changed
+//     is meant, or the one that this person meant last time. Before either is
+//     known, they are asked once, and the answer is kept.
+//   - Limit: every word has to be known, or the sentence is about something
+//     else. A color is one that Paco has a name for, or a code like #a1b2c3.
+// ============================================================================
 
 use super::engine::Assistant;
 use super::everyday::{code_of_color, COLORS};
@@ -14,25 +24,30 @@ use crate::core::undo::LOOK;
 use crate::core::ways::How;
 use crate::t;
 
+/// What gets the color.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Of {
     Desktop,
     /// The Smart Terminal.
     Here,
+    /// The words fit both.
     Either,
 }
 
+/// What someone asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wish {
     pub of: Of,
-    /// "dark blue"
+    /// The color as they said it, like "dark blue".
     pub color: String,
+    /// The code of the color, with # and six digits.
     pub code: String,
     /// In their words, to know them again.
     pub said: String,
 }
 
-/// The longest first, so "the background of my desktop" is no background.
+/// What each one is called, looked for from top to bottom. The words that fit
+/// both come last, so "the background of my desktop" is about the desktop.
 const NAMES: &[(Of, &[&str])] = &[
     (
         Of::Here,
@@ -161,12 +176,19 @@ const AROUND: &[&str] = &[
     "you",
     "your",
 ];
-/// Someone who tells or asks something has no wish.
+/// Someone who begins with one of these tells or asks something and has no
+/// wish.
 const TELLS: &[&str] = &[
     "what", "what's", "why", "which", "how", "when", "where", "who", "is", "are", "was", "did",
     "does", "do", "if",
 ];
 
+// ============================================================================
+// Public API: Reading the Request
+// ============================================================================
+
+/// Reads which background should get which color, or returns None if the text
+/// asks for something else.
 pub(super) fn understand(text: &str) -> Option<Wish> {
     let low = text.to_lowercase().replace('\u{2019}', "'");
     let words: Vec<&str> = low
@@ -176,6 +198,9 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     if words.len() > 16 || words.first().is_some_and(|w| TELLS.contains(w)) {
         return None;
     }
+    // `left` is what nothing has explained yet. `take` removes a name from it
+    // and says whether it was there. The spaces around it make sure that only
+    // whole words are taken.
     let mut left = format!(" {} ", words.join(" "));
     let mut take = |name: &str| {
         let with = format!(" {name} ");
@@ -187,6 +212,8 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     };
     let mut of = None;
     for (which, names) in NAMES {
+        // No `any` here: it would stop at the first name, and all of them have
+        // to be taken out.
         let named = names.iter().filter(|name| take(name)).count() > 0;
         match (named, of) {
             (false, _) => {}
@@ -198,6 +225,7 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         }
     }
     let of = of?;
+    // The longest first, so that "dark blue" is not taken for "blue".
     let mut colors: Vec<&str> = COLORS.iter().map(|(name, _)| *name).collect();
     colors.sort_by_key(|name| std::cmp::Reverse(name.len()));
     let written = |w: &&str| {
@@ -227,7 +255,13 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     })
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 impl Assistant {
+    /// Gives the background its color and returns the answer, or asks which one
+    /// is meant. An answer to that question is learned for the next time.
     pub(super) fn one_color(&mut self, wish: &Wish) -> Reply {
         let asked = std::mem::take(&mut self.asked_which_background);
         let of = match wish.of {
@@ -274,7 +308,8 @@ impl Assistant {
         reply
     }
 
-    /// "It" and "the background" are what was changed a moment ago.
+    /// Returns the background that got the last change, if that was in the last
+    /// ten minutes: "it" and "the background" are what was changed just now.
     fn the_one_just_colored(&self) -> Option<Of> {
         let lately = chrono::Local::now() - chrono::Duration::minutes(10);
         let all = self.parts.undo.all();
@@ -292,6 +327,8 @@ impl Assistant {
             .then_some(Of::Here)
     }
 
+    /// Returns the one that this person meant before, when their words fitted
+    /// both.
     fn meant_before(&self) -> Option<Of> {
         // An answer or a correction from any time, about any color.
         let pairs = self.learned.said_and_meant();
@@ -303,10 +340,16 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Sentences from a file that nobody works towards: most of them have to be
+    /// right, and none may be taken for something else.
     #[test]
     fn a_color_finds_what_it_is_for() {
         let (mut right, mut wrong, mut all) = (0, 0, 0);
@@ -335,3 +378,5 @@ mod tests {
         assert!(right >= 26 && wrong == 0, "{right} of {all}, {wrong} wrong");
     }
 }
+
+// END OF FILE

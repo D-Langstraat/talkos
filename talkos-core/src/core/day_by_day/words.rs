@@ -1,14 +1,30 @@
-//! A setting in words: what it does, as whoever made it says it, and its
-//! value without the marks of the program.
+// ============================================================================
+// File: talkos-core/src/core/day_by_day/words.rs
+// Module: Day by Day: Words
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Says a setting in words: what it does, as whoever made it says it, its
+// value when nobody set it, and its value without the marks of the program.
+//
+//   - Source: the schema files of the desktop. These are XML files in which
+//     every program describes its settings.
+//   - Why no XML library: only two small pieces of each file are needed, and
+//     the files have one fixed form. So the text is searched directly.
+//   - Limit: the descriptions are in English, as they are in those files.
+// ============================================================================
 
 use std::fs;
 use std::path::Path;
 
-/// Where the desktop keeps what its settings do.
+/// The folder in which the desktop keeps what its settings do.
 pub const TOLD_IN: &str = "/usr/share/glib-2.0/schemas";
 
-/// "org/gnome/desktop/session/idle-delay": "Time before session is considered
-/// idle".
+/// Returns the one line that describes a setting, or None if there is none.
+///
+/// `name` is the full name. For "org/gnome/desktop/session/idle-delay" the
+/// answer is "Time before session is considered idle". `told_in` is the
+/// folder with the schema files, usually TOLD_IN.
 pub fn what_it_does(name: &str, told_in: &Path) -> Option<String> {
     let (group, key) = name.rsplit_once('/')?;
     let place = ["path=\"/", group, "/\""].concat();
@@ -19,6 +35,9 @@ pub fn what_it_does(name: &str, told_in: &Path) -> Option<String> {
         .filter(|path| path.to_string_lossy().ends_with(".gschema.xml"))
         .find_map(|path| {
             let text = fs::read_to_string(path).ok()?;
+            // First the group is cut out of the file, then the one setting out
+            // of the group. Otherwise a setting of the same name in another
+            // group could answer.
             let schema = &text[text.find(&place)?..];
             let schema = &schema[..schema.find("</schema>").unwrap_or(schema.len())];
             let one = &schema[schema.find(&key)?..];
@@ -27,6 +46,7 @@ pub fn what_it_does(name: &str, told_in: &Path) -> Option<String> {
             let (_, told) = told.split_once('>')?;
             let (told, _) = told.split_once("</summary>")?;
             let told = told.split_whitespace().collect::<Vec<_>>().join(" ");
+            // "&amp;" has to come last. Otherwise "&amp;lt;" would become "<".
             let plain = told
                 .replace("&quot;", "\"")
                 .replace("&apos;", "'")
@@ -37,8 +57,10 @@ pub fn what_it_does(name: &str, told_in: &Path) -> Option<String> {
         })
 }
 
-/// What a setting is when nobody set it. Ubuntu has a word of its own for
-/// some, and that one counts.
+/// Returns what a setting is when nobody set it, or None if it isn't known.
+///
+/// Ubuntu has a word of its own for some, and that one counts. `name` and
+/// `told_in` are the same as for `what_it_does`.
 pub fn default_of(name: &str, told_in: &Path) -> Option<String> {
     let (group, key) = name.rsplit_once('/')?;
     let schema = group.replace('/', ".");
@@ -48,6 +70,8 @@ pub fn default_of(name: &str, told_in: &Path) -> Option<String> {
             .map(|file| file.path())
             .filter(|path| path.to_string_lossy().ends_with(ending))
             .collect();
+        // The files are read by name, and a later one counts more. That is how
+        // the desktop does it too.
         paths.sort();
         paths
             .iter()
@@ -60,6 +84,8 @@ pub fn default_of(name: &str, told_in: &Path) -> Option<String> {
         let mut inside = false;
         for line in text.lines().map(str::trim) {
             if let Some(of) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+                // A group can be meant for one kind of desktop only, with
+                // ":ubuntu" behind its name.
                 inside = of == schema || of.strip_suffix(":ubuntu") == Some(&schema);
             } else if let Some(value) = line.strip_prefix(&start).filter(|_| inside) {
                 own = Some(value.trim().to_string());
@@ -85,7 +111,8 @@ pub fn default_of(name: &str, told_in: &Path) -> Option<String> {
     })
 }
 
-/// `uint32 900` is 900, and `'dark'` is dark.
+/// Returns a value the way a person would write it: `uint32 900` is 900, and
+/// `'dark'` is dark. A list stays as it is.
 pub fn plain(value: &str) -> &str {
     let value = value.trim();
     let bare = match value.split_once(' ') {
@@ -99,10 +126,15 @@ pub fn plain(value: &str) -> &str {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Checks that the description is found, and only in the right group.
     #[test]
     fn a_setting_is_said_the_way_its_maker_does() {
         let folder = tempfile::tempdir().unwrap();
@@ -123,6 +155,8 @@ mod tests {
         assert_eq!(does("org/y/only-here").as_deref(), Some("Yes"));
     }
 
+    /// Checks that the default comes from the schema, or from Ubuntu when it
+    /// has its own.
     #[test]
     fn what_nobody_set_is_known_as_well() {
         let folder = tempfile::tempdir().unwrap();
@@ -145,6 +179,7 @@ mod tests {
         assert_eq!(is("org/x/nothing"), None);
     }
 
+    /// Checks that types and quotes go away, and that a list stays whole.
     #[test]
     fn values_without_marks() {
         for (value, says) in [
@@ -157,3 +192,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

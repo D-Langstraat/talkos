@@ -1,9 +1,22 @@
-//! "What was my screen timeout last Tuesday?", "put my settings back like they
-//! were in March", "how hot is my PC?"
-//!
-//! The record of the days has all of it since it began. Here is how to ask for
-//! one moment of it, and how to go back there. What the record doesn't know is
-//! said, and never made up.
+// ============================================================================
+// File: talkos-core/src/core/assistant/back_then.rs
+// Module: Back Then (how it was at one moment)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Answers "what was my screen timeout last Tuesday?" and "how hot is my PC?",
+// and carries out "put my settings back like they were in March".
+//
+//   - Where it comes from: the record of the days (core/day_by_day) has the
+//     settings and readings since it began. Here is how to ask for one moment
+//     of it, and how to go back there.
+//   - Honest: what the record does not know is said, and never made up.
+//   - How it fits in: the engine calls understand() and about_back_then().
+//     old_talk.rs uses Span for the time of old chats, and health.rs uses
+//     where_it_is_warm().
+//   - Going back is a change like any other, so "undo" takes it back.
+//   - Limit: the words for a time are English.
+// ============================================================================
 
 use chrono::{DateTime, Datelike, Days, Local, Months, NaiveDate, NaiveTime, TimeZone};
 use std::path::Path;
@@ -25,17 +38,22 @@ pub(super) struct Span {
     to: DateTime<Local>,
 }
 
+/// What the question is about.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Of {
     /// One setting, by its name in the list.
     One(String),
     Settings,
+    /// How warm the parts of the computer are.
     Warm,
+    /// How full the drives are.
     Full,
 }
 
+/// What they want to know, or to have back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Wish {
+    /// How it was at that time.
     Was(Of, Span),
     /// Go back there.
     Back(Of, Span),
@@ -45,11 +63,18 @@ pub(super) enum Wish {
     Now(Of),
 }
 
+// Dark mode is kept in these two settings. These are their names in the record.
 const COLORS: &str = "org/gnome/desktop/interface/color-scheme";
 const THEME: &str = "org/gnome/desktop/interface/gtk-theme";
 /// More of them than this is a list that nobody reads.
 const MOST: usize = 12;
 
+// ============================================================================
+// Internal Helpers: Reading a Time
+// ============================================================================
+
+/// Returns the first moment of a day here. That is not always midnight, where
+/// the clocks change at night.
 fn start_of(day: NaiveDate) -> Option<DateTime<Local>> {
     Local
         .from_local_datetime(&day.and_time(NaiveTime::MIN))
@@ -57,8 +82,14 @@ fn start_of(day: NaiveDate) -> Option<DateTime<Local>> {
 }
 
 /// The time that these words name, and which of them did.
+///
+/// `now` is the present moment, so that a test can choose it. Returns the time
+/// and the range in `words` that named it. None when there is none, or when it
+/// lies ahead.
 fn span_in(words: &[&str], now: DateTime<Local>) -> Option<(Span, std::ops::Range<usize>)> {
     let today = now.date_naive();
+    // From the start of one day to the start of another, but never past now,
+    // and nothing that has not begun.
     let whole = |from: NaiveDate, to: NaiveDate| {
         let [from, to] = [start_of(from)?, start_of(to)?];
         (from <= now).then_some(Span {
@@ -69,6 +100,7 @@ fn span_in(words: &[&str], now: DateTime<Local>) -> Option<(Span, std::ops::Rang
     let word = |i: usize| words.get(i).copied().unwrap_or_default();
     let monday = today.checked_sub_days(Days::new(today.weekday().num_days_from_monday().into()));
     let first = today.with_day(1);
+    // Each word may be the first of a time. The first one that fits wins.
     for i in 0..words.len() {
         // "Two weeks ago", "a month ago".
         let count = match word(i) {
@@ -76,6 +108,7 @@ fn span_in(words: &[&str], now: DateTime<Local>) -> Option<(Span, std::ops::Rang
             "couple" => Some(2),
             other => super::commands::number(other),
         };
+        // "A couple of weeks ago" has one word more than "two weeks ago".
         let unit = i + 1 + usize::from(word(i + 1) == "of");
         if let (Some(n), "ago" | "back" | "earlier") = (count, word(unit + 1)) {
             let n = u64::from(n);
@@ -125,11 +158,14 @@ fn span_in(words: &[&str], now: DateTime<Local>) -> Option<(Span, std::ops::Rang
         if let Some((day, len)) = day {
             return Some((whole(day, day.succ_opt()?)?, i..i + len));
         }
+        // A month alone needs a word like "in" before it, because "may" and
+        // "march" are other words too.
         let before = ["in", "during", "since", "last", "around", "from"];
         if let Some(number) = month(word(i)).filter(|_| i > 0 && before.contains(&word(i - 1))) {
             let year = word(i + 1).parse().ok().filter(|_| is_a_year(word(i + 1)));
             let len = 1 + usize::from(year.is_some());
             let this = NaiveDate::from_ymd_opt(year.unwrap_or(today.year()), number, 1)?;
+            // A month that is still ahead means the one of last year.
             let from = match this > today && year.is_none() {
                 true => this.with_year(today.year() - 1)?,
                 false => this,
@@ -148,6 +184,8 @@ impl Span {
         Self::named_at(text, Local::now())
     }
 
+    /// Does the work of named() for a given present moment. A day, year or
+    /// "today" is taken as a whole here, also the part that is still ahead.
     fn named_at(text: &str, now: DateTime<Local>) -> Option<Self> {
         let low = text.trim().to_lowercase();
         let until = |from: NaiveDate, to: NaiveDate| {
@@ -175,24 +213,37 @@ impl Span {
         })
     }
 
+    /// Returns the beginning and the end in milliseconds, which is how the
+    /// record counts.
     pub(super) fn in_ms(&self) -> (i64, i64) {
         (self.from.timestamp_millis(), self.to.timestamp_millis())
     }
 
+    /// Whether a moment, in milliseconds, lies in it. The end does not belong
+    /// to it.
     pub(super) fn has(&self, at: i64) -> bool {
         let (from, to) = self.in_ms();
         (from..to).contains(&at)
     }
 }
 
+/// Whether a word is a year from 2000 to 2199.
 fn is_a_year(word: &str) -> bool {
     word.len() == 4 && word.parse::<i32>().is_ok_and(|y| (2000..2200).contains(&y))
 }
 
+// ============================================================================
+// Internal Helpers: Reading a Question
+// ============================================================================
+
+/// Reads a question about an earlier time, or returns None when the message is
+/// about something else.
 pub(super) fn understand(text: &str) -> Option<Wish> {
     understand_at(text, Local::now())
 }
 
+/// The same for a given present moment, so that a test does not depend on the
+/// day.
 fn understand_at(text: &str, now: DateTime<Local>) -> Option<Wish> {
     let low = text.to_lowercase().replace(['\'', '\u{2019}'], "");
     let words: Vec<&str> = low
@@ -223,6 +274,8 @@ fn understand_at(text: &str, now: DateTime<Local>) -> Option<Wish> {
         || low.contains("like they were"));
     let asks_for = |first: &[&str]| words.first().is_some_and(|w| first.contains(w));
     if goes_back && !asks_for(&["what", "did", "was", "were", "who", "why", "when", "how"]) {
+        // The ? at the end of `one.or(all)?` leaves the function with None when
+        // there is nothing to go back to, and span? does so without a time.
         return Some(Wish::Back(one.or(all)?, span?));
     }
     if low.starts_with("who ") && has(&["changed", "turned", "set", "switched", "messed"]) {
@@ -272,6 +325,9 @@ fn understand_at(text: &str, now: DateTime<Local>) -> Option<Wish> {
 }
 
 /// "warm k10temp" for people.
+///
+/// Returns the part of the computer that a sensor belongs to, or None for one
+/// that says nothing to people.
 pub(super) fn where_it_is_warm(name: &str) -> Option<&'static str> {
     let sensor = name.strip_prefix("warm ")?;
     let any = |all: &[&str]| all.iter().any(|one| sensor.starts_with(one));
@@ -288,11 +344,17 @@ pub(super) fn where_it_is_warm(name: &str) -> Option<&'static str> {
     })
 }
 
+/// Returns the average, or None for an empty list.
 fn mean(all: &[f64]) -> Option<f64> {
     (!all.is_empty()).then(|| all.iter().sum::<f64>() / all.len() as f64)
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 impl Assistant {
+    /// Answers what understand() read.
     pub(super) fn about_back_then(&mut self, session: &mut Session, wish: &Wish) -> Reply {
         match wish {
             Wish::Was(Of::One(name), span) => self.one_was(name, *span),
@@ -307,6 +369,9 @@ impl Assistant {
     }
 
     /// Looked at now, so that the last hours are in it as well.
+    ///
+    /// A look that fails is only logged. The answer then comes from what the
+    /// record had before.
     fn look_at_the_settings(&self) {
         let ask = |command: &str| {
             let said = self.look_up(command);
@@ -317,6 +382,7 @@ impl Assistant {
         }
     }
 
+    /// Returns a moment, in milliseconds, in words that fit inside a sentence.
     fn day(&self, ms: i64) -> String {
         let when = Local.timestamp_millis_opt(ms).single();
         when.map_or(String::new(), |when| self.at_in_a_sentence(when))
@@ -348,15 +414,20 @@ impl Assistant {
         span.from.format("%B %-d %Y").to_string().to_lowercase()
     }
 
+    /// Returns the sentence that says since when the record knows anything.
     fn since_when_i_know(&self, begins_ms: i64) -> String {
         t!("back_then.i_know_since", day = self.day(begins_ms))
     }
 
     /// What it is when nobody set it.
+    ///
+    /// Returns the default of a setting, or None when the system does not tell.
     fn as_it_comes(&self, name: &str) -> Option<String> {
         words::default_of(name, Path::new(words::TOLD_IN))
     }
 
+    /// Tells how one setting was at the end of that time, and how it is now,
+    /// with a button that brings the old value back when it is another.
     fn one_was(&mut self, name: &str, span: Span) -> Reply {
         self.look_at_the_settings();
         let Some((schema, key)) = preferences::place_of(name) else {
@@ -370,10 +441,14 @@ impl Assistant {
                     .unwrap_or_else(|| words::plain(&value).to_string())
             })
         };
+        // The last millisecond of it, because the end does not belong to a
+        // span.
         let end = span.to.timestamp_millis() - 1;
         let system = &self.parts.system;
         let was = match system.then(Area::Settings, &place, end) {
             None => return Reply::sorry(t!("back_then.nothing_yet")),
+            // The record begins later. The oldest value it has is still worth
+            // telling.
             Some(Then::BeforeTheRecord { begins_ms }) => {
                 let first = system.then(Area::Settings, &place, begins_ms);
                 let first = match first {
@@ -435,6 +510,8 @@ impl Assistant {
         Reply::say(capital(&text)).choice(t!("back_then.put_it_back"), back)
     }
 
+    /// Sets one setting to what it was at the end of that time. Says so when
+    /// the record does not go back that far.
     fn one_goes_back(&mut self, name: &str, span: Span) -> Reply {
         self.look_at_the_settings();
         let place = preferences::place_of(name);
@@ -458,6 +535,9 @@ impl Assistant {
 
     /// What is different between that moment and now. With `back` it is asked
     /// whether all of it should be like that again.
+    ///
+    /// The answer lists up to MOST differences. To go back needs a yes, so the
+    /// values wait in `session.pending`.
     fn all_were(&mut self, session: &mut Session, span: Span, back: bool) -> Reply {
         self.look_at_the_settings();
         let system = &self.parts.system;
@@ -534,6 +614,8 @@ impl Assistant {
             .choice(t!("back_then.put_them_back"), back)
     }
 
+    /// Returns what people call a setting: its name in our list, or what the
+    /// system says it does, or else its key with spaces.
     fn setting_name(&self, name: &str) -> String {
         if name == COLORS {
             return t!("back_then.dark_mode").to_string();
@@ -550,6 +632,8 @@ impl Assistant {
         })
     }
 
+    /// Returns a value in words that fit the setting, or the plain value, cut
+    /// at 60 characters.
     fn setting_value(&self, name: &str, value: &str) -> String {
         if name == COLORS {
             return match value.contains("dark") {
@@ -565,8 +649,16 @@ impl Assistant {
             .unwrap_or_else(|| shorten(words::plain(value), 60))
     }
 
+    // ============================================================================
+    // Integration Points: Going Back
+    // ============================================================================
+
     /// Sets each one, and writes down how it was, so that "undo" takes all of
     /// it back again.
+    ///
+    /// `about` is the name for the undo list, and `all` holds pairs of a name
+    /// in the record and the value. Returns the answer, which names what could
+    /// not be set.
     pub(super) fn set_like_then(&mut self, about: &str, all: Vec<(String, String)>) -> Reply {
         let places: Vec<(String, Place, String)> = all
             .into_iter()
@@ -581,6 +673,8 @@ impl Assistant {
             .collect();
         // Dark mode was one line in the list, so it counts once.
         let twice = |all: &mut dyn Iterator<Item = &str>| {
+            // 1 when both settings of dark mode are in the list, and else 0. A
+            // count minus this is the count that people see.
             let mut dark = all.filter(|key| ["color-scheme", "gtk-theme"].contains(key));
             usize::from(dark.next().is_some() && dark.next().is_some())
         };
@@ -625,6 +719,10 @@ impl Assistant {
     }
 
     /// Mine is what they asked me for. For the rest only the time is known.
+    ///
+    /// It compares the time of the change with the undo list. TalkOS is named
+    /// when a change to the same setting is there with the same time, give or
+    /// take five seconds.
     fn who_changed(&mut self, name: &str) -> Reply {
         self.look_at_the_settings();
         let place = preferences::place_of(name);
@@ -678,6 +776,8 @@ impl Assistant {
         Reply::say([capital(&what), who].join(" "))
     }
 
+    /// Tells the average of some readings over a time. `kind` is how their
+    /// names begin: "warm " or "full ".
     fn numbers_were(&mut self, kind: &str, span: Span) -> Reply {
         let system = &self.parts.system;
         let (from, to) = (span.from.timestamp_millis(), span.to.timestamp_millis());
@@ -764,9 +864,13 @@ impl Assistant {
     }
 }
 
-/// Something that a person sets. What programs write down for themselves, like
+// ============================================================================
+// Internal Helpers: Names
+// ============================================================================
+
+/// Whether a person sets this. What programs write down for themselves, like
 /// which desktop is for what, is nothing to tell, and nothing to put back
-/// behind their back.
+/// without a word about it. `value` helps to tell: a list is hardly set by hand.
 fn is_theirs(name: &str, value: &str) -> bool {
     let Some((group, key)) = name.rsplit_once('/') else {
         return false;
@@ -779,11 +883,13 @@ fn is_theirs(name: &str, value: &str) -> bool {
     !group.starts_with("org/talkos/") && !is_a_list && !key.ends_with("workspaces")
 }
 
-/// `org.gnome.desktop.session idle-delay`, the way the record names it.
+/// Returns the name of a setting as the record writes it: the schema with
+/// slashes, and then the key.
 fn in_the_record(schema: &str, key: &str) -> String {
     [&schema.replace('.', "/"), key].join("/")
 }
 
+/// Returns the text with a capital first letter.
 fn capital(text: &str) -> String {
     let mut letters = text.chars();
     letters.next().map_or(String::new(), |first| {
@@ -791,15 +897,22 @@ fn capital(text: &str) -> String {
     })
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Returns the moment that these tests take for now.
     fn monday() -> DateTime<Local> {
         // December 28, 2026.
         Local.with_ymd_and_hms(2026, 12, 28, 9, 0, 0).unwrap()
     }
 
+    /// Checks which days a few words stand for, and that other words name no
+    /// time.
     #[test]
     fn a_time_is_named_in_a_few_words() {
         let now = Local.with_ymd_and_hms(2026, 12, 23, 9, 30, 0).unwrap();
@@ -822,6 +935,8 @@ mod tests {
         assert_eq!(Span::named_at("the boat", now), None);
     }
 
+    /// Returns the first day and the day after the last one of the time in a
+    /// text.
     fn days(text: &str) -> Option<(String, String)> {
         let words: Vec<&str> = text.split(' ').collect();
         let (span, _) = span_in(&words, monday())?;
@@ -829,6 +944,7 @@ mod tests {
         Some((day(span.from), day(span.to)))
     }
 
+    /// Checks the times that people name when they look back.
     #[test]
     fn a_time_that_is_over() {
         for (text, from, to) in [
@@ -850,6 +966,8 @@ mod tests {
         assert_eq!(days("what may i change"), None);
     }
 
+    /// Checks which settings are told, and which ones programs keep for
+    /// themselves.
     #[test]
     fn only_what_people_set_is_told() {
         for (name, value) in [
@@ -876,6 +994,8 @@ mod tests {
         }
     }
 
+    /// Checks what each question is about, and that other messages are left
+    /// alone.
     #[test]
     fn what_was_is_asked_in_many_ways() {
         let one = |name: &str| Of::One(name.to_string());
@@ -924,3 +1044,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

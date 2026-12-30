@@ -1,5 +1,18 @@
-//! What else on this computer says what it is: the description of a package,
-//! the notes that came with it, and what each setting does.
+// ============================================================================
+// File: talkos-core/src/core/manual/others.rs
+// Module: Packages, Notes and Settings
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Reads what else on this computer says what it is.
+//
+//   - Packages: the description of each one that is installed, from the list
+//     that dpkg keeps.
+//   - Notes: the README and the like that came with a package.
+//   - Settings: what each setting does, from the schema files.
+//
+// Each function gets text and returns pages. The files are read in `mod.rs`.
+// ============================================================================
 
 use super::page::one_line;
 use super::{Kind, Page, Part};
@@ -18,9 +31,14 @@ const NOT_ASKED_FOR: &[&str] = &[
     "perl",
 ];
 
-/// The packages in dpkg's own list that are worth a page: the name, and a
-/// number that changes with the version.
+/// Lists the packages in dpkg's own list that are worth a page: the name, and
+/// a number that changes with the version.
+///
+/// Left out are packages that are not installed and the kinds in
+/// NOT_ASKED_FOR.
 pub fn packages(status: &str) -> Vec<(&str, i64)> {
+    // Returns where the value of a field begins and ends in the block. A field
+    // only counts at the start of a line.
     let field = |block: &'_ str, name: &str| -> Option<(usize, usize)> {
         let at = match block.starts_with(name) {
             true => 0,
@@ -42,6 +60,9 @@ pub fn packages(status: &str) -> Vec<(&str, i64)> {
                 return None;
             }
             let version = get("Version: ").unwrap_or_default();
+            // Makes one number out of the letters of the version. The index
+            // only needs to see that it is another one, so it does not have to
+            // be a good hash.
             let number = version
                 .bytes()
                 .fold(7i64, |n, b| n.wrapping_mul(31).wrapping_add(b.into()));
@@ -50,6 +71,8 @@ pub fn packages(status: &str) -> Vec<(&str, i64)> {
         .collect()
 }
 
+/// Returns the page of the package `name` from dpkg's list, or `None` if it is
+/// not there or has no description.
 pub fn package(status: &str, name: &str) -> Option<Page> {
     let head = ["Package: ", name, "\n"].concat();
     let from = match status.starts_with(&head) {
@@ -93,7 +116,11 @@ pub fn package(status: &str, name: &str) -> Option<Page> {
     })
 }
 
-/// The notes in `/usr/share/doc`, in parts along their own headings.
+/// Turns a file from `/usr/share/doc` into a page, in parts along its own
+/// headings.
+///
+/// `package` and `name` (of the file) make the title. A heading starts with "#"
+/// or has a line of signs under it.
 pub fn notes(package: &str, name: &str, text: &str) -> Page {
     let lines: Vec<&str> = text.lines().collect();
     let is_a_line = |line: &str| {
@@ -141,8 +168,13 @@ pub fn notes(package: &str, name: &str, text: &str) -> Page {
     }
 }
 
-/// A schema: each setting with what it does.
+/// Turns a schema file into a page: each setting with what it does.
+///
+/// Settings without a description are left out. Returns `None` if nothing is
+/// left.
 pub fn settings(text: &str) -> Option<Page> {
+    // Returns the text between two signs. A schema is XML, but always in the
+    // same shape, so this is enough to read it.
     let between = |text: &str, from: &str, to: &str| -> Option<String> {
         let (_, rest) = text.split_once(from)?;
         Some(super::page::plain(rest.split_once(to)?.0))
@@ -195,6 +227,8 @@ mod tests {
         Package: pot\nStatus: deinstall ok config-files\nSection: utils\nVersion: 3\n\
         Description: warms soup\n";
 
+    /// Only a package that is installed and asked for is listed, and its
+    /// description reads like text.
     #[test]
     fn a_package_says_what_it_is() {
         let all: Vec<&str> = packages(STATUS).into_iter().map(|(name, _)| name).collect();
@@ -207,6 +241,7 @@ mod tests {
         );
     }
 
+    /// Both kinds of headings begin a new part.
     #[test]
     fn notes_fall_apart_at_their_headings() {
         let text = "The kettle\n==========\nIt boils.\n\n## Care\nWipe it.\n";
@@ -220,6 +255,7 @@ mod tests {
         assert_eq!(parts, [("The kettle", "It boils."), ("Care", "Wipe it.")]);
     }
 
+    /// A setting has its name, its description and what it is from the start.
     #[test]
     fn a_setting_says_what_it_does() {
         let text = "<schemalist><schema id=\"org.kettle\" path=\"/x/\"><key name=\"warm\" type=\"b\">\
@@ -233,3 +269,5 @@ mod tests {
         );
     }
 }
+
+// END OF FILE

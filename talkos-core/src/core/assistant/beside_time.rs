@@ -1,6 +1,21 @@
-//! The small pictures of the menu that can stand in the bar of the Smart
-//! Terminal, at its left or right end: "put the volume icon at the left end of
-//! the bar". The time stays in the middle.
+// ============================================================================
+// File: talkos-core/src/core/assistant/beside_time.rs
+// Module: Beside the Time (icons in the bar)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Moves the small pictures of the menu that can stand in the bar of the Smart
+// Terminal, at its left or right end: "put the volume icon at the left end of
+// the bar". The time stays in the middle.
+//
+//   - How it fits in: the engine calls understand() and set_beside_time().
+//     The settings menu uses words_for() for its buttons, so a press and a
+//     typed sentence go the same way. The places are kept in the theme.
+//   - Careful with other bars: "the volume on the left" is about loudspeakers,
+//     and icons are in the dock and on the desktop too. So a word has to say
+//     that it is about this bar.
+//   - Limit: only the four pictures in NAMES, and English words.
+// ============================================================================
 
 use super::again::CHATTER;
 use super::engine::Assistant;
@@ -9,6 +24,7 @@ use crate::core::theme::{Beside, Corner, Theme};
 use crate::core::undo::LOOK;
 use crate::t;
 
+/// Which picture, and where it should go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Wish {
     /// All of them, when none is named.
@@ -16,17 +32,21 @@ pub(super) struct Wish {
     to: To,
 }
 
+/// Where a picture can go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum To {
     Side(Beside),
-    /// Right before or right after another one of them.
+    /// Right before (false) or right after (true) another one of them.
     Beside(Corner, bool),
+    /// Trade places with another one.
     Swap(Corner),
     /// Next to the time, on any side.
     Any,
+    /// Out of the bar, so that it is only in the menu.
     Menu,
 }
 
+// What people call each of them. The first name is the one that buttons use.
 const NAMES: &[(Corner, &[&str])] = &[
     (
         Corner::Network,
@@ -45,7 +65,13 @@ const NAMES: &[(Corner, &[&str])] = &[
     (Corner::Power, &["power", "shutdown", "battery"]),
 ];
 
+// ============================================================================
+// Internal Helpers: Words
+// ============================================================================
+
 /// What a button says for it. Read by [`understand`] like anything typed.
+///
+/// `to` is an end of the bar, or None for the menu.
 pub(super) fn words_for(corner: Corner, to: Option<Beside>) -> String {
     let name = NAMES.iter().find(|(c, _)| *c == corner);
     let name = name.map_or("", |(_, names)| names[0]);
@@ -69,6 +95,11 @@ const AROUND: &[&str] = &[
     "and",
 ];
 
+/// Reads such a wish from a message, or returns None when it is about something
+/// else.
+///
+/// Every word has to be known, so that a sentence about anything else is not
+/// taken for one about these pictures.
 pub(super) fn understand(text: &str) -> Option<Wish> {
     let low = text.to_lowercase().replace('\u{2019}', "'");
     let words: Vec<&str> = low
@@ -120,6 +151,8 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
 
 /// "Put the sound icon left of the power icon", "swap the bell and the wifi
 /// icon". The first one goes, and the second one stays.
+///
+/// None when the message does not name exactly two of them.
 fn next_to(words: &[&str]) -> Option<Wish> {
     let corner = |w: &str| NAMES.iter().find(|(_, names)| names.contains(&w));
     let mut at = words
@@ -178,6 +211,7 @@ fn next_to(words: &[&str]) -> Option<Wish> {
     })
 }
 
+/// Returns the name of a picture in the language that is set.
 fn name_of(corner: Corner) -> &'static str {
     match corner {
         Corner::Network => t!("beside_time.network"),
@@ -187,9 +221,16 @@ fn name_of(corner: Corner) -> &'static str {
     }
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 impl Assistant {
     /// Among each other. One that is only in the menu comes along to where the
     /// other one is, and with both in the menu there is no order to change.
+    ///
+    /// `corner` goes, `other` stays, and `to` says whether it is before, after
+    /// or a trade.
     fn set_their_order(&mut self, corner: Corner, other: Corner, to: To) -> Reply {
         let before = Theme::load();
         let mut look = before.clone();
@@ -227,6 +268,8 @@ impl Assistant {
         self.keep_the_bar(&before, &look, &says, t!("beside_time.about", name = name))
     }
 
+    /// Carries out the wish and returns the answer. Without a named picture it
+    /// moves all of them.
     pub(super) fn set_beside_time(&mut self, wish: Wish) -> Reply {
         if let (Some(corner), To::Beside(other, _) | To::Swap(other)) = (wish.corner, wish.to) {
             return self.set_their_order(corner, other, wish.to);
@@ -269,6 +312,8 @@ impl Assistant {
         self.keep_the_bar(&before, &look, &says, t!("beside_time.about", name = name))
     }
 
+    /// Saves the look after all pictures moved, and says so. `before` and
+    /// `look` are the theme from before and after.
     fn set_them_all(&mut self, before: &Theme, look: &Theme, to: Option<Beside>) -> Reply {
         if (&before.left_of_time, &before.right_of_time)
             == (&look.left_of_time, &look.right_of_time)
@@ -286,6 +331,8 @@ impl Assistant {
         self.keep_the_bar(before, look, says, t!("beside_time.about_all").into())
     }
 
+    /// Writes the change down, so that undo brings the bar back, and returns
+    /// `says` as the answer. `about` is the name for the undo list.
     fn keep_the_bar(&mut self, before: &Theme, look: &Theme, says: &str, about: String) -> Reply {
         let back = before.way_back(look);
         self.remember_change(says, about, Vec::new(), vec![format!("{LOOK}{back}")])
@@ -293,10 +340,16 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Checks places at an end and beside another picture, sentences about
+    /// other things, and that every button is understood.
     #[test]
     fn a_picture_goes_beside_the_time_when_that_is_said() {
         let side = To::Side;
@@ -399,3 +452,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

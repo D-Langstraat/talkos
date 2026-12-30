@@ -1,6 +1,17 @@
-//! Every key that means something in the Smart Terminal's window, in one list,
-//! so "what does Esc do" is answered from it. The window's own tests read its
-//! code and fail for a key that is handled there and missing here.
+// ============================================================================
+// File: talkos-core/src/core/assistant/own_keys.rs
+// Module: Own Keys
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Every key that means something in the Smart Terminal's window, in one
+// list, so "what does Esc do" is answered from it.
+//
+//   - The window's own tests read its code and fail for a key that is handled
+//     there and missing here.
+//   - The list only tells. A key is handled in the window itself.
+//   - Keys of Ubuntu and of the user are in hot_keys.rs.
+// ============================================================================
 
 use super::engine::Assistant;
 use super::hot_keys::Wish;
@@ -38,11 +49,14 @@ pub const KEYS: &[(&str, &str)] = &[
     ("<Control>u", "own_keys.rub_line"),
 ];
 
+/// Which keys someone asks about.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Which {
+    /// Every key of this window.
     All,
     /// F1 to F12.
     Functions,
+    /// This one.
     One(Combo),
 }
 
@@ -69,6 +83,12 @@ const CALLED: &[(&str, &str)] = &[
     ("right arrow", "Right"),
 ];
 
+// ============================================================================
+// Public API: Reading the Question
+// ============================================================================
+
+/// Reads which keys of this window a question is about, or returns None if it
+/// is none, or about a key in another program.
 pub(super) fn understand(text: &str) -> Option<Which> {
     let low = text
         .to_lowercase()
@@ -191,31 +211,43 @@ pub(super) fn understand(text: &str) -> Option<Which> {
     (keys && here && words.iter().all(around)).then_some(Which::All)
 }
 
-/// What a key does in this window.
+// ============================================================================
+// Public API: Telling What a Key Does
+// ============================================================================
+
+/// Returns what a key does in this window, or None if it has no job there.
 pub(super) fn does(combo: &Combo) -> Option<&'static str> {
     KEYS.iter()
         .find(|(key, _)| Combo::read(key).as_ref() == Some(combo))
         .map(|(_, does)| lang::text(does))
 }
 
+/// Returns the line that says what a key does.
 fn line(combo: &Combo, does: &str) -> String {
     t!("hot_keys.does", keys = combo.in_words(), does = does)
 }
 
-/// Each key and what it does.
+/// Returns each key in words, with what it does.
 pub(super) fn pairs() -> impl Iterator<Item = (String, &'static str)> {
     KEYS.iter()
         .filter_map(|(key, does)| Some((Combo::read(key)?.in_words(), lang::text(does))))
 }
 
-/// All of them, for the list.
+/// Returns the same as finished lines, for the list.
 pub(super) fn in_words() -> Vec<String> {
     KEYS.iter()
         .filter_map(|(key, does)| Some(line(&Combo::read(key)?, lang::text(does))))
         .collect()
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 impl Assistant {
+    /// Answers a question about the keys of this window. `all` are the keys of
+    /// Ubuntu and of the user. They are looked up when this window has no job
+    /// for the key, and for the list of F1 to F12.
     pub(super) fn own_keys(&mut self, all: &[Key], which: Which) -> Reply {
         match which {
             Which::All => {
@@ -248,6 +280,7 @@ impl Assistant {
                     }
                 }
                 let mut text = lines.join("\n");
+                // F5 is the first one offered, if it is free.
                 if let Some(first) = free.iter().find(|key| *key == "F5").or(free.first()) {
                     text.push_str("\n\n");
                     text.push_str(&t!("own_keys.free", key = first));
@@ -258,20 +291,28 @@ impl Assistant {
     }
 }
 
+/// Whether this is F1 to F12 with only Alt or only Ctrl held.
 fn is_a_function_key_held(combo: &Combo) -> bool {
     let number = combo.key.strip_prefix('F').map(str::parse::<u8>);
     // Ctrl+Alt+F3 goes to a screen without windows, which nobody means here.
     matches!(number, Some(Ok(_))) && combo.alt != combo.ctrl && !combo.shift && !combo.sup
 }
 
+/// Reads the same question for hot_keys.rs, as one of its own wishes.
 pub(super) fn wish(text: &str) -> Option<Wish> {
     understand(text).map(Wish::Mine)
 }
+
+// ============================================================================
+// Testing
+// ============================================================================
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Questions about keys are read in many wordings, and a key that gets a
+    /// job or is none is left alone.
     #[test]
     fn keys_are_asked_about_in_any_words() {
         let one = |key: &str| Some(Which::One(Combo::read(key).unwrap()));
@@ -299,6 +340,7 @@ mod tests {
         }
     }
 
+    /// Each key in the list can be read and has a text in the language file.
     #[test]
     fn every_key_says_what_it_does() {
         for (key, does) in KEYS {
@@ -307,3 +349,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

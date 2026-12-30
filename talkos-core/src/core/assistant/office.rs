@@ -1,16 +1,36 @@
-//! Documents and tables that Word, Excel and LibreOffice open, with something
-//! in them. Such a file is a zip with a few pages of XML, so it takes no
-//! program to make one.
+// ============================================================================
+// File: talkos-core/src/core/assistant/office.rs
+// Module: Office Files (documents and tables)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Makes documents and tables that Word, Excel and LibreOffice open, with
+// something in them.
+//
+//   - Why by hand: such a file is a zip with a few pages of XML, so it takes
+//     no program to make one.
+//   - How it fits in: make.rs calls this for a new file that ends in .docx
+//     or .xlsx, and writes the bytes to the disk itself.
+//   - Limits: a document has plain paragraphs and headings of one size. A
+//     table has one sheet and no colors or widths.
+// ============================================================================
 
 use flate2::Crc;
 
+/// The first line of every XML page.
 const HEAD: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#;
 const TYPES: &str = "http://schemas.openxmlformats.org/package/2006/content-types";
 const RELATIONS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 const OFFICE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+/// The kinds of all parts begin with this.
 const KINDS: &str = "application/vnd.openxmlformats";
 
-/// A document with these paragraphs. A line that starts with `# ` is a heading.
+// ============================================================================
+// Public API
+// ============================================================================
+
+/// Returns a document with these paragraphs, one for each line, as the bytes of
+/// a .docx file. A line that starts with `# ` is a heading.
 pub(super) fn document(text: &str) -> Vec<u8> {
     let paragraph = |line: &str| {
         let (looks, line) = match line.trim_start_matches('#') {
@@ -40,7 +60,9 @@ pub(super) fn document(text: &str) -> Vec<u8> {
     ])
 }
 
-/// A table: one row a line, the cells apart by tabs or, without any, commas.
+/// Returns a table as the bytes of an .xlsx file. Each line is a row, and its
+/// cells are apart by tabs or, without any, by commas. A cell that starts with
+/// "=" is a sum.
 pub(super) fn spreadsheet(text: &str) -> Vec<u8> {
     let tabs = text.contains('\t');
     let mut rows = String::new();
@@ -54,6 +76,8 @@ pub(super) fn spreadsheet(text: &str) -> Vec<u8> {
             let at = format!("{}{}", letters(column), row + 1);
             let cell = cell.trim();
             // "007" is a name, and so is a phone number.
+            // More than 15 digits would be rounded, so a longer number stays
+            // text.
             let is_number = cell.parse::<f64>().is_ok_and(f64::is_finite)
                 && !(cell.len() > 1 && cell.starts_with('0') && !cell.starts_with("0."))
                 && cell.len() <= 15;
@@ -94,6 +118,12 @@ pub(super) fn spreadsheet(text: &str) -> Vec<u8> {
     ])
 }
 
+// ============================================================================
+// Internal Helpers: XML
+// ============================================================================
+
+/// Splits a line at its commas. A comma between double quotes belongs to the
+/// cell, and two double quotes in there stand for one.
 fn by_commas(line: &str) -> Vec<String> {
     let (mut cells, mut quoted) = (vec![String::new()], false);
     let mut letters = line.chars().peekable();
@@ -112,7 +142,7 @@ fn by_commas(line: &str) -> Vec<String> {
     cells
 }
 
-/// A to Z, and then AA.
+/// Returns the name of a column, counted from 0: A to Z, and then AA.
 fn letters(mut column: usize) -> String {
     let mut name = String::new();
     loop {
@@ -124,6 +154,8 @@ fn letters(mut column: usize) -> String {
     }
 }
 
+/// Returns a text that can stand in XML: its special signs written out, and
+/// characters that no page may have left out.
 fn for_xml(text: &str) -> String {
     let fine = |c: &char| !c.is_control() || *c == '\t';
     text.chars()
@@ -134,6 +166,8 @@ fn for_xml(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
+/// Returns the page that says of what kind each part of the zip is. Each pair
+/// is the name of a part and its kind.
 fn types(all: &[(&str, &str)]) -> String {
     let parts: String = all
         .iter()
@@ -144,13 +178,20 @@ fn types(all: &[(&str, &str)]) -> String {
     )
 }
 
+/// Returns the page that points to the one part that is needed next. `kind`
+/// says what it is and `target` where it is.
 fn relation(kind: &str, target: &str) -> String {
     format!(
         r#"{HEAD}<Relationships xmlns="{RELATIONS}"><Relationship Id="rId1" Type="{OFFICE}/{kind}" Target="{target}"/></Relationships>"#
     )
 }
 
-/// The files one after the other, as they are, and a list of them at the end.
+// ============================================================================
+// Internal Helpers: The Zip File
+// ============================================================================
+
+/// Returns a zip file with these names and contents. The files stand in it one
+/// after the other, not made smaller, and a list of them is at the end.
 fn zip(files: &[(&str, String)]) -> Vec<u8> {
     // The first of January 1980, which is where the format begins.
     const DAY: u16 = 0x21;
@@ -161,6 +202,9 @@ fn zip(files: &[(&str, String)]) -> Vec<u8> {
         let mut sum = Crc::new();
         sum.update(says.as_bytes());
         let at = all.len();
+        // `about` stands before each file and again in the list. The order is
+        // fixed by the format: version, flags and method, time, day, checksum,
+        // size twice, length of the name, length of extras.
         let mut about = Vec::new();
         about.extend(20_u16.to_le_bytes());
         about.extend([0; 4]);
@@ -182,6 +226,8 @@ fn zip(files: &[(&str, String)]) -> Vec<u8> {
         list.extend(long(at));
         list.extend(name.as_bytes());
     }
+    // The last part says how many files there are, how long the list is and
+    // where it begins. A program that opens a zip reads this first.
     let at = all.len();
     all.extend(&list);
     all.extend(*b"PK\x05\x06");
@@ -194,10 +240,16 @@ fn zip(files: &[(&str, String)]) -> Vec<u8> {
     all
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Numbers and sums are written as such, "007" stays text, and columns
+    /// after Z go on with AA.
     #[test]
     fn a_table_has_its_figures_as_figures() {
         let text = "Item,Price\n\"Nuts, salted\",3.50\nCode,007\nAll,=SUM(B2:B2)";
@@ -215,6 +267,7 @@ mod tests {
         );
     }
 
+    /// A heading loses its sign and is bold, and special signs are written out.
     #[test]
     fn a_document_says_what_it_was_given() {
         let file = document("# Trip\nBring <tea> & socks");
@@ -223,3 +276,5 @@ mod tests {
         assert!(!all.contains("# Trip"));
     }
 }
+
+// END OF FILE

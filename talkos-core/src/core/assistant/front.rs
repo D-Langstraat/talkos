@@ -1,10 +1,20 @@
-//! Who reads a sentence first: a quick rule or the model.
-//!
-//! A rule is instant and never tires, and it only sees the words it knows. So
-//! it answers when it is a sure thing: when every word that says something went
-//! into what it understood. Everything else is read by the model, whole, before
-//! anyone says that it can't be done or found. Whatever comes of it, what is
-//! about to happen passes the same checks as ever, and those are last.
+// ============================================================================
+// File: talkos-core/src/core/assistant/front.rs
+// Module: Who Reads First (assistant)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Helpers for the choice who reads a sentence first: a quick rule or the
+// model.
+//
+//   - A rule is instant and never tires, and it only sees the words it knows.
+//     So it answers when it is a sure thing: when every word that says
+//     something went into what it understood.
+//   - Everything else is read by the model, whole, before anyone says that it
+//     can't be done or found.
+//   - Whatever comes of it, what is about to happen passes the same checks as
+//     ever, and those are last.
+// ============================================================================
 
 use super::engine::{is_told_to, Assistant, OnProgress, Session};
 use super::intent::Intent;
@@ -15,6 +25,11 @@ use super::understand::exactly;
 use crate::core::desktop::apps::Found;
 use crate::t;
 
+// ============================================================================
+// Public API: Kinds of Sentences
+// ============================================================================
+
+/// Who reads a sentence first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Way {
     /// The rules first, whatever they leave lying.
@@ -28,7 +43,8 @@ pub enum Way {
     Sure,
 }
 
-/// A question, by how it is built. "Can you" asks for something to be done.
+/// Returns whether this is a question, by how it is built. "Can you" asks for
+/// something to be done, so that is none.
 pub(super) fn only_asks(text: &str) -> bool {
     let low = text.trim().to_lowercase();
     let mut words = low.split(|c: char| !c.is_alphanumeric() && c != '\'');
@@ -49,7 +65,8 @@ pub(super) fn only_asks(text: &str) -> bool {
         && !low.starts_with("are you able to ")
 }
 
-/// "What time is it and turn on the light" asks first and then says what to do.
+/// Returns whether it only asks, to its very end. "What time is it and turn on
+/// the light" asks first and then says what to do, so that gives false.
 pub(super) fn only_asks_all_along(text: &str) -> bool {
     let low = text.to_lowercase();
     let then = low
@@ -60,6 +77,7 @@ pub(super) fn only_asks_all_along(text: &str) -> bool {
     only_asks(text) && !then.into_iter().any(is_told_to)
 }
 
+/// Returns whether someone asks if Paco can do a thing: "are you able to ...".
 pub(super) fn whether_he_can(text: &str) -> bool {
     let low = text.trim().to_lowercase();
     [
@@ -74,6 +92,7 @@ pub(super) fn whether_he_can(text: &str) -> bool {
     .any(|start| low.starts_with(start))
 }
 
+/// Returns whether a word (in lower case) says nothing about what is wanted.
 pub(super) fn is_small(word: &str) -> bool {
     SMALL.contains(&word)
 }
@@ -88,10 +107,12 @@ const SMALL: &[&str] = &[
     "give", "get", "go", "there", "here", "this", "that",
 ];
 
-/// Whether what a rule makes of a sentence takes in every word that means
-/// something. In the place of each, a word that nobody knows has to make a
-/// difference: a rule that reads the same with it never looked at that word,
-/// and has no right to answer for the whole.
+/// Returns whether what a rule makes of a sentence takes in every word that
+/// means something.
+///
+/// `reads` is the rule. In the place of each word, one after another, a word
+/// that nobody knows has to make a difference: a rule that reads the same with
+/// it never looked at that word, and has no right to answer for the whole.
 fn takes_in_every_word<T: PartialEq>(text: &str, reads: &dyn Fn(&str) -> Option<T>) -> bool {
     let Some(reading) = reads(text) else {
         return false;
@@ -114,7 +135,7 @@ fn takes_in_every_word<T: PartialEq>(text: &str, reads: &dyn Fn(&str) -> Option<
     })
 }
 
-/// "12 times 30" isn't wording.
+/// Returns whether this is only a sum, like "12 times 30".
 pub(super) fn is_a_plain_sum(text: &str) -> bool {
     matches!(exactly(text), Some(Intent::Calculate(_))) && takes_in_every_word(text, &reading::of)
 }
@@ -122,9 +143,14 @@ pub(super) fn is_a_plain_sum(text: &str) -> bool {
 /// Whoever says this much has more to say than one order.
 const MANY: usize = 25;
 
+// ============================================================================
+// Integration Points: The Assistant
+// ============================================================================
+
 impl Assistant {
-    /// The whole sentence, read by the model. `None` leaves it to the rules.
-    /// An order that says exactly what to do, and no guess about it is left.
+    /// Answers an order that says exactly what to do, where no guess about it is
+    /// left. The mark `settled` is set for this one answer and taken off after
+    /// it.
     pub(super) fn as_settled(
         &mut self,
         session: &mut Session,
@@ -137,8 +163,9 @@ impl Assistant {
         reply
     }
 
-    /// What they said these words mean, when that is something to do. A word
-    /// for a time or a person only helps to understand them.
+    /// Returns what they once told Paco that these words mean, when that is
+    /// something to do. A word for a time or a person only helps to understand
+    /// them, so it gives None.
     pub(super) fn what_they_told_me(&self, text: &str) -> Option<String> {
         let low = text.to_lowercase();
         let opened = || self.learned.told_to_mean(low.strip_prefix("open ")?);
@@ -149,17 +176,22 @@ impl Assistant {
         self.knows(meant).then(|| meant.to_string())
     }
 
-    /// Whether this is an order that he can do once somebody read it out of a
-    /// loose sentence.
+    /// Returns whether this is an order that he can do once somebody read it out
+    /// of a loose sentence. Less than three of its words may be left over, or it
+    /// has to be in the menu.
     pub fn knows_the_order(&self, order: &str) -> bool {
         self.knows(order) && (self.left_of_it(order) < 3 || self.is_in_the_menu(order))
     }
 
-    /// The last things they said and what came of each, in one line each.
+    /// Returns the last things they said and what came of each, in one line each.
+    /// `text` is the sentence that is being answered, and is left out.
     pub(super) fn what_came_before(&self, text: &str) -> String {
         self.last_turns(text, false)
     }
 
+    /// Builds those lines, oldest first. With `out` they are for the model in
+    /// the cloud: private turns are left out, and turns that stayed here go
+    /// along only when the user shares them.
     fn last_turns(&self, text: &str, out: bool) -> String {
         // A small model loses the line to read behind a long talk. One that
         // reads the whole chat for its answers has no trouble with it.
@@ -187,9 +219,16 @@ impl Assistant {
     }
 }
 
-/// "Get rid of it", read as "delete the tmpfs", and that is what the lines
-/// before were about.
-/// The first `skip` words of the request say what to do with it.
+// ============================================================================
+// Internal Helpers
+// ============================================================================
+
+/// Returns whether an order got its thing from the lines before: "get rid of
+/// it", read as "delete the tmpfs", when those lines were about the tmpfs.
+///
+/// `request` is the order that was read out of `text`, and `before` holds the
+/// lines before. The first `skip` words of the request say what to do with it
+/// and don't count.
 pub(super) fn takes_from_before(request: &str, text: &str, before: &str, skip: usize) -> bool {
     let words = |text: &str| -> Vec<String> {
         let low = text.to_lowercase();
@@ -203,10 +242,16 @@ pub(super) fn takes_from_before(request: &str, text: &str, before: &str, skip: u
     last.any(|word| !said.contains(&word) && before.contains(&word))
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Proves that a word counts only when it is new in the order and was there
+    /// before.
     #[test]
     fn it_can_be_what_the_lines_before_were_about() {
         let before = "They wrote: make me a ramdisk\nYou: Done, the ramdisk is there.";
@@ -216,6 +261,7 @@ mod tests {
         assert!(!takes("delete it", "get rid of it"));
     }
 
+    /// Proves that a rule that didn't look at a word doesn't count as sure.
     #[test]
     fn a_rule_that_skips_a_word_is_not_sure() {
         // Reads "quiet" wherever it stands.
@@ -232,6 +278,7 @@ mod tests {
         ));
     }
 
+    /// Proves that questions and orders are told apart.
     #[test]
     fn a_question_is_known_by_how_it_is_built() {
         assert!(only_asks("when was the last update"));
@@ -249,3 +296,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

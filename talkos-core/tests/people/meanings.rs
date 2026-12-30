@@ -1,15 +1,30 @@
-//! Reading for the meaning, with the real model.
+// ============================================================================
+// File: talkos-core/tests/people/meanings.rs
+// Module: Meanings (for tests)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Reads texts for their meaning, for the tests that need that.
+//
+//   - An "embedder" turns a text into a list of numbers. Texts that mean
+//     nearly the same get numbers that are close to each other.
+//   - `embedder` asks a real model. `by_groups` is a pretend one that needs
+//     none, and is told by a file which words belong together.
+// ============================================================================
 
 use std::sync::Arc;
 use std::time::Duration;
 
+/// The real model, at the address of this Ollama.
 struct Meanings(String);
 
 impl talkos_core::core::semantic_search::meaning::Embedder for Meanings {
+    /// The name of the model that is asked.
     fn model(&self) -> &str {
         "nomic-embed-text"
     }
 
+    /// Asks the Ollama for the numbers of all these texts at once.
     fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
         let body = serde_json::json!({ "model": self.model(), "input": texts, "keep_alive": "1h" });
         let answer: serde_json::Value = reqwest::blocking::Client::new()
@@ -25,6 +40,8 @@ impl talkos_core::core::semantic_search::meaning::Embedder for Meanings {
 
 /// Reads for the meaning, when a test runs with a real model. With the address
 /// in MEANINGS instead, only the meanings are real, and there is no model.
+///
+/// None if neither of the two is set.
 pub fn embedder() -> Option<Arc<dyn talkos_core::core::semantic_search::meaning::Embedder>> {
     let place = std::env::var("REAL_MODEL").or_else(|_| std::env::var("MEANINGS"));
     Some(Arc::new(Meanings(place.ok()?)))
@@ -35,10 +52,14 @@ pub fn embedder() -> Option<Arc<dyn talkos_core::core::semantic_search::meaning:
 struct Groups(Vec<Vec<String>>);
 
 impl talkos_core::core::semantic_search::meaning::Embedder for Groups {
+    /// A name that no real model has, so nothing of it is taken for that of
+    /// one.
     fn model(&self) -> &str {
         "groups"
     }
 
+    /// Works out the numbers: the first ones from the letters of a text, and
+    /// one more for each group.
     fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
         const REST: usize = 509;
         let vector = |text: &String| {
@@ -57,6 +78,8 @@ impl talkos_core::core::semantic_search::meaning::Embedder for Groups {
                 all[(sum * 31 + word.len()) % REST] += sign;
             }
             let has = |group: &Vec<String>| group.iter().any(|word| low.contains(word));
+            // This is far more than all the rest together, so texts of one
+            // group always end up close to each other.
             all.extend(
                 self.0
                     .iter()
@@ -69,6 +92,8 @@ impl talkos_core::core::semantic_search::meaning::Embedder for Groups {
 }
 
 /// For a test without a model that says itself what means the same.
+///
+/// None if the file can not be read.
 #[allow(dead_code)]
 pub fn by_groups(
     file: &std::path::Path,
@@ -80,3 +105,5 @@ pub fn by_groups(
     });
     Some(Arc::new(Groups(groups.collect())))
 }
+
+// END OF FILE

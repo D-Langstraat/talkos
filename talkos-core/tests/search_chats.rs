@@ -1,10 +1,20 @@
-//! Finding a chat again by what it was about.
-//!
-//! The questions don't share a telling word with the chat that was meant, so
-//! only the meaning finds it. That needs the real model:
-//!
-//!     REAL_MODEL=http://127.0.0.1:11434 cargo test -p talkos-core \
-//!         --test search_chats -- --ignored --nocapture
+// ============================================================================
+// File: talkos-core/tests/search_chats.rs
+// Module: Search Chats (test)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Finding a chat again by what it was about.
+//
+//   - The questions don't share a telling word with the chat that was meant,
+//     so only the meaning finds it. One test makes sure of that.
+//   - Finding by the meaning needs the real model, so that test is started by
+//     hand:
+//     REAL_MODEL=http://127.0.0.1:11434 cargo test -p talkos-core \
+//       --test search_chats -- --ignored --nocapture
+//   - The chats and questions are tables in tests/people. The "unseen" ones
+//     are only counted, and nobody looks at which of them go wrong.
+// ============================================================================
 
 #[path = "people/meanings.rs"]
 mod meanings;
@@ -19,6 +29,8 @@ const CHATS: &str = include_str!("people/search_chats.tsv");
 const SEEN: &str = include_str!("people/search_chats_seen.tsv");
 const UNSEEN: &str = include_str!("people/search_chats_unseen.tsv");
 
+/// Returns the lines of a table, each split at its first tab. Comments and
+/// empty lines are left out.
 fn rows(file: &str) -> Vec<(&str, &str)> {
     file.lines()
         .filter(|line| !line.starts_with('#') && !line.is_empty())
@@ -26,14 +38,15 @@ fn rows(file: &str) -> Vec<(&str, &str)> {
         .collect()
 }
 
-/// What was said in the chat with this name, first by them.
+/// Returns what the person said first in the chat with this name.
 fn said(name: &str) -> &'static str {
     let (_, lines) = rows(CHATS).into_iter().find(|(n, _)| *n == name).unwrap();
     lines.split("||").next().unwrap().split_once('|').unwrap().1
 }
 
-/// The chats, five subjects to each one, and TalkOS's own code beside them,
-/// which talks about the same things.
+/// Fills the store: the chats, five subjects to each one, and beside them the
+/// English texts of TalkOS, put in as if they were code. Those talk about the
+/// same things, so the search has to tell them apart.
 fn write(memory: &MemoryCache, search: &SemanticSearchService) {
     for some in rows(CHATS).chunks(5) {
         let id = memory.create_conversation().unwrap();
@@ -72,6 +85,9 @@ fn write(memory: &MemoryCache, search: &SemanticSearchService) {
     }
 }
 
+/// How well a list of questions was answered. `of` is how many had a chat to
+/// find, `first` and `five` how many found it in the first place or among the
+/// first five, and `nothing` how many had none to find.
 #[derive(Default, Debug)]
 struct Count {
     first: usize,
@@ -82,6 +98,8 @@ struct Count {
     nothing: usize,
 }
 
+/// Asks all questions of a table and counts what comes back. Without a model
+/// only the words are compared.
 fn count(search: &SemanticSearchService, file: &str, model: Option<&dyn Embedder>) -> Count {
     let scope = SearchScope {
         sources: Some(vec![SearchSource::Chat, SearchSource::ChatSummary]),
@@ -110,6 +128,8 @@ fn count(search: &SemanticSearchService, file: &str, model: Option<&dyn Embedder
     count
 }
 
+/// If a question had a word of its chat in it, finding that chat would prove
+/// nothing about the meaning.
 #[test]
 fn the_questions_share_no_telling_word_with_the_chat() {
     for (question, meant) in rows(SEEN).into_iter().chain(rows(UNSEEN)) {
@@ -173,6 +193,8 @@ fn a_filled_store_answers_what_it_is_asked() {
     assert!(!some.is_empty() && some.iter().all(|one| one.source == SearchSource::Chat));
 }
 
+/// With the real model, at least eight of ten questions find their chat among
+/// the first five. The numbers without it are printed beside that.
 #[test]
 #[ignore = "needs the real model"]
 fn chats_are_found_by_what_they_were_about() {
@@ -183,6 +205,7 @@ fn chats_are_found_by_what_they_were_about() {
     let search = SemanticSearchService::new();
     write(&memory, &search);
     let conn = database::open_database().unwrap();
+    // The meanings are worked out in small portions, until none is left to do.
     while meaning::catch_up(&conn, model.as_ref(), 64).unwrap() > 0 {}
 
     for (name, file) in [("seen", SEEN), ("nobody looked at", UNSEEN)] {
@@ -195,3 +218,5 @@ fn chats_are_found_by_what_they_were_about() {
     println!("{health:?}");
     assert!(health.found * 100 >= health.nearest * 98);
 }
+
+// END OF FILE

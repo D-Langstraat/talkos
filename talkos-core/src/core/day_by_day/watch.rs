@@ -1,6 +1,18 @@
-//! Settings of the desktop announce themselves: their file is replaced when
-//! one changes. So nothing has to look again and again, and the moment is the
-//! right one.
+// ============================================================================
+// File: talkos-core/src/core/day_by_day/watch.rs
+// Module: Day by Day: Watch
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Waits until a setting of the desktop changes. The service uses it so that
+// the record knows the moment of a change.
+//
+//   - How: the desktop keeps all its settings in one file and replaces that
+//     file at each change. The kernel tells us about it (inotify), so
+//     nothing has to look again and again.
+//   - Several changes in a short time count as one.
+//   - Limit: it says that something changed, not what. The caller compares.
+// ============================================================================
 
 use std::ffi::CString;
 use std::io::{Error, Result};
@@ -9,14 +21,19 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-/// Someone who pulls at a slider changes it many times.
+/// So long nothing may change before the news is passed on. Someone who pulls
+/// at a slider changes it many times.
 const QUIET: Duration = Duration::from_secs(3);
+/// If it never gets quiet, the news is passed on after this time.
 const LONGEST: Duration = Duration::from_secs(30);
 
+/// A folder that is being watched. It holds the inotify descriptor, which is
+/// closed when the value is dropped.
 pub struct Watch(OwnedFd);
 
 impl Watch {
-    /// The folder with that file, usually `~/.config/dconf`.
+    /// Begins to watch `folder`, usually `~/.config/dconf`. Fails if the folder
+    /// does not exist.
     pub fn on(folder: &Path) -> Result<Self> {
         let folder = CString::new(folder.as_os_str().as_bytes()).map_err(Error::other)?;
         // SAFETY: plain system calls, each checked. The descriptor is owned as
@@ -27,6 +44,8 @@ impl Watch {
                 return Err(Error::last_os_error());
             }
             let ours = OwnedFd::from_raw_fd(fd);
+            // A file was moved into the folder, or a file in it was written and
+            // closed.
             let what = libc::IN_MOVED_TO | libc::IN_CLOSE_WRITE;
             if libc::inotify_add_watch(fd, folder.as_ptr(), what) < 0 {
                 return Err(Error::last_os_error());
@@ -35,6 +54,8 @@ impl Watch {
         }
     }
 
+    /// Waits for news for `wait` milliseconds, or for ever if it is -1. Returns
+    /// false if none came in that time.
     fn comes_within(&self, wait: i32) -> Result<bool> {
         let mut looks = libc::pollfd {
             fd: self.0.as_raw_fd(),
@@ -49,6 +70,8 @@ impl Watch {
                 n if n < 0 => return Err(Error::last_os_error()),
                 _ => {}
             }
+            // What the news says doesn't matter. It is read so that the next
+            // poll doesn't find the same news again.
             match libc::read(looks.fd, news.as_mut_ptr().cast(), news.len()) {
                 n if n < 0 => Err(Error::last_os_error()),
                 _ => Ok(true),
@@ -56,7 +79,8 @@ impl Watch {
         }
     }
 
-    /// Until something changed and it is quiet again.
+    /// Waits until something changed and it is quiet again, or until LONGEST is
+    /// over.
     pub fn wait(&self) -> Result<()> {
         while !self.comes_within(-1)? {}
         let begun = Instant::now();
@@ -69,6 +93,8 @@ impl Watch {
 mod tests {
     use super::*;
 
+    /// Checks that several changes at once are heard as one, and that silence
+    /// is no change.
     #[test]
     fn a_change_is_heard_and_many_at_once_are_one() {
         let folder = tempfile::tempdir().unwrap();
@@ -83,3 +109,5 @@ mod tests {
         assert!(!watch.comes_within(20).unwrap());
     }
 }
+
+// END OF FILE

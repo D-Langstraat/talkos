@@ -4,9 +4,16 @@
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
-// Provides reindexing functionality for Rust code files using AST chunker.
-// Implements ST-0703 Order 1: Core Reindex Implementation
-// Implements ST-0703 Order 2: Determinism & Acceptance Tests
+// Builds the index of the Rust code from scratch (ST-0703). The shell runs it
+// for its option to reindex the code.
+//
+//   - Everything about Rust files is deleted first, so nothing old is left.
+//     Docs, logs, history and chats stay.
+//   - chunker.rs cuts the files along their functions and types, or by lines
+//     when it can not read a file as Rust.
+//   - One file that fails does not stop the others.
+//   - Two runs over the same files must give the same chunks.
+//     `verify_deterministic_reindex` checks that.
 // ============================================================================
 
 use crate::core::semantic_search::chunker::chunk_file;
@@ -16,17 +23,29 @@ use crate::core::semantic_search::vectorizer::{vectorize_text, VECTOR_DIMS, VECT
 use crate::interprocess_communication::messages::SearchSource;
 use rusqlite::Connection;
 
+/// What one run did, in numbers.
 #[derive(Debug)]
 pub struct ReindexStats {
+    /// Rust chunks that were there before and are gone now.
     pub chunks_deleted: usize,
     pub files_discovered: usize,
     pub files_chunked: usize,
+    /// Files whose chunks know nothing about functions or types. They are
+    /// counted in `files_chunked` too.
     pub files_fallback: usize,
     pub files_failed: usize,
     pub chunks_created: usize,
+    /// Chunks that know the kind, the name or the module of what they show.
     pub chunks_with_metadata: usize,
 }
 
+// ============================================================================
+// Public API
+// ============================================================================
+
+/// Deletes all Rust chunks, makes them anew and returns what was done. Progress
+/// goes to stdout. The caller gets an error when the database or the walk
+/// through the folders fails.
 pub fn reindex_rust_code() -> Result<ReindexStats, String> {
     let mut stats = ReindexStats {
         chunks_deleted: 0,
@@ -172,8 +191,12 @@ pub fn reindex_rust_code() -> Result<ReindexStats, String> {
     Ok(stats)
 }
 
-/// Delete all Rust chunks (source='code' AND path LIKE '%.rs')
-/// Note: Vectors cascade delete via FK if PRAGMA foreign_keys=ON (set in open_database())
+// ============================================================================
+// Internal Helpers
+// ============================================================================
+
+/// Deletes the chunks of all Rust files and returns how many there were. Their
+/// vectors go with them, because `open_database` turns foreign keys on.
 fn delete_rust_chunks(conn: &Connection) -> Result<usize, String> {
     let deleted = conn
         .execute(
@@ -188,10 +211,14 @@ fn delete_rust_chunks(conn: &Connection) -> Result<usize, String> {
     Ok(deleted)
 }
 
-/// Verify deterministic reindex (for testing)
+// ============================================================================
+// Integration Points: Determinism Check
+// ============================================================================
+
+/// Runs the reindex twice and compares the results.
 ///
-/// Runs reindex twice and verifies that both runs produce identical results.
-/// This ensures that the reindexing process is deterministic.
+/// Returns an error that says what differs. This works on the real index, so
+/// it is meant for tests.
 pub fn verify_deterministic_reindex() -> Result<(), String> {
     // Run reindex twice
     let stats1 = reindex_rust_code()?;
@@ -217,7 +244,8 @@ pub fn verify_deterministic_reindex() -> Result<(), String> {
     Ok(())
 }
 
-/// (id, path, start_line, end_line, symbol_kind, symbol_name, module_path)
+/// What has to be the same in both runs: (id, path, start_line, end_line,
+/// symbol_kind, symbol_name, module_path)
 type ChunkFingerprint = (
     String,
     String,
@@ -228,7 +256,7 @@ type ChunkFingerprint = (
     Option<String>,
 );
 
-/// Fetch chunk fingerprints for determinism checks, ordered by id.
+/// Returns the fingerprint of every Rust chunk in the index, ordered by id.
 fn fetch_chunk_fingerprint() -> Result<Vec<ChunkFingerprint>, String> {
     let conn = database::open_database().map_err(|e| format!("Failed to open database: {}", e))?;
 
@@ -261,3 +289,5 @@ fn fetch_chunk_fingerprint() -> Result<Vec<ChunkFingerprint>, String> {
 
     Ok(rows)
 }
+
+// END OF FILE

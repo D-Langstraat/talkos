@@ -1,18 +1,29 @@
-//! What went wrong between this person and Paco.
-//!
-//! One row is one time that he did something other than they wanted: what they
-//! asked, what he made of it and on what grounds, how they said that it was
-//! wrong, and what it should have been once that is known. It is about what he
-//! did. How somebody felt isn't guessed, and why it bothered them is only here
-//! when they said so, in their words.
-//!
-//! It lies in the memory database, so it stays on this computer and goes with
-//! the chat that it came from. What he learned from it is kept elsewhere
-//! (`ways`): deleting this list takes none of that away.
+// ============================================================================
+// File: talkos-core/src/core/frustrations.rs
+// Module: Frustrations (storage)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Keeps a list of what went wrong between the user and Paco.
+//
+//   - One row is one time that he did something other than they wanted: what
+//     they asked, what he made of it and on what grounds, how they said that
+//     it was wrong, and what it should have been once that is known.
+//   - It is about what he did. How somebody felt is not guessed. Why it
+//     bothered them is only here when they said so, in their words.
+//   - Privacy: it lies in the memory database, so it stays on this computer.
+//     It goes with the chat that it came from.
+//   - What he learned from it is kept elsewhere (`ways`). Deleting this list
+//     takes none of that away.
+//   - Used by: `assistant/frustrated.rs`, which decides what counts, and the
+//     page that shows the list.
+// ============================================================================
 
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::{Path, PathBuf};
 
+// The table and its indexes. "IF NOT EXISTS" makes it safe to run this at each
+// start.
 const TABLE: &str = "
     CREATE TABLE IF NOT EXISTS frustrations (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -57,6 +68,8 @@ pub enum State {
     Settled,
 }
 
+// The words that stand in the database for each sign and state. They must not
+// change, or old rows could not be read right.
 const SIGNS: &[(Sign, &str)] = &[
     (Sign::ToldHim, "told him"),
     (Sign::SaidAgain, "said again"),
@@ -69,12 +82,15 @@ const STATES: &[(State, &str)] = &[
     (State::Settled, "settled"),
 ];
 
+/// Returns the word for a sign or a state, as it is written in the database.
 fn name_of<T: PartialEq>(all: &[(T, &'static str)], one: &T) -> &'static str {
     all.iter()
         .find(|(own, _)| own == one)
         .map_or("", |own| own.1)
 }
 
+/// Returns the sign or state for a word from the database. A word that is not
+/// known gives the first one in the list.
 fn called<T: Copy>(all: &[(T, &'static str)], name: &str) -> T {
     all.iter().find(|own| own.1 == name).unwrap_or(&all[0]).0
 }
@@ -95,6 +111,8 @@ pub struct Happened<'a> {
     pub said: &'a str,
 }
 
+/// One row of the list. The fields mean the same as in `Happened`; `why` and
+/// `should` are empty until they are known.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frustration {
     pub id: i64,
@@ -114,9 +132,11 @@ pub struct Frustration {
     pub times: u32,
 }
 
+// The order here is the order in which `row` reads them.
 const COLUMNS: &str = "id, at_ms, chat, asked, did, took_for, grounds, sign, said, why, should, \
                        state, times";
 
+/// Turns a row from the database into a `Frustration`.
 fn row(row: &rusqlite::Row) -> rusqlite::Result<Frustration> {
     Ok(Frustration {
         id: row.get(0)?,
@@ -143,10 +163,13 @@ pub struct Frustrations {
 
 type Done<T> = Result<T, String>;
 
+/// Turns a database error into text, which is what the callers get.
 fn text(e: rusqlite::Error) -> String {
     e.to_string()
 }
 
+/// Returns the words without capitals, signs at their ends and extra spaces, so
+/// that the same wish is recognized when it is typed a little differently.
 fn tidy(said: &str) -> String {
     let low = said.to_lowercase().replace('\u{2019}', "'");
     let words = low
@@ -155,8 +178,15 @@ fn tidy(said: &str) -> String {
     words.collect::<Vec<_>>().join(" ")
 }
 
+// ============================================================================
+// Public API
+// ============================================================================
+
 impl Frustrations {
     /// Without its table nothing is written down, and nothing else suffers.
+    ///
+    /// `file` is the path of the memory database. If the table can not be made,
+    /// that is only written to the error output.
     pub fn at(file: &Path) -> Self {
         let all = Self { file: file.into() };
         if let Err(e) = all.open().and_then(|db| db.execute_batch(TABLE)) {
@@ -165,8 +195,12 @@ impl Frustrations {
         all
     }
 
+    /// Opens the database for one piece of work.
     fn open(&self) -> rusqlite::Result<Connection> {
         let db = Connection::open(&self.file)?;
+        // Other parts of TalkOS use the same file. This waits up to five
+        // seconds for them, and "secure_delete" overwrites what is deleted, so
+        // no words stay behind in the file.
         db.busy_timeout(std::time::Duration::from_secs(5))?;
         db.pragma_update(None, "secure_delete", true)?;
         Ok(db)
@@ -174,10 +208,15 @@ impl Frustrations {
 
     /// Write one down. The same mistake with the same words is counted, not
     /// listed twice, and it is open again.
+    ///
+    /// Returns the id of the row. `what` is what is known about it, and `sign`
+    /// is how it showed.
     pub fn note(&self, what: &Happened, sign: Sign) -> Done<i64> {
         let now = chrono::Utc::now().timestamp_millis();
         let note = || -> rusqlite::Result<i64> {
             let mut db = self.open()?;
+            // Looking for the same mistake and writing it down are one
+            // transaction, so that nothing can come between them.
             let all = db.transaction()?;
             let same = {
                 let mut ask = all.prepare(
@@ -233,12 +272,15 @@ impl Frustrations {
         note().map_err(text)
     }
 
-    /// What it should have been, or that it's over.
+    /// Closes one: with what it should have been, or with `None` when it is over
+    /// without that. `id` is the row.
     pub fn ends(&self, id: i64, should: Option<&str>) -> Done<()> {
         let state = match should {
             Some(_) => State::Learned,
             None => State::Settled,
         };
+        // "coalesce" takes the first value that is there. Without a new one,
+        // the old text stays.
         let set = "UPDATE frustrations SET state = ?2, should = coalesce(?3, should) WHERE id = ?1";
         let done = self
             .open()
@@ -247,12 +289,16 @@ impl Frustrations {
     }
 
     /// Why it bothered them, in their words.
+    ///
+    /// `id` is the row, and an older reason is replaced.
     pub fn because(&self, id: i64, why: &str) -> Done<()> {
         let set = "UPDATE frustrations SET why = ?2 WHERE id = ?1";
         let done = self.open().and_then(|db| db.execute(set, params![id, why]));
         done.map(|_| ()).map_err(text)
     }
 
+    /// Returns the row with this id, or `None` if it is gone or can not be
+    /// read.
     pub fn one(&self, id: i64) -> Option<Frustration> {
         let ask = format!("SELECT {COLUMNS} FROM frustrations WHERE id = ?1");
         let db = self.open().ok()?;
@@ -260,6 +306,9 @@ impl Frustrations {
     }
 
     /// The newest first.
+    ///
+    /// `from` is how many to skip and `most` how many to return. The list is
+    /// empty if it can not be read.
     pub fn all(&self, from: usize, most: usize) -> Vec<Frustration> {
         let find = || -> rusqlite::Result<Vec<Frustration>> {
             let db = self.open()?;
@@ -273,6 +322,7 @@ impl Frustrations {
         find().unwrap_or_default()
     }
 
+    /// Returns how many rows there are, and 0 if they can not be counted.
     pub fn count(&self) -> usize {
         let count = self.open().and_then(|db| {
             db.query_row("SELECT count(*) FROM frustrations", [], |r| {
@@ -282,6 +332,7 @@ impl Frustrations {
         count.map_or(0, |count| count as usize)
     }
 
+    /// Deletes one row by its id. It is no error if it is already gone.
     pub fn forget(&self, id: i64) -> Done<()> {
         let gone = self
             .open()
@@ -290,6 +341,8 @@ impl Frustrations {
     }
 
     /// A chat was deleted, and what they said in it goes too.
+    ///
+    /// Returns how many rows were deleted.
     pub fn forget_chat(&self, chat: i64) -> Done<usize> {
         let gone = self
             .open()
@@ -297,6 +350,7 @@ impl Frustrations {
         gone.map_err(text)
     }
 
+    /// Deletes the whole list and returns how many rows that were.
     pub fn forget_all(&self) -> Done<usize> {
         let gone = self
             .open()
@@ -305,16 +359,23 @@ impl Frustrations {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Returns an empty list in a new folder. The folder is deleted when the
+    /// first value is dropped, so the test has to hold on to it.
     fn list() -> (tempfile::TempDir, Frustrations) {
         let dir = tempfile::tempdir().unwrap();
         let list = Frustrations::at(&dir.path().join("memory.db"));
         (dir, list)
     }
 
+    /// Returns one example of something that went wrong.
     fn curtains<'a>() -> Happened<'a> {
         Happened {
             chat: Some(3),
@@ -326,6 +387,8 @@ mod tests {
         }
     }
 
+    /// One is noted as open, and then takes the reason and what it should have
+    /// been.
     #[test]
     fn one_is_written_down_and_put_right() {
         let (_dir, list) = list();
@@ -341,6 +404,8 @@ mod tests {
         assert_eq!(one.why, "I was in a call");
     }
 
+    /// Deleting works for a chat and for one row, and the words are really gone
+    /// from the file.
     #[test]
     fn they_go_one_by_one_with_their_chat_or_all() {
         let (dir, list) = list();
@@ -367,3 +432,5 @@ mod tests {
         assert!(!words.contains("quokka"), "it is still in the file");
     }
 }
+
+// END OF FILE

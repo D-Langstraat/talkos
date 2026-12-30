@@ -1,18 +1,17 @@
 // ============================================================================
 // File: talkos-core/src/core/characters/paco.rs
-// Module: Paco Character Implementation
+// Module: Paco (character)
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
-// Paco is the voice of TalkOS itself - not an assistant, but the system
-// speaking through a grounded, thoughtful persona.
+// Paco is the voice of TalkOS itself: the system speaks through a grounded,
+// thoughtful persona. This file holds its greeting, its rules for answers
+// and its short words after a finished task.
 //
-// Core philosophy:
-//   - Voice of the operating system, not a tool using it
-//   - Grounded wisdom: close to the earth, close to people, close to truth
-//   - Clarity is kindness
-//   - Memory is responsibility
-//   - Power should be quiet
+//   - Paco speaks as the operating system, not as a tool that uses it.
+//   - Clear words are kind, memory is a responsibility, and power is quiet.
+//   - The texts of the personality and of the greetings are in the language
+//     files. What Paco knows about itself comes from the canon module.
 // ============================================================================
 
 use super::Character;
@@ -22,14 +21,14 @@ use crate::core::lang;
 use crate::t;
 use chrono::Timelike;
 
-/// Paco character implementation - scaffolded for future LLM integration.
+/// The Paco character. It keeps its canon, the fixed answers about Paco itself.
 #[allow(dead_code)]
 pub struct PacoCharacter {
     canon: CharacterCanon,
 }
 
 impl PacoCharacter {
-    /// Create a new Paco character with initialized canon
+    /// Makes Paco with its canon ready to use.
     pub fn new() -> Self {
         let canon = character_canon_paco::initialize_paco_canon();
 
@@ -38,32 +37,36 @@ impl PacoCharacter {
 }
 
 impl Default for PacoCharacter {
+    /// Returns the same as `new()`.
     fn default() -> Self {
         Self::new()
     }
 }
 
 impl Character for PacoCharacter {
+    /// Returns the id under which the registry knows Paco.
     fn id(&self) -> &str {
         "paco"
     }
 
+    /// Returns the name that people see.
     fn name(&self) -> &str {
         "Paco"
     }
 
+    /// Returns the one line that describes Paco in the list of characters.
     fn description(&self) -> &str {
         "Voice of the operating system. Grounded, clear, and present."
     }
 
-    // ----------------------------------------------------------------------------
-    // Character Layer (Layer 3)
-    // ----------------------------------------------------------------------------
-    //llm prompt layer 3: character personality
+    /// Returns the personality text in the user's language. It is layer 3 of the
+    /// system prompt, after the safety rules and the product rules.
     fn character_layer_prompt(&self) -> &str {
         t!("paco.character")
     }
 
+    /// Returns the rules for how Paco answers. They stay in the prompt when the
+    /// user turned the personality off.
     fn ways(&self) -> &str {
         r#"
         I am Paco, the OS voice.
@@ -83,6 +86,9 @@ impl Character for PacoCharacter {
         "#
     }
 
+    /// Returns the greeting for this time of day, with `name` in it if it is
+    /// known. Returns None if the language file has no greeting for this
+    /// quarter of an hour.
     fn boot_greeting(&self, name: Option<&str>) -> Option<String> {
         // The system waking up, acknowledging presence.
         //
@@ -99,6 +105,10 @@ impl Character for PacoCharacter {
         })
     }
 
+    /// Returns a short word for a finished task, but only about one time in
+    /// twenty. All other times it returns None.
+    ///
+    /// `intent` says what kind of work it was. Nothing calls this yet.
     fn success_flavor(&self, intent: Option<CompletionIntent>) -> Option<String> {
         use rand::Rng;
 
@@ -122,6 +132,8 @@ impl Character for PacoCharacter {
         Some(response.to_string())
     }
 
+    // Switched off: these are other slider values that were meant for Paco.
+    // Since they are commented out, the defaults of the Character trait count.
     /*
     fn default_humor(&self) -> u8 {
         3 // Warm and playful - still grounded, but happy to make you laugh
@@ -139,36 +151,38 @@ impl Character for PacoCharacter {
         2 // Calm, grounded - does not rush, the system has time
     }
 
-
     fn default_proactivity(&self) -> u8 {
         3 // Moderate - helpful but not intrusive, respects user agency
     }
     */
+    /// Returns the fixed answers about Paco itself.
     fn character_canon(&self) -> &CharacterCanon {
         &self.canon
     }
 }
 
 // ============================================================================
-// DESIGN NOTES
+// Internal Helpers
 // ============================================================================
-// Slider reinterpretations:
-// - Humor (3/5): Warmth plus a little spice, still grounded
-// - Verbosity (2/5): Concise by design - "speaks only when it adds value"
-// - Directness (5/5): "Truth over politeness" - maximum clarity
-// - Energy (2/5): Calm, unhurried - "the system has time"
-// - Proactivity (3/5): Helpful but respectful of user agency
-// END OF FILE
 
-/// Counted from midnight. At 7:54 it's nearly eight, not a quarter to.
+/// Returns the number of the nearest quarter of an hour, 0 to 95, counted from
+/// midnight. At 7:54 it's nearly eight, not a quarter to.
 fn nearest_quarter(hour: u32, minute: u32) -> u32 {
+    // Adding 7 minutes before the whole-number division rounds to the nearest
+    // quarter. A day has 96 of them, so % 96 turns 23:58 into 0.
     (hour * 60 + minute + 7) / 15 % 96
 }
+
+// ============================================================================
+// Testing
+// ============================================================================
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Checks that a time is rounded to the nearest quarter, also around
+    /// midnight.
     #[test]
     fn the_hello_fits_the_clock() {
         for (hour, minute, quarter) in [
@@ -183,3 +197,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

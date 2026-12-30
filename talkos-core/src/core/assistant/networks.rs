@@ -1,5 +1,18 @@
-//! "Forget the network at the cafe", "connect my VPN", "turn on the hotspot":
-//! what this computer has kept about networks, and what it can be for others.
+// ============================================================================
+// File: talkos-core/src/core/assistant/networks.rs
+// Module: Networks (kept ones, VPN and hotspot)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// "Forget the network at the cafe", "connect my VPN", "turn on the hotspot":
+// what this computer has kept about networks, and what it can be for others.
+//
+//   - How it works: `understand` reads the sentence, `networks` asks
+//     NetworkManager (the program nmcli) what is kept, and proposes a plan
+//     with the command. The plan goes through the same checks as any other.
+//   - Limit: a hotspot is not started here. The page in the settings is
+//     offered, because the name and the password are there.
+// ============================================================================
 
 use super::again::CHATTER;
 use super::engine::{Assistant, OnProgress, Session};
@@ -8,21 +21,33 @@ use crate::core::exec::plan::{quote, Plan, Undo};
 use crate::core::text::is_typo_of;
 use crate::t;
 
+/// Prints one line for each kept network: its kind, whether it is on, and its
+/// name.
 const LIST: &str = "nmcli -t -f TYPE,ACTIVE,NAME connection show 2>/dev/null";
 
+/// What someone wants done with a network.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Wish {
+    /// Forget the one with this name, and its password with it.
     Forget(String),
     /// Which ones are kept.
     Kept,
+    /// Connect a VPN, or disconnect it when `on` is false.
     Vpn {
         on: bool,
         /// Empty when they didn't say which one.
         name: String,
     },
+    /// Turn the hotspot on or off.
     Hotspot(bool),
 }
 
+// ============================================================================
+// Public API: Reading the Request
+// ============================================================================
+
+/// Reads a sentence about networks and returns what is wanted, or None if it is
+/// about something else, like a question or the wifi itself.
 pub(super) fn understand(text: &str) -> Option<Wish> {
     let plain = text.trim().replace('\u{2019}', "'");
     let words: Vec<&str> = plain
@@ -45,7 +70,8 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         "dont", "not", "never", "password", "about", "drive", "drives", "folder", "file", "files",
         "share",
     ];
-    // What names it, without what only says that it is a network.
+    // Returns what names the network, in their spelling and without the words
+    // that only say that it is one. `skip` are the verbs to leave out as well.
     let named = |skip: &[&str]| -> String {
         let small = [
             "the", "my", "a", "an", "to", "on", "of", "at", "in", "from", "called", "named",
@@ -101,15 +127,21 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     None
 }
 
+// ============================================================================
+// Internal Helpers
+// ============================================================================
+
+/// One network that is kept, as nmcli lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Kept {
+    /// "802-11-wireless", "vpn", "wireguard" and so on.
     kind: String,
     active: bool,
     name: String,
 }
 
-/// "802-11-wireless:yes:Harbor Cafe", with a backslash before a colon that is
-/// part of the name.
+/// Reads the list that nmcli prints, like "802-11-wireless:yes:Harbor Cafe".
+/// It has a backslash before a colon that is part of the name.
 fn kept(list: &str) -> Vec<Kept> {
     list.lines()
         .filter_map(|line| {
@@ -123,7 +155,9 @@ fn kept(list: &str) -> Vec<Kept> {
         .collect()
 }
 
-/// The ones that this name fits, also with a slip of the finger in it.
+/// Returns the networks that this name fits. If one has exactly this name,
+/// only that. Otherwise all that have every word of it, also with a slip of
+/// the finger.
 fn fitting<'a>(all: &'a [Kept], name: &str) -> Vec<&'a Kept> {
     let same = |one: &&Kept| one.name.eq_ignore_ascii_case(name);
     let exact: Vec<&Kept> = all.iter().filter(same).collect();
@@ -146,7 +180,13 @@ fn fitting<'a>(all: &'a [Kept], name: &str) -> Vec<&'a Kept> {
     all.iter().filter(fits).collect()
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 impl Assistant {
+    /// Does what was wanted and returns the answer. A name that fits several is
+    /// asked back with a button for each, six at most.
     pub(super) fn networks(
         &mut self,
         session: &mut Session,
@@ -170,6 +210,8 @@ impl Assistant {
             }
             Wish::Forget(name) => {
                 let fits = fitting(&wireless, name);
+                // This pattern only fits when exactly one is left. Everything
+                // else goes into the `else` part.
                 let [one] = fits[..] else {
                     let ask = match fits.is_empty() {
                         true => Reply::sorry(t!("networks.not_kept", name = name)),
@@ -185,7 +227,7 @@ impl Assistant {
                     t!("networks.forget", name = one.name),
                     vec![format!("nmcli connection delete id {}", quote(&one.name))],
                 );
-                // Its password goes with it.
+                // Its password goes with it, so the plan is shown first.
                 plan.show_first = true;
                 self.propose(session, plan, progress)
             }
@@ -260,10 +302,16 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Wishes about networks are read, and what only sounds like them is left
+    /// alone.
     #[test]
     fn what_is_wanted_of_a_network() {
         let vpn = |on, name: &str| {
@@ -296,6 +344,7 @@ mod tests {
         }
     }
 
+    /// A colon in a name, a part of a name and slips are all understood.
     #[test]
     fn a_name_is_found_among_what_is_kept() {
         let all = kept(
@@ -309,3 +358,5 @@ mod tests {
         assert!(fitting(&all, "harbor").is_empty());
     }
 }
+
+// END OF FILE

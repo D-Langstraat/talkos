@@ -1,10 +1,25 @@
-//! "What changed on this computer since Tuesday?"
-//!
-//! Every change has a cause, and that is what someone wants to know. The
-//! package tools, the commands that ran and TalkOS itself write down what they
-//! did, so each file that is newer gets the cause that fits its time. What
-//! fits nothing comes first and is called that: nobody has to find it in a
-//! long list, and nothing gets a cause that is only a guess.
+// ============================================================================
+// File: talkos-core/src/core/assistant/changed.rs
+// Module: What Changed (assistant answers)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Answers "What changed on this computer since Tuesday?".
+//
+//   - Why causes: every change has a cause, and that is what someone wants
+//     to know. The package tools, the commands that ran and TalkOS itself
+//     write down what they did, so each file that is newer gets the cause
+//     that fits its time.
+//   - Honest about the rest: a file that fits nothing comes first and is
+//     called unknown. Nobody has to find it in a long list, and nothing gets
+//     a cause that is only a guess.
+//   - How it fits in: `understand` reads the sentence into a Wish, the
+//     assistant hands that to `what_changed`, and the facts come from the
+//     record of the system (system_record), the package log (upkeep), the
+//     list of commands, the log of sudo and the list of undoable changes.
+//   - Limits: only English sentences are understood. The record can only
+//     tell what happened after it began, and the answer says so.
+// ============================================================================
 
 use chrono::{DateTime, Datelike, Days, Local, NaiveDate, NaiveTime, TimeDelta, TimeZone};
 use std::collections::BTreeMap;
@@ -24,6 +39,11 @@ use crate::core::text::shorten;
 use crate::core::undo::Change;
 use crate::t;
 
+// ============================================================================
+// Public API: The Request
+// ============================================================================
+
+/// The moment from which changes count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum From {
     At(DateTime<Local>),
@@ -32,6 +52,7 @@ pub(super) enum From {
     Away,
 }
 
+/// What the question is about.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum About {
     All,
@@ -44,6 +65,7 @@ pub(super) enum About {
     File(String),
 }
 
+/// One understood question about changes: what it is about and since when.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Wish {
     pub about: About,
@@ -52,9 +74,14 @@ pub(super) struct Wish {
     pub said_when: bool,
 }
 
+// ============================================================================
+// Internal Helpers: Reading the Question
+// ============================================================================
+
 /// Asked without a time, this is how far back it goes.
 const USUAL_DAYS: u64 = 7;
 
+/// Words for something that became different.
 const CHANGE: &[&str] = &[
     "changed",
     "change",
@@ -78,7 +105,9 @@ const CHANGE: &[&str] = &[
     "fiddling",
     "happened",
 ];
+/// Words for something that wasn't there before.
 const NEW: &[&str] = &["new", "newer", "added", "newly"];
+/// Words for programs that came, went or got a newer version.
 const PUT_ON: &[&str] = &[
     "installed",
     "install",
@@ -194,7 +223,8 @@ const FILLS: &[&str] = &[
     "as",
 ];
 
-/// The words, without what stands around them.
+/// Splits `text` into lower-case words. Punctuation around a word and
+/// apostrophes inside it are removed, so "What's" becomes "whats".
 fn words_of(text: &str) -> Vec<String> {
     text.split_whitespace()
         .map(|word| {
@@ -206,6 +236,8 @@ fn words_of(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Returns the first moment of `day` in local time. Where the clock skips
+/// midnight, the current time is used instead.
 fn start_of(day: NaiveDate) -> DateTime<Local> {
     Local
         .from_local_datetime(&day.and_time(NaiveTime::MIN))
@@ -213,12 +245,17 @@ fn start_of(day: NaiveDate) -> DateTime<Local> {
         .unwrap_or_else(Local::now)
 }
 
-/// Since when, and which words said so.
+/// Finds since when is meant, seen from `now`.
+///
+/// Returns the moment and the range of words that said so, so that the caller
+/// can leave those words out of the rest. None if no time is named.
 fn since(words: &[String], now: DateTime<Local>) -> Option<(From, std::ops::Range<usize>)> {
     let today = now.date_naive();
     let word = |i: usize| words.get(i).map_or("", String::as_str);
     let back = |days: u64| today.checked_sub_days(Days::new(days)).map(start_of);
     let at = |from: Option<DateTime<Local>>, words| from.map(|from| (From::At(from), words));
+    // Every word is tried as the start of a time, and the first one that fits
+    // wins. Within one start the longer forms are tried before the short ones.
     for i in 0..words.len() {
         // "since", "in the", "over the past", "from the last".
         let opens = [
@@ -264,6 +301,7 @@ fn since(words: &[String], now: DateTime<Local>) -> Option<(From, std::ops::Rang
             ("this", "month") => back(u64::from(today.day0())),
             ("this", "year") => back(u64::from(today.ordinal0())),
             ("this", "weekend") | ("all" | "the", "weekend") => {
+                // The days since the last Saturday, where a weekend begins.
                 back(u64::from((today.weekday().num_days_from_monday() + 2) % 7))
             }
             ("last", "night") => back(1).map(|day| day + TimeDelta::hours(18)),
@@ -287,6 +325,9 @@ fn since(words: &[String], now: DateTime<Local>) -> Option<(From, std::ops::Rang
         if let Some(len) = (2..6).find(|n| away && gone.contains(&word(i + n))) {
             return Some((From::Away, i..i + len + 1));
         }
+        // The longest name goes first, so "last tuesday" is not cut to one
+        // word. Without an opening word like "since" only the name of a weekday
+        // counts.
         let day = (1..=3).rev().find_map(|len| {
             let said = words.get(next..next + len)?.join(" ");
             let named = opens && word(i) != "of" || said.parse::<chrono::Weekday>().is_ok();
@@ -300,7 +341,8 @@ fn since(words: &[String], now: DateTime<Local>) -> Option<(From, std::ops::Rang
     None
 }
 
-/// The moment that "since Tuesday" or "yesterday" begins with.
+/// Returns the moment that "since Tuesday" or "yesterday" begins with, or None
+/// if `words` name no time that stands on the calendar.
 pub(super) fn from_in(words: &[String], now: DateTime<Local>) -> Option<DateTime<Local>> {
     match since(words, now)?.0 {
         From::At(from) => Some(from),
@@ -308,13 +350,15 @@ pub(super) fn from_in(words: &[String], now: DateTime<Local>) -> Option<DateTime
     }
 }
 
-/// Since when, in a sentence about something else.
+/// Returns since when is meant in a sentence about something else, or None.
+/// "To" is read like "from", as in "go back to yesterday".
 pub(super) fn times_in(text: &str) -> Option<From> {
     let words = words_of(&text.replace(" to ", " from "));
     since(&words, Local::now()).map(|(from, _)| from)
 }
 
-/// The file that is asked about.
+/// Returns the file that is asked about: a full path in a system folder, or the
+/// word before "file". None if no file is named.
 fn file_in(words: &[String]) -> Option<String> {
     const NO_NAME: &[&str] = &[
         "a",
@@ -352,10 +396,17 @@ fn file_in(words: &[String]) -> Option<String> {
     Some(named[0].clone())
 }
 
+/// Reads `text` as a question about changes, seen from now. Returns None if it
+/// is about something else.
 pub(super) fn understand(text: &str) -> Option<Wish> {
     understand_at(text, said_at::now())
 }
 
+/// Does the work of `understand` for any given moment `now`, so that tests can
+/// use a fixed day.
+///
+/// The kinds are tried from the narrow to the wide: one file, the system files,
+/// what starts by itself, programs, and then everything.
 fn understand_at(text: &str, now: DateTime<Local>) -> Option<Wish> {
     let words = words_of(text);
     if words.len() > 25 || ORDERS.contains(&words.first()?.as_str()) {
@@ -466,12 +517,18 @@ fn understand_at(text: &str, now: DateTime<Local>) -> Option<Wish> {
         .then(|| wish(About::All))?
 }
 
+/// Returns whether `word` belongs to the question itself and names no other
+/// subject.
 fn is_filler(word: &str) -> bool {
     FILLS.contains(&word)
         || ASKS.contains(&word)
         || CHANGE.contains(&word)
         || PUT_ON.contains(&word)
 }
+
+// ============================================================================
+// Internal Helpers: Finding the Cause
+// ============================================================================
 
 /// Why a file is different.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -495,7 +552,8 @@ struct Ran {
     command: String,
 }
 
-/// Files that the computer writes by itself, and why.
+/// Returns why the computer writes the file at `path` by itself, as a key for
+/// the texts, or None if it isn't known to do that.
 fn by_itself(path: &str) -> Option<&'static str> {
     const ALL: &[(&str, &str)] = &[
         ("/etc/resolv.conf", "network"),
@@ -519,6 +577,7 @@ fn by_itself(path: &str) -> Option<&'static str> {
         .map(|(_, why)| *why)
 }
 
+/// Returns the app that a file made by the snap system belongs to, or None.
 /// "/etc/systemd/system/snap-firefox-6565.mount" belongs to Firefox.
 fn snap_of(path: &str) -> Option<String> {
     let name = path.rsplit('/').next()?;
@@ -601,6 +660,8 @@ fn what_it_is(path: &str) -> Option<(&'static str, bool)> {
         .map(|(_, name, matters)| (*name, *matters))
 }
 
+/// Returns whether the file at `path` can start a program by itself: a service,
+/// an autostart entry or a planned job.
 fn starts_something(path: &str) -> bool {
     what_it_is(path).is_some_and(|(name, _)| ["services", "autostart", "cron"].contains(&name))
 }
@@ -617,12 +678,19 @@ struct Found {
     turned: Vec<Turned>,
 }
 
-/// The cause that fits the time, the most certain one first.
+/// Returns the cause that fits the time of `file`, the most certain one first.
+///
+/// `runs` are the runs of the package tools and `ran` the commands, both sorted
+/// by time. The number inside the answer is a place in one of those lists. The
+/// order is: a snap by its name, a run of the package tools, a command that
+/// names the file, what the computer writes by itself, and last a sudo command
+/// that ran within a few seconds before it.
 fn cause_of(file: &Changed, runs: &[Run], ran: &[Ran]) -> Cause {
     let path = file.path.to_string_lossy();
     if let Some(app) = snap_of(&path) {
         return Cause::Snap(app);
     }
+    // The clocks of the logs and of the files are not exactly the same.
     let near = TimeDelta::seconds(3);
     let during = |run: &Run| {
         let Some(began) = run.when() else {
@@ -663,8 +731,11 @@ fn cause_of(file: &Changed, runs: &[Run], ran: &[Ran]) -> Cause {
     }
 }
 
-/// "1798162863.977945 host sudo[116114]: sam : PWD=/root ; USER=root ;
-/// COMMAND=/usr/bin/nano /etc/hosts"
+/// Reads one line of the log of sudo. Returns when it ran and the command as it
+/// would be typed, with secrets taken out, or None for any other line.
+///
+/// A line looks like "1798162863.977945 host sudo[116114]: sam : PWD=/root ;
+/// USER=root ; COMMAND=/usr/bin/nano /etc/hosts".
 fn as_root(line: &str) -> Option<Ran> {
     let at: f64 = line.split_whitespace().next()?.parse().ok()?;
     let (_, command) = line.split_once("COMMAND=")?;
@@ -678,6 +749,8 @@ fn as_root(line: &str) -> Option<Ran> {
     })
 }
 
+/// Turns an entry of the list of commands into a Ran, on one line. None if its
+/// time can not be read.
 fn ran(record: &Record) -> Option<Ran> {
     Some(Ran {
         at: Local.timestamp_millis_opt(record.time_utc_ms).single()?,
@@ -685,7 +758,8 @@ fn ran(record: &Record) -> Option<Ran> {
     })
 }
 
-/// "cowsay, htop and 3 more"
+/// Joins `names` for a sentence and shows at most `most` of them: "cowsay, htop
+/// and 3 more". An empty list gives an empty text.
 pub(super) fn some_of(names: &[String], most: usize) -> String {
     let shown = names.get(..most.min(names.len())).unwrap_or(names);
     let more = names.len() - shown.len();
@@ -697,7 +771,16 @@ pub(super) fn some_of(names: &[String], most: usize) -> String {
     }
 }
 
+// ============================================================================
+// Integration Points: The Assistant's Answers
+// ============================================================================
+
 impl Assistant {
+    /// Answers one understood question about changes.
+    ///
+    /// `progress` is told that the search has begun. Returns None when a file
+    /// was asked about by a name that is not on the record, so that something
+    /// else can answer.
     pub(super) fn what_changed(&mut self, wish: &Wish, progress: OnProgress) -> Option<Reply> {
         let path = match &wish.about {
             About::File(name) => Some(self.file_by_name(name)?),
@@ -726,6 +809,8 @@ impl Assistant {
                     .unwrap_or_else(|| Local::now() - TimeDelta::days(7))
             }
         };
+        // What came with the installation is no change, so nothing before the
+        // day the system was set up counts.
         let set_up = self.parts.system.set_up().filter(|day| *day < Local::now());
         let from = set_up.map_or(from, |day| from.max(day));
         let found = self.look_what_changed(from, &wish.about);
@@ -743,6 +828,8 @@ impl Assistant {
             .unwrap_or_else(|| Local::now() - TimeDelta::days(1))
     }
 
+    /// Returns all runs of the package tools that Ubuntu's log knows, the
+    /// oldest first.
     pub(super) fn package_runs(&self) -> Vec<Run> {
         let log = self.run_quietly(upkeep::WHOLE_LOG).stdout;
         let mut runs = upkeep::runs(&log);
@@ -750,10 +837,17 @@ impl Assistant {
         runs
     }
 
+    /// Collects everything that is written down since `from`, and gives each
+    /// changed file its cause.
+    ///
+    /// `about` decides how much is looked up: programs in system folders only
+    /// for the core files, and settings only for a question about everything.
     fn look_what_changed(&self, from: DateTime<Local>, about: &About) -> Found {
         let mut runs = self.package_runs();
         runs.retain(|run| run.when().is_some_and(|when| when >= from));
         let mut ran: Vec<Ran> = self.commands_that_ran().iter().filter_map(ran).collect();
+        // A command can explain a file for up to 12 hours after it ran, so the
+        // log is read from that much earlier. See `cause_of`.
         let since = (from - TimeDelta::hours(12)).format("%Y-%m-%d %H:%M:%S");
         let log = format!("journalctl -q _COMM=sudo --since '{since}' -o short-unix --no-pager");
         let as_root = self.look_up(&log).stdout;
@@ -839,6 +933,8 @@ impl Assistant {
     }
 
     /// "Blank screen: 300, now 900  (Tuesday, 3:12 PM)"
+    ///
+    /// One change of a setting or of the computer as a line of the answer.
     fn turned_in_words(&self, one: &Turned) -> String {
         let name = match one.area {
             Area::Settings => {
@@ -872,11 +968,14 @@ impl Assistant {
         )
     }
 
-    /// Fits inside a sentence: "yesterday at 7:42 AM", "on Dec 21, 9:06 PM".
+    /// Returns the time so that it fits inside a sentence: "yesterday at 7:42 AM",
+    /// "on Dec 21, 9:06 PM".
     pub(super) fn at_in_a_sentence(&self, when: DateTime<Local>) -> String {
         commands::in_a_sentence(&self.at(when))
     }
 
+    /// Returns `when` as people say it, on a clock of 12 or 24 hours as they
+    /// have it.
     fn at(&self, when: DateTime<Local>) -> String {
         said_at::beside(when.timestamp(), said_at::now(), self.counts_to_24)
     }
@@ -904,6 +1003,11 @@ impl Assistant {
         }
     }
 
+    /// Answers what changed as a whole: a count of each kind, and the details
+    /// line by line with the unknown files first.
+    ///
+    /// `from` is the beginning of the time in question and `found` what was
+    /// found in it.
     fn all_changes(&self, from: DateTime<Local>, found: &Found) -> Reply {
         let since = self.since_in_words(from);
         let mut unknown = files_of(found, |cause| *cause == Cause::Unknown);
@@ -1017,7 +1121,8 @@ impl Assistant {
         }
     }
 
-    /// Nothing to tell, and how far that can be trusted.
+    /// Returns the answer when there is nothing to tell. If the record began well
+    /// after `from`, it adds since when there is one, so nobody trusts it too far.
     fn nothing(&self, from: DateTime<Local>, text: String) -> Reply {
         let began = self.parts.system.since();
         match began.filter(|began| *began > from + TimeDelta::hours(1)) {
@@ -1026,11 +1131,13 @@ impl Assistant {
         }
     }
 
+    /// Returns the sentence that says since when changes are written down.
     fn record_began(&self, began: DateTime<Local>) -> String {
         t!("changed.record_began", when = self.at(began))
     }
 
-    /// "/etc/hosts, which names lead to which computer"
+    /// Returns the path of a file, with what it is for when that is known:
+    /// "/etc/hosts, which names lead to which computer".
     fn file_in_words(&self, file: &Changed) -> String {
         let path = shown(&file.path);
         let what = match what_it_is(&file.path.to_string_lossy()) {
@@ -1040,11 +1147,15 @@ impl Assistant {
         t!("changed.file_is", path = path, what = what)
     }
 
+    /// Answers what changed in the system files, in one paragraph for each
+    /// cause.
     fn core_files(&self, from: DateTime<Local>, found: &Found) -> Reply {
         let since = self.since_in_words(from);
         if found.files.is_empty() {
             return self.nothing(from, t!("changed.no_core_file", since = since));
         }
+        // A BTreeMap keeps its keys sorted, and Cause sorts in the order in
+        // which it is written. So the unknown files come first.
         let mut groups: BTreeMap<&Cause, Vec<&Changed>> = BTreeMap::new();
         for (file, cause) in &found.files {
             groups.entry(cause).or_default().push(file);
@@ -1103,6 +1214,8 @@ impl Assistant {
         Reply::say(text).details(parts.join("\n\n"))
     }
 
+    /// Returns the paragraph about files without a known cause, the important
+    /// ones first.
     fn unknown_files(&self, files: &[&Changed]) -> String {
         let mut files = files.to_vec();
         what_matters_first(&mut files);
@@ -1120,7 +1233,8 @@ impl Assistant {
         part
     }
 
-    /// Two or more lines about one file, each on its own.
+    /// Returns the lines about one file: what happened to it and when, and then
+    /// what is different in it. Each line begins on a new one.
     fn lines_about(&self, file: &Changed) -> String {
         let when = self.at(file.when);
         let what = self.file_in_words(file);
@@ -1139,8 +1253,9 @@ impl Assistant {
         said
     }
 
-    /// The lines that went and came, or how it compares with what its program
-    /// brought.
+    /// Returns the lines that went and came in the file at `path`. If the record
+    /// has no two texts to compare, it returns what the file starts and how it
+    /// compares with the one that its program brought.
     fn what_is_different(&self, path: &Path) -> Vec<String> {
         const MOST: usize = 5;
         let versions = self.parts.system.versions(path);
@@ -1174,7 +1289,8 @@ impl Assistant {
         lines
     }
 
-    /// The program behind a service or something that opens at sign-in.
+    /// Returns the command behind a service or something that opens at sign-in,
+    /// with secrets taken out. None if the file at `path` starts nothing.
     fn what_it_starts(&self, path: &Path) -> Option<String> {
         if !starts_something(&path.to_string_lossy()) {
             return None;
@@ -1191,7 +1307,8 @@ impl Assistant {
         Some(redact(line.trim_start_matches(['-', '@', '+', '!'])))
     }
 
-    /// Whether a program brought this file, and whether it still is like that.
+    /// Asks the package tools whether a program brought the file at `path`, and
+    /// whether it is still as it was then.
     fn brought(&self, path: &Path) -> Brought {
         let Some(path) = path.to_str().filter(|p| !p.contains('\'')) else {
             return Brought::NotSure;
@@ -1205,6 +1322,8 @@ impl Assistant {
         }
         let package = asked.stdout.split(": ").next().unwrap_or_default();
         let package = package.split(", ").next().unwrap_or_default().trim();
+        // The name goes into a command, so it may only have the signs that the
+        // name of a package can have.
         let plain = |c: char| c.is_ascii_alphanumeric() || "+-.:".contains(c);
         if package.is_empty() || !package.chars().all(plain) {
             return Brought::NotSure;
@@ -1221,6 +1340,8 @@ impl Assistant {
         }
     }
 
+    /// Returns the paragraph about `files` that one run of the package tools
+    /// changed, with those named that matter for safety.
     fn by_packages(&self, run: &Run, files: &[&Changed]) -> String {
         let when = run.when().map(|when| self.at(when)).unwrap_or_default();
         let named = |act: Act| {
@@ -1256,6 +1377,7 @@ impl Assistant {
         text
     }
 
+    /// Answers which programs came, went or got a newer version since `from`.
     fn programs(&self, from: DateTime<Local>, found: &Found) -> Reply {
         let since = self.since_in_words(from);
         let (came, went) = came_and_went(&found.runs);
@@ -1301,6 +1423,8 @@ impl Assistant {
         .details(lines.join("\n"))
     }
 
+    /// Answers what is new or different among the things that start by
+    /// themselves since `from`, with the reason for each.
     fn startup(&self, from: DateTime<Local>, found: &Found) -> Reply {
         let since = self.since_in_words(from);
         let new: Vec<&(Changed, Cause)> = found
@@ -1318,6 +1442,8 @@ impl Assistant {
         }
         let mut groups: BTreeMap<&Cause, Vec<&Changed>> = BTreeMap::new();
         for (file, cause) in &new {
+            // The same name in two folders is one thing, such as a service and
+            // the link that switches it on.
             let name = file.path.file_name();
             let group = groups.entry(cause).or_default();
             if !group.iter().any(|other| other.path.file_name() == name) {
@@ -1379,7 +1505,8 @@ impl Assistant {
         )
     }
 
-    /// "/etc/hosts" for "hosts", when there is only one that is called that.
+    /// Returns the full path for a name like "hosts", or None if no file on the
+    /// record is called that. A name that begins with "/" is taken as it is.
     fn file_by_name(&self, name: &str) -> Option<PathBuf> {
         if name.starts_with('/') {
             return Some(PathBuf::from(name));
@@ -1397,10 +1524,13 @@ impl Assistant {
         fits.first().map(|path| (*path).clone())
     }
 
+    /// Answers when one file changed, why, and what is different in it.
     fn what_changed_in(&self, path: &Path) -> Reply {
         let Some(file) = self.parts.system.one(path) else {
             return Reply::missed(t!("changed.no_such_file", path = shown(path)));
         };
+        // `cause_of` looks back at most 12 hours for a command, so this day has
+        // to begin a little earlier than that.
         let day = file.when - TimeDelta::hours(13);
         let found = self.look_what_changed(day, &About::All);
         let cause = cause_of(&file, &found.runs, &found.ran);
@@ -1441,6 +1571,10 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Internal Helpers: Sorting and Showing
+// ============================================================================
+
 /// Where a file comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Brought {
@@ -1454,7 +1588,8 @@ enum Brought {
 /// So many files are named, and the rest is a number.
 const MOST_FILES: usize = 6;
 
-/// "spy" for "/etc/systemd/system/spy.service", or that it is gone.
+/// Returns the name of what a file starts: "spy" for
+/// "/etc/systemd/system/spy.service", or that it is gone.
 fn what_starts(file: &Changed) -> String {
     let name = file.path.file_stem().unwrap_or_default().to_string_lossy();
     match file.gone {
@@ -1463,10 +1598,12 @@ fn what_starts(file: &Changed) -> String {
     }
 }
 
+/// Returns a path as text for an answer.
 fn shown(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+/// Returns the files whose cause passes the test `fits`, the newest first.
 fn files_of(found: &Found, fits: impl Fn(&Cause) -> bool) -> Vec<&Changed> {
     let fitting = found.files.iter().filter(|(_, cause)| fits(cause));
     let mut files: Vec<&Changed> = fitting.map(|(file, _)| file).collect();
@@ -1474,14 +1611,18 @@ fn files_of(found: &Found, fits: impl Fn(&Cause) -> bool) -> Vec<&Changed> {
     files
 }
 
-/// What decides who gets in and what starts comes first, then the newest.
+/// Sorts `files` in place: what decides who gets in and what starts comes
+/// first, and then the newest.
 fn what_matters_first(files: &mut [&Changed]) {
     files.sort_by_key(|f| {
         let matters = what_it_is(&f.path.to_string_lossy()).is_some_and(|(_, m)| m);
+        // False sorts before true, so "not important" goes last.
         (!matters, std::cmp::Reverse(f.when))
     });
 }
 
+/// Groups the files that a command changed. The key is the place of the command
+/// in `found.ran`.
 fn by_command(found: &Found) -> BTreeMap<usize, Vec<&Changed>> {
     let mut all: BTreeMap<usize, Vec<&Changed>> = BTreeMap::new();
     for (file, cause) in &found.files {
@@ -1492,6 +1633,8 @@ fn by_command(found: &Found) -> BTreeMap<usize, Vec<&Changed>> {
     all
 }
 
+/// Returns the names of the snaps that changed something, sorted and each one
+/// once.
 fn snaps_in(found: &Found) -> Vec<String> {
     let mut all: Vec<String> = found
         .files
@@ -1506,8 +1649,8 @@ fn snaps_in(found: &Found) -> Vec<String> {
     all
 }
 
-/// The programs someone wanted, without what they only need. One that came
-/// and went again is in neither.
+/// Returns the names of the programs that came and of those that went, without
+/// what they only need. One that came and went again is in neither.
 fn came_and_went(runs: &[Run]) -> (Vec<String>, Vec<String>) {
     let mut last: BTreeMap<String, Act> = BTreeMap::new();
     let mut first: BTreeMap<String, Act> = BTreeMap::new();
@@ -1528,15 +1671,21 @@ fn came_and_went(runs: &[Run]) -> (Vec<String>, Vec<String>) {
     (only(Act::New), only(Act::Gone))
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A Friday, so "last week" and "Sunday" have a plain meaning.
+    /// Returns a fixed Friday, so "last week" and "Sunday" have a plain meaning.
     fn friday() -> DateTime<Local> {
         Local.with_ymd_and_hms(2027, 3, 12, 15, 30, 0).unwrap()
     }
 
+    /// Reads test lines of a wanted kind, a tab and a sentence. Returns how
+    /// many there are, and a message for each that was read wrongly.
     fn right_of(all: &str) -> (usize, Vec<String>) {
         let mut wrong = Vec::new();
         for line in all.lines() {
@@ -1556,6 +1705,8 @@ mod tests {
         (all.lines().count(), wrong)
     }
 
+    /// The sentences in the test list are each read as the right kind of
+    /// question.
     #[test]
     fn it_is_asked_for_in_many_ways() {
         let (_, wrong) = right_of(include_str!("../../../tests/people/changed.tsv"));
@@ -1570,6 +1721,7 @@ mod tests {
         assert!(wrong.len() * 4 <= many, "only {} right", many - wrong.len());
     }
 
+    /// The words for a time give the right moment, seen from the fixed Friday.
     #[test]
     fn since_when_is_read_from_the_words() {
         let at = |text: &str| match since(&words_of(text), friday()) {
@@ -1602,6 +1754,8 @@ mod tests {
         }
     }
 
+    /// A file gets the cause that fits its time, and none when a command was
+    /// too long ago.
     #[test]
     fn each_file_gets_the_cause_that_fits_its_time() {
         let log = "Start-Date: 2027-03-10  06:10:00\n\
@@ -1638,3 +1792,5 @@ mod tests {
         assert_eq!(cause(mount, at(11, 9, 0, 0)), Cause::Snap("firefox".into()));
     }
 }
+
+// END OF FILE

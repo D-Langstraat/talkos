@@ -1,8 +1,20 @@
-//! Windows go to another workspace: "move firefox to desktop 1", "bring the
-//! calculator over here", "send this to the other desktop".
-//!
-//! People say desktop, desk, workspace or screen. With more than one monitor a
-//! screen is a real one, and the extension knows how many there are.
+// ============================================================================
+// File: talkos-core/src/core/assistant/workspaces.rs
+// Module: Windows to Workspaces (assistant)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Sends windows to another workspace: "move firefox to desktop 1", "bring the
+// calculator over here", "send this to the other desktop".
+//
+//   - Words: people say desktop, desk, workspace or screen. With more than one
+//     monitor a screen is a real one, and the extension knows how many there
+//     are.
+//   - Two halves: `understand` only reads the sentence, `send_window` does it
+//     through the TalkOS extension.
+//   - Not here: going to a workspace oneself. A sentence that asks for that is
+//     left alone.
+// ============================================================================
 
 use super::engine::Assistant;
 use super::reply::Reply;
@@ -10,6 +22,8 @@ use super::windows::{call, Window};
 use crate::core::exec::plan::quote;
 use crate::t;
 
+/// Where a window is to go. `Number` counts from 1, `Here` is the workspace
+/// that is on the screen now.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum To {
     Number(u32),
@@ -20,6 +34,7 @@ pub(super) enum To {
     New,
 }
 
+/// One read request to move a window.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Wish {
     /// `None` is the one that was used last.
@@ -31,6 +46,8 @@ pub(super) struct Wish {
     pub what: What,
 }
 
+/// What the person named. The window of an app, the window of a folder, or an
+/// icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum What {
     Window,
@@ -38,6 +55,7 @@ pub(super) enum What {
     Icon,
 }
 
+/// The words that people use for a workspace or a monitor.
 const PLACES: &[&str] = &[
     "workspace",
     "desktop",
@@ -47,6 +65,8 @@ const PLACES: &[&str] = &[
     "display",
 ];
 
+/// Reads "two", "second", "2nd", "#2" or "2" as a number from 1 to 36. Returns
+/// None for any other word.
 fn number(word: &str) -> Option<u32> {
     Some(match word {
         "one" | "first" | "1st" => 1,
@@ -63,6 +83,12 @@ fn number(word: &str) -> Option<u32> {
     })
 }
 
+// ============================================================================
+// Public API: Reading the Sentence
+// ============================================================================
+
+/// Reads a sentence as a request to send a window somewhere. Returns None if it
+/// isn't one, or if it could be about something else, like a file or the dock.
 pub(super) fn understand(text: &str) -> Option<Wish> {
     let low = text.trim().to_lowercase().replace('\u{2019}', "'");
     // They want to be there themselves.
@@ -170,6 +196,8 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     })
 }
 
+/// Puts a space between a place and its number: "desktop2" becomes "desktop 2".
+/// Every other word comes back as it is.
 fn with_its_number(word: &str) -> String {
     let at = word.find(|c: char| c.is_ascii_digit()).unwrap_or(0);
     match PLACES.contains(&&word[..at]) {
@@ -178,8 +206,9 @@ fn with_its_number(word: &str) -> String {
     }
 }
 
-/// "Desktop 2", "the other workspace": a place for windows, and for nothing
-/// that is on the disk.
+/// Returns whether `place` is only the name of a workspace: "Desktop 2", "the
+/// other workspace". That is a place for windows, and for nothing that is on
+/// the disk.
 pub(super) fn is_one(place: &str) -> bool {
     let low = place.trim().to_lowercase();
     let apart: Vec<String> = low.split_whitespace().map(with_its_number).collect();
@@ -188,7 +217,16 @@ pub(super) fn is_one(place: &str) -> bool {
     where_to(&words, None).is_some_and(|(at, to, _)| at == 0 && to != To::Here)
 }
 
-/// Where the words for the place begin, and which one it is.
+// ============================================================================
+// Internal Helpers
+// ============================================================================
+
+/// Finds the place at the end of a sentence.
+///
+/// `rest` holds the words after the verb, and `from` is where "from" stands
+/// in it. Returns the position where the words for the place begin, which
+/// place it is, and whether they said screen or monitor. None if the
+/// sentence doesn't end with a place.
 fn where_to(rest: &[&str], from: Option<usize>) -> Option<(usize, To, bool)> {
     let last = rest.last()?;
     // "Over here"
@@ -234,6 +272,9 @@ fn where_to(rest: &[&str], from: Option<usize>) -> Option<(usize, To, bool)> {
     if end != rest.len() {
         return None;
     }
+    // Walk back over the small words before the place, so that "to the other
+    // desktop" is all place and none of it lands in the name of the window. A
+    // number right before it ("the second desktop") belongs to it too.
     let mut at = place;
     while at > 0
         && [
@@ -248,7 +289,16 @@ fn where_to(rest: &[&str], from: Option<usize>) -> Option<(usize, To, bool)> {
     Some((at, which, a_screen))
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 impl Assistant {
+    /// Sends a window to where `wish` says and returns the reply, with a way to
+    /// undo it.
+    ///
+    /// If the window of a folder isn't open, the reply offers to open the
+    /// folder on that workspace.
     pub(super) fn send_window(&mut self, wish: &Wish) -> Reply {
         let open = self.windows();
         let window = match &wish.window {
@@ -332,10 +382,16 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Reads a table of cases (sentence, window, place, with tabs between) and
+    /// returns how many there are and which of them were read wrong.
     fn right_of(cases: &str) -> (usize, Vec<String>) {
         let cases: Vec<&str> = cases
             .lines()
@@ -363,6 +419,8 @@ mod tests {
         (cases.len(), wrong)
     }
 
+    /// Every known case is read right, and at least three of four of those that
+    /// nobody tuned the rules for.
     #[test]
     fn windows_go_to_another_desktop() {
         let (_, wrong) = right_of(include_str!("../../../tests/people/to_a_workspace.tsv"));
@@ -384,3 +442,5 @@ mod tests {
         );
     }
 }
+
+// END OF FILE

@@ -1,26 +1,55 @@
-//! How Paco is, changed by asking: "no jokes", "be serious", "be funnier",
-//! "be yourself again". It is kept, and it holds for his hello as well.
+// ============================================================================
+// File: talkos-core/src/core/assistant/temper.rs
+// Module: How Paco Is (humor and seriousness)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Changes how Paco is by asking: "no jokes", "be serious", "be funnier", "be
+// yourself again".
+//
+//   - It is kept, and it holds for his hello as well.
+//   - How it fits in: engine.rs reads the wish and calls `temper`.
+//     with_tools.rs and without_an_ai.rs give `for_the_model` to the model, so
+//     that its answers sound the same way.
+//   - Limit: the sentences it understands are English.
+// ============================================================================
 
 use super::engine::Assistant;
 use super::reply::Reply;
 use crate::core::characters::CharacterSettings;
 use crate::t;
 
+/// The highest humor. Zero is the lowest.
 const MOST: u8 = 5;
+/// The humor of someone who never changed it.
 const USUAL: u8 = 3;
 
+// ============================================================================
+// Understanding What Is Said
+// ============================================================================
+
+/// What someone wants him to be like.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wish {
+    /// Jokes are welcome, or none at all.
     Jokes(bool),
+    /// Serious from now on, or not any more.
     Serious(bool),
     Funnier,
     LessFunny,
+    /// A number from 0 to MOST, when someone said one.
     Humor(u8),
     /// As he was in the beginning.
     Himself,
+    /// "What are your personality settings?"
     HowAreYouSet,
 }
 
+/// Reads what someone wants him to be like, or returns None when the sentence
+/// is about something else.
+///
+/// The words "joke" and "serious" are also said of other things, so most of
+/// this keeps "tell me a joke" and "a serious problem" out.
 pub fn understand(text: &str) -> Option<Wish> {
     let low = text.trim().to_lowercase().replace('\u{2019}', "'");
     let asks = low.ends_with('?');
@@ -104,6 +133,7 @@ pub fn understand(text: &str) -> Option<Wish> {
             .find_map(|w| w.parse::<u8>().ok())
             .filter(|n| *n <= 10)
         {
+            // People count to 10 as well, so "8 out of 10" is 4 of 5.
             let of_ten = n > MOST || phrase("out of 10") || phrase("of 10");
             return has(&["humor", "humour"]).then_some(Wish::Humor(if of_ten {
                 n / 2
@@ -126,8 +156,14 @@ pub fn understand(text: &str) -> Option<Wish> {
     None
 }
 
-/// What the model is told, when it isn't as usual. Whole sentences, because
-/// small models make nothing of numbers.
+// ============================================================================
+// Public API
+// ============================================================================
+
+/// Returns what the model is told about it, one sentence on each line. Empty
+/// when everything is as usual.
+///
+/// These are whole sentences, because small models make nothing of numbers.
 pub fn for_the_model(settings: &CharacterSettings) -> String {
     let mut lines = Vec::new();
     if settings.serious_mode {
@@ -145,11 +181,12 @@ pub fn for_the_model(settings: &CharacterSettings) -> String {
     lines.iter().map(|line| format!("{line}\n")).collect()
 }
 
-/// Whether his usual lines are too much right now.
+/// Returns true if his usual playful lines are too much with these settings.
 pub fn is_plain(settings: &CharacterSettings) -> bool {
     settings.no_jokes || settings.serious_mode || settings.humor_override.is_some_and(|h| h <= 1)
 }
 
+/// Returns the settings in one sentence for the user.
 fn in_words(settings: &CharacterSettings) -> String {
     let jokes = match (settings.no_jokes, settings.humor_override.unwrap_or(USUAL)) {
         (true, _) | (_, 0) => "no jokes".to_string(),
@@ -164,7 +201,15 @@ fn in_words(settings: &CharacterSettings) -> String {
     t!("temper.im_set_to_with", tone = tone, jokes = jokes)
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 impl Assistant {
+    /// Changes the settings as `wish` says, saves them, and returns the reply.
+    ///
+    /// `short` says whether they asked for short answers (true) or fuller ones
+    /// (false), if they did. It is only used for telling how he is set.
     pub(super) fn temper(&mut self, wish: Wish, short: Option<bool>) -> Reply {
         let memory = &self.parts.memory;
         let mut now = memory.load_character_settings().unwrap_or_default();
@@ -177,6 +222,8 @@ impl Assistant {
                     None => "",
                 };
                 let mut reply = Reply::say(format!("{}{answers}", in_words(&now)));
+                // Each button with whether it makes sense now: nobody needs "no
+                // jokes" when there are none.
                 for (label, say, fits) in [
                     (t!("temper.no_jokes"), "no jokes", !now.no_jokes),
                     (
@@ -223,6 +270,8 @@ impl Assistant {
             }
             Wish::Funnier => {
                 now.humor_override = Some((humor + 1).min(MOST));
+                // A pair can be set in one go. More fun makes no sense while
+                // jokes are off or he is serious.
                 (now.no_jokes, now.serious_mode) = (false, false);
                 t!("temper.okay_more_fun_it_is")
             }
@@ -263,10 +312,16 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Each way to say it gives the right wish. Asking for a joke, or calling
+    /// something else serious or funny, gives none.
     #[test]
     fn what_he_should_be_like_is_understood() {
         for (said, wish) in [
@@ -305,3 +360,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

@@ -1,10 +1,23 @@
-//! The list of commands: what ran through TalkOS and, for whoever allows it,
-//! what ran in an ordinary terminal.
-//!
-//! "What were my last commands?" has a true answer on this computer, or none.
-//! A language model has neither, and makes up something that sounds likely. So
-//! every question about what ran is answered from the list or with "I have no
-//! record of that".
+// ============================================================================
+// File: talkos-core/src/core/assistant/commands.rs
+// Module: List of Commands (assistant)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// The list of commands: what ran through TalkOS and, for whoever allows it,
+// what ran in an ordinary terminal.
+//
+//   - Why not a model: "What were my last commands?" has a true answer on
+//     this computer, or none. A language model has neither, and makes up
+//     something that sounds likely. So every question about what ran is
+//     answered from the list or with "I have no record of that".
+//   - Their choice: an ordinary terminal is only seen after a yes, for good
+//     or until the next login. What is seen for one login stays in memory,
+//     and is only written down if a yes for good follows.
+//   - How it fits in: `understand` reads the sentence and `commands` does
+//     what was asked. The service hands in what ran in a terminal through
+//     `saw`. The list itself is the journal in core/exec.
+// ============================================================================
 
 use crate::t;
 use chrono::{Local, NaiveDate, TimeZone};
@@ -18,34 +31,42 @@ use crate::core::paths;
 use crate::core::settings::Keep;
 use crate::core::text::shorten;
 
+// ============================================================================
+// Public API: What Can Be Asked
+// ============================================================================
+
 /// Seeing what runs in an ordinary terminal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum See {
     Always,
-    /// Until the next login. Nothing of it is written down.
+    /// Until the next login. What is seen stays in memory, and is only written
+    /// down if a yes for good follows.
     ThisTime,
     Never,
 }
 
+/// What someone wants with the list of commands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Wish {
     See(See),
     /// How long the list may get.
     Keep(Keep),
     List(Which),
-    /// "Did I run the update?", "when did I last use docker?"
+    /// "Did I run the update?", "when did I last run docker?"
     Ran(String),
     /// Empty the list.
     Delete,
 }
 
 impl Wish {
-    /// It changes something about the list, and doesn't only show it.
+    /// Returns whether it changes something about the list, and doesn't only show
+    /// it.
     pub(super) fn changes(&self) -> bool {
         matches!(self, Wish::Keep(_) | Wish::Delete | Wish::See(_))
     }
 }
 
+/// Which commands a question is about. Each field narrows it down.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) struct Which {
     most: Option<usize>,
@@ -54,6 +75,7 @@ pub(super) struct Which {
     day: Option<Day>,
 }
 
+/// The day that a question is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Day {
     Today,
@@ -62,9 +84,14 @@ enum Day {
 
 /// How many are shown when nobody says how many.
 const SHOWN: usize = 10;
+/// However many are asked for, this is the most that are shown.
 const LONGEST: usize = 100;
 
-/// "20", "2,000", "2k", "fifty".
+/// Reads a number as people write it: "20", "2,000", "2k", "fifty". Returns
+/// None for any other word.
+///
+/// A point is read like the comma, as some countries write 2.000 for two
+/// thousand.
 pub(super) fn number(word: &str) -> Option<u32> {
     let digits = word.replace([',', '.'], "");
     if let Some(thousands) = digits.strip_suffix('k') {
@@ -89,6 +116,16 @@ pub(super) fn number(word: &str) -> Option<u32> {
     })
 }
 
+// ============================================================================
+// Internal Helpers: Reading the Sentence
+// ============================================================================
+
+/// Reads what someone wants with the list of commands. Returns None if `text`
+/// is about something else, so that other parts can take it.
+///
+/// The checks go from sure signs to weak ones: did it run, words that mean
+/// another subject, seeing the terminal, how long the list gets, emptying it,
+/// and last a question for the list.
 pub(super) fn understand(text: &str) -> Option<Wish> {
     let low = text
         .to_lowercase()
@@ -181,6 +218,8 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         "raise", "reduce", "make",
     ]);
     if sets && !asks && (several || history) {
+        // "Don't keep my commands" is about seeing them, and no number for the
+        // list.
         if refuses && !endless {
             return Some(Wish::See(See::Never));
         }
@@ -195,6 +234,8 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         "delete", "clear", "wipe", "erase", "forget", "remove", "empty",
     ]);
     if deletes {
+        // The whole list has to be meant. "Delete that command" is about one of
+        // them, and nothing here takes a single one out.
         let whole = history
             || several
                 && !has(&["last", "latest", "that", "this"])
@@ -227,6 +268,7 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         ]
         .contains(&first)
         || history && words.len() <= 3;
+    // Three ways to mean what ran: lately, by the person, or what failed.
     let about_them = lately && (several || history || commands && !has(&["a"]))
         || ran && mine
         || failed && several;
@@ -248,7 +290,12 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     }))
 }
 
-/// "Watch my terminal", "you can always see my terminal", "never look at it".
+/// Reads whether the terminal may be seen: "watch my terminal", "you can always
+/// see my terminal", "never look at it".
+///
+/// `words` and `low` are the same sentence, as words and as a whole. `terminal`,
+/// `asks` and `refuses` say what the caller found in it: a word for the
+/// terminal, a question, and a no. Returns None if nothing was decided.
 fn sees(words: &[&str], low: &str, terminal: bool, asks: bool, refuses: bool) -> Option<See> {
     let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
     let said = |any: &[&str]| any.iter().any(|part| low.contains(part));
@@ -311,8 +358,8 @@ fn sees(words: &[&str], low: &str, terminal: bool, asks: bool, refuses: bool) ->
     .then_some(See::Always)
 }
 
-/// "Did I run apt update?", "when did I last use docker?" The answer is what
-/// was run.
+/// Reads "did I run apt update?" and "when did I last run docker?". Returns what
+/// it is about, such as "apt update", or None if it is no such question.
 fn asked_if_it_ran(words: &[&str]) -> Option<String> {
     let rest = words
         .strip_prefix(&["when", "did", "i"])
@@ -352,7 +399,8 @@ fn asked_if_it_ran(words: &[&str]) -> Option<String> {
     (!what.is_empty() && !["out", "into", "away"].contains(&what[0])).then(|| what.join(" "))
 }
 
-/// An answer to whether I can see their terminal.
+/// Reads an answer to the question whether I can see their terminal. None if
+/// `text` is no clear answer.
 pub(super) fn answer(text: &str) -> Option<See> {
     let low = text.to_lowercase().replace('\u{2019}', "'");
     let bare: String = low
@@ -384,18 +432,24 @@ pub(super) fn answer(text: &str) -> Option<See> {
     }
 }
 
-/// While this file is there, terminals may be seen until the next login: it is
-/// in the folder that is emptied then.
+// ============================================================================
+// Integration Points: Seeing the Terminal
+// ============================================================================
+
+/// Returns the path of the file that allows it "just this time". While the file
+/// is there, terminals may be seen until the next login: it is in the folder
+/// that is emptied then.
 fn this_time_file() -> PathBuf {
     paths::socket_path().with_extension("sees-terminal")
 }
 
-/// Whether terminals may be seen right now, for whoever has no assistant.
+/// Returns whether terminals may be seen right now, for whoever has no
+/// assistant. `always` is the setting that was saved.
 pub fn terminal_may_be_seen(always: bool) -> bool {
     always || this_time_file().exists()
 }
 
-/// Asks for exactly this many.
+/// Returns the sentence that asks for exactly this many.
 pub(super) fn keep_in_words(keep: Keep) -> String {
     match keep {
         Keep::Newest(most) => format!("keep my last {most} commands"),
@@ -403,13 +457,22 @@ pub(super) fn keep_in_words(keep: Keep) -> String {
     }
 }
 
-/// At a new start "just this time" is over.
+/// Ends "just this time" by deleting its file. Called when the service starts,
+/// and when the answer changes.
 pub fn this_time_is_over() {
     let _ = std::fs::remove_file(this_time_file());
 }
 
+// ============================================================================
+// Integration Points: The Assistant
+// ============================================================================
+
 impl Assistant {
-    /// A command ended in one of the user's terminals.
+    /// Takes in a command that ended in one of the user's terminals.
+    ///
+    /// With a yes for good it goes on the list on disk. With "just this time" it
+    /// stays in memory, at most as many as the list may have. Without a yes it is
+    /// dropped.
     pub fn saw(&mut self, record: Record) {
         let record = record.in_a_terminal();
         if self.settings.terminal.watch {
@@ -426,7 +489,7 @@ impl Assistant {
         }
     }
 
-    /// A program that had the window ended.
+    /// Puts a program on the list that had the window for itself and has ended.
     pub fn had_the_window(&mut self, record: &Record) {
         self.parts.journal.append(record);
     }
@@ -439,11 +502,13 @@ impl Assistant {
         all
     }
 
+    /// Returns whether terminals may be seen now, for good or just this time.
     pub(super) fn sees_the_terminal(&self) -> bool {
         terminal_may_be_seen(self.settings.terminal.watch)
     }
 
-    /// `None` until there is an answer.
+    /// Returns what they chose about their terminal, or None until there is an
+    /// answer.
     pub(super) fn how_it_sees_the_terminal(&self) -> Option<See> {
         let set = &self.settings.terminal;
         match (set.watch, terminal_may_be_seen(false)) {
@@ -453,12 +518,13 @@ impl Assistant {
         }
     }
 
-    /// Whether to ask to see their terminal: until there is an answer.
+    /// Returns whether to ask to see their terminal: only until there is an answer.
     pub(super) fn may_ask_for_the_terminal(&self) -> bool {
         !self.settings.terminal.asked && !self.sees_the_terminal()
     }
 
-    /// The question itself, after whatever was said before it.
+    /// Adds the question itself to `reply`, after whatever was said before it, and
+    /// waits for the answer in `session`.
     pub(super) fn ask_for_the_terminal(&self, session: &mut Session, reply: Reply) -> Reply {
         session.pending = Some(Pending::SeeTerminal);
         let mut reply = reply;
@@ -477,6 +543,8 @@ impl Assistant {
             .choice(t!("commands.never"), "never look at my terminal")
     }
 
+    /// Carries out one understood wish and returns the answer. Emptying the
+    /// list asks first.
     pub(super) fn commands(&mut self, session: &mut Session, wish: Wish) -> Reply {
         match wish {
             Wish::See(see) => self.see_the_terminal(see),
@@ -500,6 +568,10 @@ impl Assistant {
         }
     }
 
+    /// Saves whether the terminal may be seen and says so.
+    ///
+    /// A yes for good writes down what was only in memory until now. A no also
+    /// deletes everything on the list that came from a terminal.
     pub(super) fn see_the_terminal(&mut self, see: See) -> Reply {
         let was_on = self.sees_the_terminal();
         let mut settings = self.settings.clone();
@@ -560,6 +632,8 @@ impl Assistant {
         }
     }
 
+    /// Sets how many commands stay on the list. If that would delete some, it
+    /// asks first.
     fn ask_to_keep(&mut self, session: &mut Session, keep: Keep) -> Reply {
         let there = self.commands_that_ran().len();
         let goes = match keep {
@@ -580,7 +654,8 @@ impl Assistant {
         )
     }
 
-    /// After the yes: `None` empties the list.
+    /// Does it after the yes: `Some` sets how many are kept and deletes the older
+    /// ones, `None` empties the list.
     pub(super) fn keep_commands(&mut self, keep: Option<Keep>) -> Reply {
         let gone = match keep {
             None => {
@@ -621,6 +696,11 @@ impl Assistant {
         }
     }
 
+    /// Answers with the commands that `which` describes, the newest at the
+    /// bottom.
+    ///
+    /// If the terminal can't be seen, the answer says so, and asks to see it
+    /// when that was never answered.
     fn list_commands(&mut self, session: &mut Session, which: Which) -> Reply {
         let today = Local::now().date_naive();
         let all = self.commands_that_ran();
@@ -643,6 +723,8 @@ impl Assistant {
         let wanted = which.most.unwrap_or(SHOWN).clamp(1, LONGEST);
         let more = found.len().saturating_sub(wanted);
         let shown = &found[more..];
+        // If the question to see the terminal follows below, that says it well
+        // enough.
         let blind = match (sees, self.may_ask_for_the_terminal()) {
             (true, _) => "",
             _ => t!("commands.i_dont_see_what_runs_in"),
@@ -722,6 +804,8 @@ impl Assistant {
         }
     }
 
+    /// Answers whether something ran, from the newest command that has every
+    /// word of `what` in it. Without one it says how far back the list goes.
     fn did_it_run(&mut self, session: &mut Session, what: &str) -> Reply {
         let wanted: Vec<&str> = what.split(' ').collect();
         let all = self.commands_that_ran();
@@ -757,16 +841,23 @@ impl Assistant {
         reply
     }
 
+    /// Returns when a command ran, as it stands in a list.
     pub(super) fn when(&self, record: &Record) -> String {
         said_at::beside(record.time_utc_ms / 1000, said_at::now(), self.counts_to_24)
     }
 
+    /// Returns when a command ran, so that it fits inside a sentence.
     pub(super) fn when_in_a_sentence(&self, record: &Record) -> String {
         in_a_sentence(&self.when(record))
     }
 }
 
-/// "today at 9:06 AM" for "9:06 AM", and so on.
+// ============================================================================
+// Internal Helpers: Words and Days
+// ============================================================================
+
+/// Turns a time from a list into one for a sentence: "today at 9:06 AM" for
+/// "9:06 AM", and so on.
 pub(super) fn in_a_sentence(when: &str) -> String {
     match when.strip_prefix("Yesterday, ") {
         Some(clock) => format!("yesterday at {clock}"),
@@ -775,11 +866,13 @@ pub(super) fn in_a_sentence(when: &str) -> String {
     }
 }
 
+/// Returns the day on which a command ran, on the calendar of this computer.
 fn day_of(record: &Record) -> Option<NaiveDate> {
     let at = Local.timestamp_millis_opt(record.time_utc_ms).single()?;
     Some(at.date_naive())
 }
 
+/// Returns "1 command", or the number with the word for more than one.
 fn commands_in_words(count: usize) -> String {
     match count {
         1 => "1 command".into(),
@@ -787,6 +880,7 @@ fn commands_in_words(count: usize) -> String {
     }
 }
 
+/// Returns `text` with its first letter as a capital.
 fn capital(text: &str) -> String {
     let mut letters = text.chars();
     letters.next().map_or(String::new(), |first| {
@@ -794,10 +888,16 @@ fn capital(text: &str) -> String {
     })
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Questions about what ran are understood, and sentences that only sound
+    /// like them are not.
     #[test]
     fn what_ran_is_asked_for_in_many_ways() {
         let list = |most, only_failed, only_in_the_terminal, day| {
@@ -859,6 +959,8 @@ mod tests {
         }
     }
 
+    /// Seeing the terminal, the length of the list and emptying it are
+    /// understood, and so are the short answers.
     #[test]
     fn whether_and_how_long_is_said_in_many_ways() {
         use See::*;
@@ -911,3 +1013,5 @@ mod tests {
         assert_eq!(answer("open firefox"), None);
     }
 }
+
+// END OF FILE

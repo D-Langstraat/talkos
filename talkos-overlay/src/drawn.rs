@@ -1,5 +1,21 @@
-//! Programs that draw on a whole terminal, like `htop` and `vim`, right in the
-//! window: the keys go to them until they end, and then the talk is back.
+// ============================================================================
+// File: talkos-overlay/src/drawn.rs
+// Module: Drawn (programs on a whole terminal)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Shows programs that draw on a whole terminal, like `htop` and `vim`, right
+// in the window: the keys go to them until they end, and then the talk is
+// back.
+//
+//   - How: the program runs in a terminal made by the kernel (a "pty"). It has
+//     two ends. The program has one, and what it writes there is read at the
+//     other end, here.
+//   - What it writes is letters mixed with orders like "go to line 3". The
+//     alacritty_terminal crate keeps the page that comes of it, and this file
+//     draws that page and turns keys into what a terminal sends.
+//   - Whether a command may run is not decided here, but before that.
+// ============================================================================
 
 use std::fs::File;
 use std::io::{Read, Write};
@@ -26,18 +42,25 @@ use talkos_core::core::exec::their_shell;
 
 use crate::look;
 
+// ============================================================================
+// Public API: A Program That Draws
+// ============================================================================
+
 /// Letters are this much bigger than the small ones of the window.
 const BIGGER: f32 = 1.08;
+/// How high a line is, in sizes of its letters.
 const LINE_HEIGHT: f32 = 1.3;
 
 /// What comes from there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum News {
+    /// There is something new to show.
     Drew,
     /// With its number, when it had one.
     Ended(Option<i32>),
 }
 
+/// The size of the terminal, counted in letters and not in dots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Cells {
     wide: usize,
@@ -45,22 +68,29 @@ struct Cells {
 }
 
 impl Dimensions for Cells {
+    /// No lines are kept above the screen, so all of them are the ones in
+    /// sight.
     fn total_lines(&self) -> usize {
         self.high
     }
+    /// How many lines are in sight.
     fn screen_lines(&self) -> usize {
         self.high
     }
+    /// How many letters go into a line.
     fn columns(&self) -> usize {
         self.wide
     }
 }
 
-/// A program may ask its terminal something, and that answers.
+/// Writes back what the terminal answers when a program asks it something, for
+/// example where the cursor is.
 #[derive(Clone)]
 struct Answers(Arc<Mutex<File>>);
 
 impl EventListener for Answers {
+    /// Called for all that happens in the terminal. Only an answer to the
+    /// program matters here.
     fn send_event(&self, told: Told) {
         if let Told::PtyWrite(text) = told {
             let _ = lock(&self.0).write_all(text.as_bytes());
@@ -68,10 +98,14 @@ impl EventListener for Answers {
     }
 }
 
+/// Returns what is behind the lock, also after another thread broke off while
+/// it had it.
 fn lock<T>(one: &Mutex<T>) -> MutexGuard<'_, T> {
     one.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// A program that is running in the window, or has just ended. `term` is the
+/// page it draws on, and `ours` is our end of its terminal.
 pub struct Drawn {
     pub name: String,
     ran: OnScreen,
@@ -85,7 +119,7 @@ pub struct Drawn {
     pub ended: Option<Option<i32>>,
 }
 
-/// Both ends of a new terminal.
+/// Makes a new terminal of this size and returns both ends, ours first.
 fn a_terminal(cells: Cells) -> std::io::Result<(File, OwnedFd)> {
     let size = size_of(cells);
     let (mut ours, mut theirs) = (-1, -1);
@@ -103,6 +137,9 @@ fn a_terminal(cells: Cells) -> std::io::Result<(File, OwnedFd)> {
             return Err(std::io::Error::last_os_error());
         }
         let ends = (File::from_raw_fd(ours), OwnedFd::from_raw_fd(theirs));
+        // CLOEXEC closes them in every program that is started, so that none
+        // of them gets an end by accident. The one it should have is given to
+        // it below.
         for end in [ours, theirs] {
             libc::fcntl(end, libc::F_SETFD, libc::FD_CLOEXEC);
         }
@@ -110,6 +147,7 @@ fn a_terminal(cells: Cells) -> std::io::Result<(File, OwnedFd)> {
     }
 }
 
+/// The same size in the form that the kernel wants.
 fn size_of(cells: Cells) -> libc::winsize {
     let short = |n: usize| u16::try_from(n).unwrap_or(u16::MAX);
     libc::winsize {
@@ -121,7 +159,9 @@ fn size_of(cells: Cells) -> libc::winsize {
 }
 
 impl Drawn {
-    /// Start it. The line was checked where it was understood.
+    /// Starts it. The line was checked where it was understood.
+    ///
+    /// Returns the program, and the channel that brings its news.
     pub fn start(what: &OnScreen) -> std::io::Result<(Self, UnboundedReceiver<News>)> {
         let cells = Cells { wide: 80, high: 24 };
         let (ours, theirs) = a_terminal(cells)?;
@@ -136,6 +176,8 @@ impl Drawn {
             .stderr(theirs);
         // SAFETY: only system calls that are allowed between fork and exec.
         unsafe {
+            // The program gets a session of its own, with this terminal as the
+            // one it belongs to. Without that, Ctrl+C would not reach it.
             bash.pre_exec(|| {
                 if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY, 0) < 0 {
                     return Err(std::io::Error::last_os_error());
@@ -144,6 +186,8 @@ impl Drawn {
             });
         }
         let child = Arc::new(Mutex::new(bash.spawn()?));
+        // `bash` still holds the program's end of the terminal. As long as
+        // somebody here has that open, the reading would never come to an end.
         drop(bash);
         let reads = ours.try_clone()?;
         let ours = Arc::new(Mutex::new(ours));
@@ -167,16 +211,21 @@ impl Drawn {
         Ok((drawn, told))
     }
 
+    /// Starts the thread that reads what the program writes, and sends news
+    /// about it until the program has ended.
     fn listen(&self, mut reads: File, tells: UnboundedSender<News>) {
         let (term, round) = (Arc::clone(&self.term), Arc::clone(&self.round));
         let child = Arc::clone(&self.child);
-        // Many small pieces are one picture.
+        // Many small pieces are one picture. So the first piece starts a short
+        // wait, and those that come in the meantime need no news of their own.
         let waits = Arc::new(AtomicBool::new(false));
         let shows = Arc::clone(&waits);
         let pictures = tells.clone();
         std::thread::spawn(move || {
             let mut reader: Processor = Processor::new();
             let mut buffer = [0u8; 16 * 1024];
+            // `n @ 1..` means at least one byte. Zero bytes or an error is the
+            // end.
             while let Ok(n @ 1..) = reads.read(&mut buffer) {
                 reader.advance(&mut *lock(&term), &buffer[..n]);
                 round.fetch_add(1, Ordering::Relaxed);
@@ -195,7 +244,8 @@ impl Drawn {
         drop(waits);
     }
 
-    /// For the list of commands. None of what it drew goes there.
+    /// Returns it as an entry for the list of commands. None of what it drew
+    /// goes there. `code` is the number it ended with.
     pub fn as_a_command(&self, code: Option<i32>) -> Record {
         let done = Outcome {
             exit_code: code,
@@ -208,6 +258,7 @@ impl Drawn {
         }
     }
 
+    /// Sends bytes to the program as if they were typed.
     pub fn types(&self, bytes: &[u8]) {
         let _ = lock(&self.ours).write_all(bytes);
     }
@@ -226,6 +277,7 @@ impl Drawn {
         }
     }
 
+    /// Gives the terminal this many letters and lines, and tells the program.
     pub fn fits(&self, wide: usize, high: usize) {
         let cells = Cells { wide, high };
         let mut term = lock(&self.term);
@@ -233,6 +285,8 @@ impl Drawn {
             return;
         }
         term.resize(cells);
+        // Let go at once: the reading thread needs it, and the program draws
+        // anew after the call below.
         drop(term);
         self.round.fetch_add(1, Ordering::Relaxed);
         let size = size_of(cells);
@@ -240,13 +294,16 @@ impl Drawn {
         unsafe { libc::ioctl(lock(&self.ours).as_raw_fd(), libc::TIOCSWINSZ, &size) };
     }
 
-    /// The bytes that this key is in a terminal.
+    /// Returns the bytes that this key is in a terminal, or None if it is
+    /// nothing there. `text` is what the key would write, and `held` are Shift
+    /// and the like.
     pub fn key(&self, key: &Key, text: Option<&str>, held: Modifiers) -> Option<Vec<u8>> {
         let own_arrows = lock(&self.term).mode().contains(TermMode::APP_CURSOR);
         bytes_of(key, text, held, own_arrows)
     }
 
-    /// The wheel moves through a page, for a program that has one.
+    /// Moves through a page with the wheel. A program that asked for the mouse
+    /// gets the wheel itself, and any other one gets an arrow key three times.
     pub fn scrolls(&self, up: bool) {
         let mode = *lock(&self.term).mode();
         let lines = match mode {
@@ -260,7 +317,7 @@ impl Drawn {
         self.types(lines[usize::from(!up)].repeat(3).as_bytes());
     }
 
-    /// The words on it, for whoever hears them.
+    /// Returns the words on the page, for whoever hears them.
     pub fn words(&self) -> String {
         let term = lock(&self.term);
         let grid = term.grid();
@@ -279,6 +336,8 @@ impl Drawn {
         all.trim_end().to_string()
     }
 
+    /// Shows the page. `fits` makes the message for when another number of
+    /// letters and lines has room.
     pub fn view<'a, Message: 'a>(
         &'a self,
         fits: fn(usize, usize) -> Message,
@@ -291,6 +350,8 @@ impl Drawn {
 }
 
 impl Drop for Drawn {
+    /// Tells the program to end when the page goes away and it is still
+    /// running.
     fn drop(&mut self) {
         // What a terminal does when its window closes.
         if self.ended.is_none() {
@@ -302,7 +363,16 @@ impl Drop for Drawn {
     }
 }
 
+// ============================================================================
+// Internal Helpers: Keys
+// ============================================================================
+
+/// Turns a key into the bytes that a terminal sends for it. `own_arrows` is a
+/// mode that a program can ask for, in which the arrows are written another
+/// way.
 fn bytes_of(key: &Key, text: Option<&str>, held: Modifiers, own_arrows: bool) -> Option<Vec<u8>> {
+    // This is how terminals count the keys that are held: 1 for none, and 1, 2
+    // and 4 more for Shift, Alt and Ctrl.
     let with = 1 + u8::from(held.shift()) + 2 * u8::from(held.alt()) + 4 * u8::from(held.control());
     let letter = |last: char| match with {
         1 if own_arrows => format!("\u{1b}O{last}"),
@@ -357,6 +427,8 @@ fn bytes_of(key: &Key, text: Option<&str>, held: Modifiers, own_arrows: bool) ->
         Key::Character(c) if held.control() => {
             let c = c.chars().next()?.to_ascii_lowercase();
             let byte = match c {
+                // Ctrl and a letter is the place of the letter in the
+                // alphabet: Ctrl+C is 3.
                 'a'..='z' => c as u8 - b'a' + 1,
                 '[' => 0x1b,
                 '\\' => 0x1c,
@@ -373,22 +445,33 @@ fn bytes_of(key: &Key, text: Option<&str>, held: Modifiers, own_arrows: bool) ->
     Some(said.into_bytes())
 }
 
+// ============================================================================
+// Internal Helpers: Drawing the Page
+// ============================================================================
+
+/// The page as something that the toolkit can draw.
 struct Sheet<'a, Message> {
     drawn: &'a Drawn,
     fits: fn(usize, usize) -> Message,
 }
 
+/// What is kept from one picture to the next: the finished drawing, and for
+/// which round and which size of letters it was made.
 #[derive(Default)]
 struct Kept {
     cache: canvas::Cache,
     of: std::cell::Cell<(u32, u32)>,
 }
 
+/// The size of the letters.
 fn letters() -> f32 {
     (look::size() * BIGGER).max(8.0)
 }
 
-/// How wide one letter is. All of them are the same.
+/// Returns how wide and how high one letter is. All of them are the same.
+///
+/// It is measured, and kept until the size or the font changes. Many letters
+/// at once are measured, so that the part of a dot in each is not lost.
 fn cell() -> Size {
     use iced::advanced::text::{self, Paragraph};
     static LAST: Mutex<Option<(f32, Font, Size)>> = Mutex::new(None);
@@ -420,6 +503,9 @@ fn cell() -> Size {
 impl<Message> canvas::Program<Message> for Sheet<'_, Message> {
     type State = Kept;
 
+    /// Sends a message if the page and the room for it do not have the same
+    /// size any more. There are limits, because a program can not do much with
+    /// a tiny page.
     fn update(
         &self,
         _: &mut Kept,
@@ -437,6 +523,8 @@ impl<Message> canvas::Program<Message> for Sheet<'_, Message> {
         (!same).then(|| canvas::Action::publish((self.fits)(wide, high)))
     }
 
+    /// Draws the page, and does it anew only when something was drawn since or
+    /// the letters have another size.
     fn draw(
         &self,
         kept: &Kept,
@@ -469,6 +557,8 @@ struct Run {
     flags: Flags,
 }
 
+/// Draws the whole page. Letters of the same kind that stand side by side are
+/// drawn as one text, which is much quicker than each alone.
 fn paint(frame: &mut Frame, term: &Term<Answers>) {
     let cell = cell();
     let content = term.renderable_content();
@@ -491,6 +581,8 @@ fn paint(frame: &mut Frame, term: &Term<Answers>) {
             runs.clear();
         }
         let flags = one.flags;
+        // A wide letter, like a Chinese one, takes two places. The second one
+        // is empty and is not drawn.
         if flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
             continue;
         }
@@ -503,6 +595,8 @@ fn paint(frame: &mut Frame, term: &Term<Answers>) {
             ink.a = 0.6;
         }
         let on_it = one.point == place && shape == CursorShape::Block;
+        // Letters and paper change their colors with each other. The place of
+        // the cursor has colors of its own, which are set right after this.
         if flags.contains(Flags::INVERSE) != on_it {
             let under = paper.unwrap_or_else(look::inset);
             paper = Some(ink);
@@ -562,6 +656,7 @@ fn paint(frame: &mut Frame, term: &Term<Answers>) {
     }
 }
 
+/// Draws the letters of one line. `line` is its number from the top.
 fn put(frame: &mut Frame, runs: &[Run], line: i32, cell: Size) {
     let top = line as f32 * cell.height;
     for run in runs {
@@ -608,34 +703,42 @@ fn put(frame: &mut Frame, runs: &[Run], line: i32, cell: Size) {
 
 /// The eight colors and their bright ones, which can be read on dark and on
 /// light paper.
+///
+/// This one is for dark paper. Each number is red, green and blue.
 const DARK: [u32; 16] = [
     0x3b4252, 0xe06c75, 0x7ec699, 0xe5c07b, 0x6cb2f7, 0xc58fe6, 0x5fcfc4, 0xc8cdd8, 0x6b7489,
     0xf08a92, 0x9be0b3, 0xf2d594, 0x8fc6ff, 0xd8abf2, 0x86e3da, 0xf2f4f8,
 ];
+/// The same sixteen for light paper.
 const LIGHT: [u32; 16] = [
     0x2b303b, 0xb3261e, 0x1f7a3d, 0x8a5a00, 0x1a5fb4, 0x7b3fa0, 0x0b7285, 0x6b7280, 0x5c6370,
     0xc9372c, 0x2a9d4f, 0xa66d00, 0x2f7ad1, 0x9355bb, 0x128a9e, 0x3b4252,
 ];
 
+/// Whether the paper of the window is dark.
 fn is_dark() -> bool {
     let paper = look::paper();
     paper.r + paper.g + paper.b < 1.5
 }
 
+/// One of the sixteen colors, the one for this paper.
 fn one_of_sixteen(n: u8) -> Color {
     let table = if is_dark() { &DARK } else { &LIGHT };
     let [_, r, g, b] = table[usize::from(n)].to_be_bytes();
     Color::from_rgb8(r, g, b)
 }
 
+/// One of the 256 colors that a terminal has.
 fn of_the_table(n: u8) -> Color {
     match n {
         0..=15 => one_of_sixteen(n),
+        // These are a cube with six steps each of red, green and blue.
         16..=231 => {
             let n = n - 16;
             let step = |n: u8| if n == 0 { 0 } else { 55 + 40 * n };
             Color::from_rgb8(step(n / 36), step(n / 6 % 6), step(n % 6))
         }
+        // The last 24 are greys from dark to light.
         _ => {
             let grey = 8 + 10 * (n - 232);
             Color::from_rgb8(grey, grey, grey)
@@ -643,6 +746,9 @@ fn of_the_table(n: u8) -> Color {
     }
 }
 
+/// The color with this name, or None for the paper itself. `bright` picks the
+/// brighter one of the first eight, which is what terminals do with bold
+/// letters.
 fn named(name: NamedColor, bright: bool) -> Option<Color> {
     let n = name as usize;
     match name {
@@ -655,11 +761,16 @@ fn named(name: NamedColor, bright: bool) -> Option<Color> {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
 
+    /// Starts this line of Bash and returns the program and its news.
     fn a_program(line: &str) -> (Drawn, UnboundedReceiver<News>) {
         let what = OnScreen {
             name: "it".into(),
@@ -670,6 +781,8 @@ mod tests {
         Drawn::start(&what).unwrap()
     }
 
+    /// Waits until the page says this, at most ten seconds, and returns its
+    /// words.
     fn until(drawn: &Drawn, says: &str) -> String {
         let since = Instant::now();
         loop {
@@ -682,6 +795,8 @@ mod tests {
         }
     }
 
+    /// What it writes stands where it wanted it, it gets the key, and the news
+    /// tells the number it ended with.
     #[test]
     fn a_program_draws_where_it_wants_and_hears_the_keys() {
         let (drawn, mut told) = a_program(
@@ -702,6 +817,7 @@ mod tests {
         }
     }
 
+    /// The program is told when the size changes.
     #[test]
     fn it_knows_how_big_it_is() {
         let (drawn, _told) =
@@ -711,6 +827,7 @@ mod tests {
         until(&drawn, "30 100");
     }
 
+    /// Each key becomes the bytes that a terminal sends for it.
     #[test]
     fn keys_are_what_a_terminal_makes_of_them() {
         let none = Modifiers::empty();
@@ -744,6 +861,8 @@ mod tests {
         }
     }
 
+    /// A mark for the end inside of a paste loses what makes it one, so all of
+    /// the text still counts as pasted.
     #[test]
     fn a_paste_cant_end_itself() {
         let (drawn, _told) = a_program("printf '\\033[?2004h'; echo ready; cat -v");
@@ -756,3 +875,5 @@ mod tests {
         assert_eq!(words.matches("\u{1b}").count(), 0);
     }
 }
+
+// END OF FILE

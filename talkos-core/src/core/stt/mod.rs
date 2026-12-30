@@ -1,46 +1,30 @@
 // ============================================================================
-// TalkOS Core - Speech-to-Text (STT) Module
-// File: talkos-core/src/core/stt.rs
+// File: talkos-core/src/core/stt/mod.rs
+// Module: Speech-to-Text (interface)
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
-// This module defines the interface and control structures for converting raw
-// audio frames into recognized text. In the TalkOS architecture, STT is a
-// first-class subsystem because natural language input is the primary interface.
+// Defines what speech recognition looks like to the rest of TalkOS: the
+// trait that every speech-to-text (STT) engine implements, what it returns,
+// and its errors.
 //
-// Voice Input Layer:
-//     - Produces AudioFrame objects (microphone slices)
-//
-// STT Layer (this file):
-//     - Accepts AudioFrame
-//     - Streams them to an STT backend (local or cloud)
-//     - Emits text segments to the downstream inference router
-//
-// We define only an abstraction here. Real implementations might include:
-//   - Local Whisper.cpp backend (CPU / GPU)
-//   - Remote server inference backend
-//   - Hybrid offline-first configurations
-//
-// This file contains:
-//   - STTError
-//   - STTResult
-//   - SpeechToTextBackend trait
-//   - Stub backend for early dev
+//   - Input: AudioFrame, a short piece of sound from core/voice_input.
+//   - Output: STTResult, a piece of text.
+//   - How it fits in: core/speech_pipeline.rs connects a microphone backend
+//     with an engine from here.
+//   - Engines: whisper_backend.rs runs Whisper on this computer, and is only
+//     built with the "voice" feature. StubSTTBackend recognizes nothing.
+//   - Limits: there is no engine for the cloud.
 // ============================================================================
 
 use super::voice_input::AudioFrame;
 use std::time::SystemTime;
 
-// ----------------------------------------------------------------------------
-// STTResult: Output of the transcription pipeline.
-// ----------------------------------------------------------------------------
-//
-// Transcription generally comes in two forms:
-//   1. Partial results (for real-time UI responsiveness)
-//   2. Finalized results (for command parsing / downstream inference)
-//
-// We support both through a simple enum.
-//
+/// A piece of recognized text, with the time at which it was ready.
+///
+/// An engine can send Partial texts while someone is still speaking, to show
+/// them at once, and a Final one that no longer changes. Only a Final text is
+/// used as a command.
 #[derive(Debug, Clone)]
 pub enum STTResult {
     /// Real-time partial transcript (non-final)
@@ -50,13 +34,8 @@ pub enum STTResult {
     Final { text: String, timestamp: SystemTime },
 }
 
-// ----------------------------------------------------------------------------
-// STTError: Standardized error type for transcription failures.
-// ----------------------------------------------------------------------------
-//
-// This type ensures that all hardware-specific or model-specific errors
-// unify into a Core-friendly error surface.
-//
+/// What can go wrong. Every engine turns its own errors into one of these, so
+/// the caller does not have to know which engine runs.
 #[derive(Debug)]
 pub enum STTError {
     /// Backend is missing required models or config.
@@ -69,61 +48,52 @@ pub enum STTError {
     InternalError(String),
 }
 
-// ----------------------------------------------------------------------------
-// SpeechToTextBackend Trait
-// ----------------------------------------------------------------------------
-//
-// Every STT engine-local or cloud-must implement this trait. It creates a
-// consistent contract for the rest of TalkOS and for the dispatcher.
-//
-// The lifecycle is simple:
-//   1. initialize()
-//   2. feed_audio_frame()
-//   3. on partial/final results, call result callback
-//   4. shutdown()
-//
-// The callback-driven design avoids blocking, allows streaming,
-// and supports both offline and online inference modes.
-//
+// ============================================================================
+// Public API
+// ============================================================================
+
+/// What every speech-to-text engine can do.
+///
+/// The order is: `initialize`, then `feed_audio_frame` for each piece of sound,
+/// then `shutdown`. Text comes back through a callback and not as a return
+/// value, because an engine often needs many frames before it has anything to
+/// say.
 pub trait SpeechToTextBackend: Send + Sync {
-    /// Initialize the model or remote session.
+    /// Gets the engine ready, for example by loading its model. Returns an error
+    /// if that is not possible.
     fn initialize(&self) -> Result<(), STTError>;
 
-    /// Feed one audio frame into the STT engine.
-    /// Backend may emit Partial or Final results through the callback.
+    /// Gives one piece of sound to the engine.
+    ///
+    /// `on_result` is called for every text that is ready, which can be never
+    /// for this frame. Ok means that the frame was taken, not that there is text.
     fn feed_audio_frame<F>(&self, frame: AudioFrame, on_result: F) -> Result<(), STTError>
     where
         F: Fn(STTResult) + Send + 'static;
 
-    /// Finalize and cleanup resources.
+    /// Ends the session and frees what the engine used.
     fn shutdown(&self) -> Result<(), STTError>;
 
-    /// Does the backend currently have an active session?
+    /// Returns true between `initialize` and `shutdown`.
     fn is_active(&self) -> bool;
 }
 
-// ----------------------------------------------------------------------------
-// StubSTTBackend
-// ----------------------------------------------------------------------------
-//
-// This stub exists so the rest of the OS can compile and run without any
-// functional STT engine. It simply emits no text, and pretends everything
-// works. Useful for:
-//   - Early shell development
-//   - UI prototyping
-//   - CI pipelines without heavy model files
-//
+/// STUB: an engine that takes sound and never returns any text.
+///
+/// With it, code that needs an engine can run where there is no model file.
 pub struct StubSTTBackend {
     active: std::sync::atomic::AtomicBool,
 }
 
 impl Default for StubSTTBackend {
+    /// Returns the same as `new`.
     fn default() -> Self {
         Self::new()
     }
 }
 
 impl StubSTTBackend {
+    /// Returns a stub that is not active yet.
     pub fn new() -> Self {
         Self {
             active: std::sync::atomic::AtomicBool::new(false),
@@ -132,38 +102,40 @@ impl StubSTTBackend {
 }
 
 impl SpeechToTextBackend for StubSTTBackend {
+    /// Marks the stub as active. Never fails.
     fn initialize(&self) -> Result<(), STTError> {
         self.active.store(true, std::sync::atomic::Ordering::SeqCst);
         Ok(())
     }
 
+    /// Takes the frame and does nothing with it. Always returns Ok.
     fn feed_audio_frame<F>(&self, _frame: AudioFrame, _on_result: F) -> Result<(), STTError>
     where
         F: Fn(STTResult) + Send + 'static,
     {
-        // No-op: produces no transcription.
+        // STUB: the sound is dropped, and `on_result` is never called.
         Ok(())
     }
 
+    /// Marks the stub as not active. Never fails.
     fn shutdown(&self) -> Result<(), STTError> {
         self.active
             .store(false, std::sync::atomic::Ordering::SeqCst);
         Ok(())
     }
 
+    /// Returns true between `initialize` and `shutdown`.
     fn is_active(&self) -> bool {
         self.active.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
-// Backend implementations
+// The engines. Whisper needs large libraries, so it is only built on request.
 #[cfg(feature = "voice")]
 pub mod whisper_backend;
 
-// Re-export for convenience (used by talkos-shell)
+// A shorter path to the engine, for the older shell.
 #[allow(unused_imports)]
 #[cfg(feature = "voice")]
 pub use whisper_backend::WhisperSTTBackend;
 
-// ============================================================================
 // END OF FILE
-// ============================================================================

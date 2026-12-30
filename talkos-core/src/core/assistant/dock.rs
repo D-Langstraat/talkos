@@ -1,5 +1,21 @@
-//! What is on the dock and how it lies there: icons in the middle or at the
-//! start, all along the side or only as long as they need, and which apps.
+// ============================================================================
+// File: talkos-core/src/core/assistant/dock.rs
+// Module: Dock (assistant)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// What is on the dock and how it lies there: icons in the middle or at the
+// start, all along the side or only as long as they need, and which apps are
+// kept on it in which order.
+//
+//   - Way in: pieces.rs splits a sentence into words and asks this file. The
+//     look of the dock is changed back there again, by the same code that
+//     changes other pieces of the desktop.
+//   - Apps: the list of pinned apps is a GNOME setting (favorite-apps). It is
+//     read, changed and written as a whole, and the old list is the way back.
+//   - Reading: a rule only counts when it knows every word of the sentence,
+//     so "center the title in my document" is left alone.
+// ============================================================================
 
 use super::engine::Assistant;
 use super::pieces::Wish as Piece;
@@ -10,8 +26,10 @@ use crate::core::desktop::preferences::{Ask, To};
 use crate::core::exec::plan::quote;
 use crate::t;
 
+/// What someone wants to have changed about the dock.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Wish {
+    /// How it looks: centered, long, or at another side.
     Change(Change),
     /// "The icons to the left": the start of a dock at the bottom, or the
     /// dock itself when they are there already.
@@ -22,6 +40,7 @@ pub(super) enum Wish {
     Beside(String, Spot),
 }
 
+/// A place on the dock. The names are the words that the person used.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Spot {
     First,
@@ -32,9 +51,12 @@ pub(super) enum Spot {
 
 /// How the icon of TalkOS looks, and so what it is called there.
 const OURS: &str = "taco";
+/// The desktop file of TalkOS, as it stands in the list of the dock.
 const OUR_APP: &str = "talkos.desktop";
 
+/// Words for the dock itself.
 const DOCK: &[&str] = &["dock", "taskbar", "launcher", "sidebar"];
+/// Words for the middle.
 const MIDDLE: &[&str] = &[
     "center",
     "centre",
@@ -44,6 +66,7 @@ const MIDDLE: &[&str] = &[
     "centring",
     "middle",
 ];
+/// Words that turn a wish around: "don't center".
 const NOT: &[&str] = &[
     "don't", "dont", "not", "stop", "no", "without", "hide", "never", "isn't", "uncenter",
     "uncentre",
@@ -60,10 +83,20 @@ const SMALL: &[&str] = &[
     "items", "things", "stuff", "position", "located", "sit", "stay", "being",
 ];
 
-/// `words` are lower case, and the dock is one word in them. `desktop` says
-/// that the desktop was named too.
+// ============================================================================
+// Public API: Reading the Request
+// ============================================================================
+
+/// Reads a wish about the dock, or returns None when it is about something
+/// else.
+///
+/// `words` are lower case, and the dock is one word in them ("taskbar", not
+/// "task bar"). `desktop` says that the desktop was named too.
 pub(super) fn understand(words: &[&str], desktop: bool) -> Option<Wish> {
     let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
+    // True when every word is a small one, a word for the dock, or in one of
+    // the given lists. One unknown word means that the sentence says more than
+    // we read.
     let fits = |more: &[&[&str]]| {
         words.iter().all(|w| {
             SMALL.contains(w) || DOCK.contains(w) || more.iter().any(|list| list.contains(w))
@@ -80,12 +113,16 @@ pub(super) fn understand(words: &[&str], desktop: bool) -> Option<Wish> {
     if !dock {
         return None;
     }
+    // An icon can be told to go left or to the start, but only while nothing
+    // else is said about it.
     if icons && has(&["left", "start", "beginning"]) && fits(&[&["left", "start", "beginning"]]) {
         return Some(match has(&["left"]) {
             true => Wish::IconsLeft,
             false => Wish::Change(Change::Centered(false)),
         });
     }
+    // The words of these lists only have to be known. Whether longer or shorter
+    // is meant is decided by the shorter lists further down.
     const LONG: &[&str] = &[
         "stretch",
         "stretched",
@@ -133,9 +170,11 @@ pub(super) fn understand(words: &[&str], desktop: bool) -> Option<Wish> {
     apps_to_keep(words)
 }
 
-/// "Put Firefox left of the taco", "move Files to the end of the dock". A
-/// window can be left of another too, so it takes the dock, an icon or the
-/// taco to be about these.
+/// Reads a wish to put one icon beside another or at an end of the dock: "put
+/// Firefox left of the taco", "move Files to the end of the dock".
+///
+/// A window can be left of another too, so the sentence has to name the dock,
+/// an icon or the taco. Otherwise the result is None.
 pub(super) fn beside(words: &[&str]) -> Option<Wish> {
     const SMALL: &[&str] = &[
         "the", "my", "a", "icon", "icons", "app", "apps", "logo", "of", "to", "back",
@@ -189,6 +228,8 @@ pub(super) fn beside(words: &[&str]) -> Option<Wish> {
     }
     let mut line = format!("{} ", words[1..].join(" "));
     line = line.trim_end_matches("please ").to_string();
+    // The name without small words. None if nothing is left, or if it names the
+    // dock itself: "move the dock left of ..." is about something else.
     let name = |said: &str| {
         let kept: Vec<&str> = said
             .split_whitespace()
@@ -229,7 +270,12 @@ pub(super) fn beside(words: &[&str]) -> Option<Wish> {
     Some(Wish::Beside(what, spot))
 }
 
-/// "Pin Firefox and Files to the taskbar", "take the help icon off the dock".
+// ============================================================================
+// Internal Helpers
+// ============================================================================
+
+/// Reads which apps go on the dock or off it: "pin Firefox and Files to the
+/// taskbar", "take the help icon off the dock". Returns None for all else.
 fn apps_to_keep(words: &[&str]) -> Option<Wish> {
     const BEFORE: &[&str] = &[
         "please", "hey", "paco", "can", "could", "would", "you", "i", "want", "to", "i'd", "like",
@@ -251,6 +297,9 @@ fn apps_to_keep(words: &[&str]) -> Option<Wish> {
     {
         return None;
     }
+    // Go back from the word for the dock over "to the", "off my" and the like.
+    // What stands before that are the names. Without such a word ("pin the
+    // dock") the sentence is about the dock itself.
     let mut end = at;
     let mut joined = false;
     while end > 1
@@ -284,7 +333,8 @@ fn apps_to_keep(words: &[&str]) -> Option<Wish> {
         .then_some(Wish::Keep(names, on))
 }
 
-/// What lies on the dock without being an app someone put there.
+/// Returns the setting for something on the dock that isn't an app someone put
+/// there, like the trash, or None if `name` is no such thing.
 fn part_of_the_dock(name: &str) -> Option<&'static str> {
     Some(match name {
         "trash" | "trash can" | "bin" | "recycle bin" | "wastebasket" => "trash in the dock",
@@ -298,7 +348,8 @@ fn part_of_the_dock(name: &str) -> Option<&'static str> {
     })
 }
 
-/// "['a.desktop', 'b.desktop']" as names.
+/// Reads the list as the desktop prints it: "['a.desktop', 'b.desktop']". What
+/// stands between two quotes is every second piece of the text.
 fn read_list(value: &str) -> Vec<String> {
     value
         .split('\'')
@@ -308,6 +359,8 @@ fn read_list(value: &str) -> Vec<String> {
         .collect()
 }
 
+/// Writes the names the way the desktop wants its list. An empty list needs its
+/// type in front ("@as"), or gsettings can not read it.
 fn write_list(ids: &[String]) -> String {
     let ids: Vec<String> = ids.iter().map(|id| format!("'{id}'")).collect();
     match ids.is_empty() {
@@ -316,7 +369,12 @@ fn write_list(ids: &[String]) -> String {
     }
 }
 
+// ============================================================================
+// Integration Points: The Assistant
+// ============================================================================
+
 impl Assistant {
+    /// Carries out `wish` and returns the answer.
     pub(super) fn on_the_dock(&mut self, wish: Wish) -> Reply {
         match wish {
             Wish::Change(change) => self.pieces(Piece::Change(change)),
@@ -334,6 +392,8 @@ impl Assistant {
         }
     }
 
+    /// Puts the icon of `what` at `spot`. An app that isn't on the dock yet is
+    /// added there.
     fn beside_on_the_dock(&mut self, what: &str, spot: &Spot) -> Reply {
         let before = self.look_up("gsettings get org.gnome.shell favorite-apps");
         if !before.success() {
@@ -371,6 +431,8 @@ impl Assistant {
                 let Some((there, other)) = beside.filter(|(there, _)| *there != id) else {
                     return Reply::sorry(t!("dock.theres_no_pinned_to_the_dock", name = other));
                 };
+                // The place is counted without the icon that moves, because it
+                // is taken out before it is put in again.
                 let rest = ids.iter().filter(|one| **one != id);
                 let at = rest.into_iter().position(|one| *one == there);
                 let at = at.unwrap_or_default();
@@ -399,6 +461,9 @@ impl Assistant {
         self.remember_change(&says, "the dock".into(), Vec::new(), vec![set(&before)])
     }
 
+    /// Puts the apps with these names on the dock (`on` is true) or takes them
+    /// off. If one name fits several apps, or none, nothing changes and the
+    /// answer says so.
     fn keep_on_the_dock(&mut self, names: &[String], on: bool) -> Reply {
         if let [name] = names {
             if let Some(setting) = part_of_the_dock(name) {
@@ -486,11 +551,17 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::core::assistant::pieces;
 
+    /// Reads a whole sentence the way the assistant does, through pieces.rs.
+    /// Returns the wish if it is one about the dock.
     fn said(text: &str) -> Option<Wish> {
         match pieces::understand(text)? {
             Piece::OnTheDock(wish) => Some(wish),
@@ -498,6 +569,8 @@ mod tests {
         }
     }
 
+    /// Proves that many ways to ask for centered icons, or against them, are
+    /// read.
     #[test]
     fn icons_in_the_middle_in_many_words() {
         for text in [
@@ -532,6 +605,7 @@ mod tests {
         );
     }
 
+    /// Proves that a long and a short dock are told apart.
     #[test]
     fn as_long_as_the_screen_or_as_its_icons() {
         for (text, long) in [
@@ -547,6 +621,7 @@ mod tests {
         }
     }
 
+    /// Proves that the names of apps are found, and whether they go on or off.
     #[test]
     fn apps_go_on_and_off_the_dock() {
         let keep = |names: &[&str], on| {
@@ -569,6 +644,8 @@ mod tests {
         }
     }
 
+    /// Proves that places beside another icon and at the ends are read, and
+    /// that windows and the desktop are left alone.
     #[test]
     fn an_icon_goes_beside_another() {
         let before =
@@ -610,6 +687,7 @@ mod tests {
         }
     }
 
+    /// Proves that sentences about other things give no wish about the dock.
     #[test]
     fn other_sentences_are_left_alone() {
         for text in [
@@ -626,6 +704,8 @@ mod tests {
         }
     }
 
+    /// Proves that the list of the desktop survives reading and writing, also
+    /// when it is empty.
     #[test]
     fn the_list_of_the_desktop_is_read_and_written() {
         let ids = read_list("['a_b.desktop', 'org.gnome.Nautilus.desktop']");
@@ -638,3 +718,5 @@ mod tests {
         assert_eq!(write_list(&[]), "@as []");
     }
 }
+
+// END OF FILE

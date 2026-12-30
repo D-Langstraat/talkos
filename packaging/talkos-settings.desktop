@@ -1,3 +1,16 @@
+# ============================================================================
+# File: packaging/talkos-settings.desktop
+# Module: TalkOS Settings (menu entry)
+# ----------------------------------------------------------------------------
+# PURPOSE
+# --------
+# The entry "TalkOS settings" among the apps of the desktop. It opens the
+# TalkOS window at its settings.
+#
+# Keywords are words that the desktop's own search finds the entry by, besides
+# its name.
+# ============================================================================
+
 [Desktop Entry]
 Type=Application
 Name=TalkOS settings
@@ -7,3 +20,5 @@ Icon=talkos
 Terminal=false
 Categories=Settings;
 Keywords=settings;preferences;options;paco;voice;microphone;privacy;cloud;
+
+# END OF FILE

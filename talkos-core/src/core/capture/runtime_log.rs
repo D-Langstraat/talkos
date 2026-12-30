@@ -2,15 +2,19 @@
 // File: talkos-core/src/core/capture/runtime_log.rs
 // Module: Runtime Log Capture
 // ----------------------------------------------------------------------------
-// PURPOSE (ST-0801.5)
+// PURPOSE
 // --------
-// Captures runtime session logs to `.talkos/logs/runtime/session_*.log`
+// Writes what happens in one run of TalkOS to
+// `<data>/logs/runtime/session_*.log`.
 //
 // Features:
-//   - One session file per shell run
+//   - One file for each start, named after the time and the process
 //   - Keeps file handle open for entire session
 //   - Emits structured events (shell_start, input_received, route_decision, etc.)
-//   - Best-effort error handling
+//   - Best-effort error handling: a log that fails never stops TalkOS
+//
+// The file is on the list in core/stores.rs, so the user can see it and have it
+// cleared like everything else that is kept.
 // ============================================================================
 
 use super::{create_session_log_path, ensure_capture_dirs};
@@ -18,7 +22,7 @@ use std::fs::OpenOptions;
 use std::io::{BufWriter, Write};
 use std::sync::{Arc, Mutex};
 
-/// Runtime log capture for session events
+/// Runtime log capture for session events. A clone writes to the same file.
 #[derive(Clone)]
 pub struct RuntimeLogCapture {
     file: Arc<Mutex<BufWriter<std::fs::File>>>,
@@ -63,8 +67,8 @@ impl RuntimeLogCapture {
 
     /// Log a generic event with level and message.
     ///
-    /// Format: `[YYYY-MM-DD HH:MM:SS][LEVEL] message`
-    /// Uses LOCAL time for timestamp.
+    /// Format: `[YYYY-MM-DD HH:MM:SS][LEVEL]  message`
+    /// Uses LOCAL time for timestamp. `level` is a word like "INFO" or "WARN".
     pub fn log_event(&self, level: &str, message: &str) {
         let now = chrono::Local::now();
         let timestamp = now.format("%Y-%m-%d %H:%M:%S").to_string();
@@ -88,6 +92,8 @@ impl RuntimeLogCapture {
     /// Log input received event.
     ///
     /// Format: `[YYYY-MM-DD HH:MM:SS][INFO]  input_received cmd="<command>"`
+    ///
+    /// Quotes in the command get a backslash before them.
     pub fn log_input_received(&self, cmd: &str) {
         // Escape quotes in command
         let escaped_cmd = cmd.replace('"', "\\\"");
@@ -97,6 +103,8 @@ impl RuntimeLogCapture {
     /// Log route decision event.
     ///
     /// Format: `[YYYY-MM-DD HH:MM:SS][INFO]  route_decision type="<type>"`
+    ///
+    /// `decision_type` is the name of the way that was chosen.
     pub fn log_route_decision(&self, decision_type: &str) {
         self.log_event(
             "INFO",
@@ -107,6 +115,8 @@ impl RuntimeLogCapture {
     /// Log skill start event.
     ///
     /// Format: `[YYYY-MM-DD HH:MM:SS][INFO]  skill_start id="<skill_id>"`
+    ///
+    /// `skill_id` is the name of the skill that starts.
     pub fn log_skill_start(&self, skill_id: &str) {
         self.log_event("INFO", &format!("skill_start id=\"{}\"", skill_id));
     }
@@ -114,6 +124,8 @@ impl RuntimeLogCapture {
     /// Log skill end event.
     ///
     /// Format: `[YYYY-MM-DD HH:MM:SS][INFO]  skill_end id="<skill_id>" status="<ok|err>"`
+    ///
+    /// `status` is "ok" or "err".
     pub fn log_skill_end(&self, skill_id: &str, status: &str) {
         self.log_event(
             "INFO",
@@ -124,6 +136,8 @@ impl RuntimeLogCapture {
     /// Log capture failure event.
     ///
     /// Format: `[YYYY-MM-DD HH:MM:SS][WARN]  capture_failed kind="<kind>" err="<error>"`
+    ///
+    /// `kind` is what could not be written, `error` the reason.
     pub fn log_capture_failed(&self, kind: &str, error: &str) {
         // Escape quotes in error message
         let escaped_err = error.replace('"', "\\\"");
@@ -133,3 +147,5 @@ impl RuntimeLogCapture {
         );
     }
 }
+
+// END OF FILE

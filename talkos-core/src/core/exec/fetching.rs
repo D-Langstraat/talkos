@@ -1,6 +1,21 @@
-//! Getting something from the web with curl or wget, told apart from sending
-//! something there. Only the plainest form counts: a public https address,
-//! options that are known, and nothing in it that the shell still fills in.
+// ============================================================================
+// File: talkos-core/src/core/exec/fetching.rs
+// Module: Fetching (getting something from the web)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Tells a command that only gets something from the web with curl or wget
+// from one that sends something there.
+//
+//   - Only the plainest form counts: a public https address, options that are
+//     known, and nothing in it that the shell still fills in. Everything else
+//     gives None, and is then treated like any other command.
+//   - Why a list of known options: one that nobody thought of is refused by
+//     itself.
+//   - `was_shown` and `carries` look at a fetch that a model wants: whether
+//     the address is a real one, and whether a word goes out that was only
+//     read on this computer.
+// ============================================================================
 
 use super::lexer::{self, Command};
 use super::safety::assess;
@@ -10,6 +25,7 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fetch {
     pub address: String,
+    /// The name of the site in small letters.
     pub host: String,
     /// Where it goes. Else it is only read.
     pub to: Option<PathBuf>,
@@ -17,14 +33,22 @@ pub struct Fetch {
     pub sends: Vec<String>,
 }
 
-/// What a command gets from the web, when that is all it does besides
-/// looking. `None` when it does anything else, or can't be told.
+// ============================================================================
+// Public API
+// ============================================================================
+
+/// Returns what a command gets from the web, when that is all it does besides
+/// looking. None when it does anything else, or can't be told.
+///
+/// `cwd` is the folder in which it would run.
 pub fn only_fetches(command: &str, cwd: &Path, home: &Path) -> Option<Vec<Fetch>> {
     let script = lexer::parse(command).ok()?;
     if script.defines_function || !script.substitutions.is_empty() || !script.sets.is_empty() {
         return None;
     }
     let mut found = Vec::new();
+    // Each curl or wget has to be a plain one. What the other commands do is
+    // looked at below, for the whole line at once.
     for one in &script.commands {
         match one.name() {
             Some(name @ ("curl" | "wget")) => found.push(fetch(name, one, cwd, home)?),
@@ -40,17 +64,27 @@ pub fn only_fetches(command: &str, cwd: &Path, home: &Path) -> Option<Vec<Fetch>
     (plain && !found.is_empty()).then_some(found)
 }
 
+// ============================================================================
+// Internal Helpers
+// ============================================================================
+
+/// Reads one curl or wget command, `name`, and returns what it asks for. None
+/// if any part of it isn't known to be harmless.
 fn fetch(name: &str, one: &Command, cwd: &Path, home: &Path) -> Option<Fetch> {
     let away = |r: &super::lexer::Redirect| r.target.text == "/dev/null";
     if one.background || !one.assignments.is_empty() || !one.redirects.iter().all(away) {
         return None;
     }
+    // The words before the name can be "sudo" or the like. They are judged by
+    // `assess` in `only_fetches`.
     let mut words = one.words.iter().skip_while(|w| w.text != name).skip(1);
+    // wget always gets. curl sends its data, unless there is a "-G".
     let (mut address, mut to, mut head_or_get) = (None, None, name == "wget");
     let mut sends: Vec<String> = Vec::new();
     let mut data = false;
     while let Some(word) = words.next() {
         let text = word.text.as_str();
+        // An option can have its value behind "=" or as the next word.
         let (option, own) = match text.split_once('=') {
             Some((option, value)) if text.starts_with("--") => (option, Some(value.to_string())),
             _ => (text, None),
@@ -125,19 +159,27 @@ fn fetch(name: &str, one: &Command, cwd: &Path, home: &Path) -> Option<Fetch> {
     })
 }
 
+/// What an option of curl or wget is about.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
+    /// No option, so it is what is asked for.
     Address,
     /// Changes nothing about what is sent or written.
     Plain,
+    /// The data becomes a part of the address, so it is asked with and not
+    /// sent.
     Get,
+    /// The option takes a number.
     Number,
     /// Goes along with it.
     Sent,
+    /// The option takes data that goes out.
     Data,
+    /// The option takes the file to write to.
     To,
 }
 
+/// Returns what an option of curl is about, or None if it isn't on the list.
 fn of_curl(option: &str) -> Option<Kind> {
     Some(match option {
         "-o" | "--output" => Kind::To,
@@ -156,6 +198,9 @@ fn of_curl(option: &str) -> Option<Kind> {
         | "--globoff" => Kind::Plain,
         _ if option.starts_with("--") => return None,
         _ if option.len() > 1 && option.starts_with('-') => {
+            // Short options can stand together, like "-fsSLo". Only the last
+            // one can take a value, so it decides. All before it have to be
+            // plain.
             let letters = &option[1..];
             let (last, front) = (letters.chars().last()?, &letters[..letters.len() - 1]);
             let plain = |c: char| "fsSLIg#".contains(c);
@@ -171,6 +216,7 @@ fn of_curl(option: &str) -> Option<Kind> {
     })
 }
 
+/// Returns what an option of wget is about, or None if it isn't on the list.
 fn of_wget(option: &str) -> Option<Kind> {
     Some(match option {
         "-O" | "--output-document" | "-qO" => Kind::To,
@@ -191,8 +237,11 @@ pub(crate) const HOLDS_NO_PROGRAM: &[&str] = &[
     "wav", "m4a", "opus", "mp4", "webm", "mkv", "mov", "srt", "ics", "zip",
 ];
 
-/// A new, visible file of a kind that nothing runs, in a folder of theirs that
-/// is there.
+/// Returns the path for a file that a command wants to write, or None if it
+/// may not go there.
+///
+/// It has to be a new, visible file of a kind that nothing runs, in a folder
+/// of theirs that is there.
 fn place(word: &str, cwd: &Path, home: &Path) -> Option<PathBuf> {
     let from_home = ["~/", "$HOME/", "${HOME}/"]
         .iter()
@@ -206,6 +255,8 @@ fn place(word: &str, cwd: &Path, home: &Path) -> Option<PathBuf> {
         return None;
     }
     let inside = path.strip_prefix(home).ok()?;
+    // A part that begins with a dot is hidden, and ".." is no normal part. Both
+    // are refused.
     let seen = inside.components().all(|part| match part {
         std::path::Component::Normal(name) => !name.to_string_lossy().starts_with('.'),
         _ => false,
@@ -219,9 +270,18 @@ fn place(word: &str, cwd: &Path, home: &Path) -> Option<PathBuf> {
     (seen && stays && new && HOLDS_NO_PROGRAM.contains(&kind.as_str())).then_some(path)
 }
 
-/// Whether this address was shown before, by a site or by the person. Models
-/// remember addresses that never were, or that nobody may use.
+// ============================================================================
+// Public API: Judging a Fetch
+// ============================================================================
+
+/// Returns true if this address was shown before, by a site or by the person.
+/// Models remember addresses that never were, or that nobody may use.
+///
+/// `shown` holds the texts in which it could stand. What comes after "?" or
+/// "#" may differ.
 pub fn was_shown(address: &str, shown: &[String]) -> bool {
+    // The same address looks different in JSON and in HTML. Both are brought to
+    // the plain form.
     let plain = |text: &str| {
         text.replace("\\/", "/")
             .replace("\\u0026", "&")
@@ -237,8 +297,12 @@ pub fn was_shown(address: &str, shown: &[String]) -> bool {
     deep && shown.iter().any(|text| plain(text).contains(bare))
 }
 
-/// A word that goes out and was read on this computer. What they said
-/// themselves, and what these services call their options, is no secret.
+/// Returns a word that goes out with this fetch and was read on this computer,
+/// or None if there is none.
+///
+/// What they said themselves, and what these services call their options, is
+/// no secret. `said` is what the person said, and `read_here` holds the texts
+/// that were read here.
 pub fn carries(fetch: &Fetch, said: &str, read_here: &[String]) -> Option<String> {
     const OPTIONS: &[&str] = &[
         "action",
@@ -307,6 +371,7 @@ pub fn carries(fetch: &Fetch, said: &str, read_here: &[String]) -> Option<String
     let words = |text: &str| -> Vec<String> {
         let text = unescaped(text).to_lowercase();
         text.split(|c: char| !c.is_alphanumeric())
+            // Words of one or two letters are everywhere and say nothing.
             .filter(|w| w.chars().count() > 2 && !OPTIONS.contains(w))
             .map(str::to_string)
             .collect()
@@ -321,7 +386,10 @@ pub fn carries(fetch: &Fetch, said: &str, read_here: &[String]) -> Option<String
         .find(|word| here.contains(word) && !said.contains(word))
 }
 
+/// Turns codes such as "%20" back into the letters that they stand for. A "%"
+/// without a code stays.
 fn unescaped(text: &str) -> String {
+    // This goes by bytes, because one letter can be written as several codes.
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut at = 0;
@@ -336,14 +404,21 @@ fn unescaped(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Reads a command that runs in the home folder.
     fn of(command: &str, home: &Path) -> Option<Vec<Fetch>> {
         only_fetches(command, home, home)
     }
 
+    /// Checks many commands: the harmless ones are known, and all that send,
+    /// run or change something are not.
     #[test]
     fn getting_something_is_told_apart_from_sending_and_running() {
         let home = tempfile::tempdir().unwrap();
@@ -400,6 +475,8 @@ mod tests {
         }
     }
 
+    /// Checks that a word from a file here is noticed in the address and the
+    /// options, unless the person said it.
     #[test]
     fn nothing_read_here_goes_out_with_it() {
         let home = Path::new("/home/sam");
@@ -421,6 +498,8 @@ mod tests {
         assert_eq!(carries(&named, said, &read), None);
     }
 
+    /// Checks that a shown address is found again, and that the front page of a
+    /// site doesn't count.
     #[test]
     fn an_address_comes_from_what_was_shown() {
         let shown = vec![r#"{"url":"https:\/\/upload.example.org\/a\/b\/Grass.jpg"}"#.to_string()];
@@ -436,3 +515,5 @@ mod tests {
         assert!(!was_shown("https://upload.example.org/", &shown));
     }
 }
+
+// END OF FILE

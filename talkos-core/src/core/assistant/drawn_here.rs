@@ -1,11 +1,24 @@
-//! Programs that draw on a whole terminal run in the window, or in a terminal
-//! of their own.
+// ============================================================================
+// File: talkos-core/src/core/assistant/drawn_here.rs
+// Module: Programs in the Window (assistant)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Programs that draw on a whole terminal, like htop, run in the window of the
+// Smart Terminal or in a terminal window of their own. This file reads which
+// of the two someone wants from now on and keeps it in the settings.
+//
+//   - Used by: launch.rs looks at the setting when such a program starts.
+//   - Limit: a wish about one program by name ("open vim in a separate
+//     window") is only about that one, and is not read here.
+// ============================================================================
 
 use super::again::CHATTER;
 use super::engine::Assistant;
 use super::reply::Reply;
 use crate::t;
 
+/// What the buttons say for the person. `understand` reads both.
 pub(super) const APART: &str = "open programs like htop in their own window";
 pub(super) const HERE: &str = "run programs like htop in your window";
 
@@ -15,15 +28,18 @@ const ALSO_SAID: &[&str] = &[
     "keep", "let", "programs", "commands", "tools",
 ];
 
+/// Where such programs should run from now on.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Wish {
+    /// True for a window of their own.
     pub apart: bool,
-    /// What else of the sentence was read.
+    /// The words from `ALSO_SAID` that the sentence had. They are kept so that
+    /// the check for unread words (reading.rs) sees that they were read.
     also: Vec<&'static str>,
 }
 
-/// Whether they go into a window of their own, when that is what is wanted
-/// from now on. One program by name is only about that one.
+/// Reads where such programs should run from now on, or returns None when the
+/// sentence is about something else, a question, or only one program by name.
 pub(super) fn understand(text: &str) -> Option<Wish> {
     let low = text.to_lowercase().replace('\u{2019}', "'");
     let words: Vec<&str> = low
@@ -45,6 +61,8 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         || low.contains("separate window")
         || low.contains("another window");
     let here = has(&["here", "inside"]) || low.contains("your window") || low.contains("in paco");
+    // "Don't run them here" means apart, and "not in their own window" means
+    // here. With both places or none it isn't clear, so it is left alone.
     let apart = match (own, here) {
         (true, false) => !not,
         (false, true) => not,
@@ -56,6 +74,8 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
 }
 
 impl Assistant {
+    /// Keeps in the settings whether such programs get their own window.
+    /// Returns the answer with a button for the other way.
     pub(super) fn draw_apart(&mut self, apart: bool) -> Reply {
         let mut settings = self.settings.clone();
         settings.window.programs_apart = apart;
@@ -71,10 +91,16 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Proves that both ways are read, and that one program or a question is
+    /// left alone.
     #[test]
     fn where_they_run_from_now_on() {
         for (said, apart) in [
@@ -93,3 +119,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

@@ -1,14 +1,22 @@
-//! What an order is about, by what it is and what it's called.
-//!
-//! It is kept beside a phrase that someone taught him, so that it means the
-//! same on their next computer: an app by its name, a folder as it is seen
-//! from home. What only this computer has is marked, and asked about anew
-//! somewhere else.
+// ============================================================================
+// File: talkos-core/src/core/assistant/order_about.rs
+// Module: What an Order Is About
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// What an order is about, by what it is and what it's called.
+//
+//   - Why: it is kept beside a phrase that someone taught Paco, so that it
+//     means the same on their next computer: an app by its name, a folder as
+//     it is seen from home.
+//   - What only this computer has is marked with `only_here`.
+//   - Limit: the kind is a guess from the words. The disk is not looked at.
+// ============================================================================
 
 use super::meant::target;
 use crate::core::ways::Thing;
 
-/// These belong to the computer and not to the person.
+/// Words for things that belong to the computer and not to the person.
 const HERE: &[&str] = &[
     "monitor",
     "monitors",
@@ -31,6 +39,9 @@ const HERE: &[&str] = &[
 /// Places that are only mounted here.
 const MOUNTS: &[&str] = &["/media/", "/mnt/", "/run/", "/dev/"];
 
+/// Returns what kind of thing an order is about: "site", "folder", "app",
+/// "file", or "name" when the words don't tell. `name` is the thing itself, as
+/// it stands in the order.
 fn kind(order: &str, name: &str) -> &'static str {
     let low = order.to_lowercase();
     let last = name.rsplit('/').next().unwrap_or(name);
@@ -49,6 +60,8 @@ fn kind(order: &str, name: &str) -> &'static str {
     }
 }
 
+/// Returns the things that an order is about, each with its kind. Several
+/// orders can stand together with "&&" between them.
 pub(super) fn things(order: &str) -> Vec<Thing> {
     let named = order.split("&&").filter_map(|one| {
         let one = one.trim();
@@ -61,16 +74,24 @@ pub(super) fn things(order: &str) -> Vec<Thing> {
     named.collect()
 }
 
+/// Whether an order is about something that only this computer has, like its
+/// screen or a drive.
 pub(super) fn only_here(order: &str) -> bool {
     let low = order.to_lowercase();
     MOUNTS.iter().any(|place| low.contains(place))
         || low.split_whitespace().any(|word| HERE.contains(&word))
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A folder, a file and a site are told apart, and an order without a thing
+    /// gives none.
     #[test]
     fn an_order_says_what_kind_of_thing_it_is_about() {
         for (order, kind, name) in [
@@ -89,6 +110,8 @@ mod tests {
         assert!(things("volume up").is_empty());
     }
 
+    /// A monitor and a drive belong to this computer, and a folder at home
+    /// doesn't.
     #[test]
     fn a_screen_stays_with_its_computer() {
         assert!(only_here("move firefox to the left monitor"));
@@ -96,3 +119,5 @@ mod tests {
         assert!(!only_here("open the pottery folder"));
     }
 }
+
+// END OF FILE

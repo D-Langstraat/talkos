@@ -1,7 +1,22 @@
-//! `cat > x.sh <<END … END; sh x.sh`: a script that the same line writes isn't
-//! there to be read yet. So what it will hold is read out of the line itself,
-//! and where the line doesn't say it, it counts as text that something else
-//! hands over.
+// ============================================================================
+// File: talkos-core/src/core/exec/written.rs
+// Module: Scripts Written by the Same Line
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Reads `cat > x.sh <<END ... END; sh x.sh`. A script that the same line
+// writes is not there to be read yet, so what it will hold is read out of
+// the line itself.
+//
+//   - Where it fits: the lexer calls this as its last step. Everything that
+//     judges a command sees the result.
+//   - How: the word for the file is replaced by `/dev/stdin` or `-`, and the
+//     text of the file is put in as what comes in.
+//   - Unknown text: where the line does not say what the file holds, it
+//     counts as text that something else hands over.
+//   - Also here: programs that get another name (`cp /bin/rm x`), and values
+//     that are set with `set --` or read with `read`.
+// ============================================================================
 
 use super::lexer::{Command, Fed, Script, Word};
 use super::unwrap::{self, ForShell, SHELLS};
@@ -9,6 +24,10 @@ use std::collections::HashMap;
 
 /// Wrappers that leave the script as it is.
 const IN_FRONT: &[&str] = &["sudo", "nohup", "setsid", "exec", "time", "nice", "env"];
+
+// ============================================================================
+// Public API
+// ============================================================================
 
 /// The same script, where each file that an earlier command wrote stands as
 /// what comes in.
@@ -47,6 +66,8 @@ pub(super) fn with_written(mut script: Script) -> Script {
     let mut told: Vec<String> = Vec::new();
     let mut given: Option<Vec<Word>> = None;
     for one in &mut script.commands {
+        // The order matters. Each command is first completed with what is known
+        // from the ones before it, and only then noted for the ones after it.
         if let Some(given) = &given {
             fill(one, given);
         }
@@ -73,7 +94,14 @@ pub(super) fn with_written(mut script: Script) -> Script {
     script
 }
 
+// ============================================================================
+// Internal Helpers: Filling In What Is Known
+// ============================================================================
+
 /// `read -r c; $c` runs whatever that was.
+///
+/// Such a command is changed into an `eval` of text that nobody knows here.
+/// `told` holds the names that `read` and the like have filled.
 fn runs_what_it_is_told(one: &mut Command, told: &[String]) {
     let Some(first) = one.words.first().filter(|first| first.expands) else {
         return;
@@ -92,6 +120,9 @@ fn runs_what_it_is_told(one: &mut Command, told: &[String]) {
 }
 
 /// `bash < x.sh` reads the same as `bash x.sh`.
+///
+/// The command is changed only where the program reads scripts and got nothing
+/// but `-s` or `-` as arguments.
 fn from_a_file(one: &mut Command) {
     let at = past_the_front(one);
     let Some(file) = one.comes_from.clone().filter(|_| one.fed.is_empty()) else {
@@ -109,12 +140,18 @@ fn from_a_file(one: &mut Command) {
 }
 
 /// The command behind what may stand in front.
+///
+/// Returns the place of the first word that is not a wrapper like `sudo`. It is
+/// the number of words when there is nothing else.
 fn past_the_front(one: &Command) -> usize {
     let in_front = |w: &&Word| IN_FRONT.contains(&unwrap::name_of(w));
     one.words.iter().take_while(in_front).count()
 }
 
 /// `cp /bin/rm x` and `ln -s /bin/rm x` give a program another name.
+///
+/// The new name is noted in `also`, so that a later command can be read by its
+/// real name. Copies of copies are followed as well.
 fn other_names(one: &Command, also: &mut HashMap<String, Word>) {
     let Some((_, args)) = one.words.split_first() else {
         return;
@@ -135,6 +172,8 @@ fn other_names(one: &Command, also: &mut HashMap<String, Word>) {
     }
 }
 
+/// Puts the real program back where a command uses another name for it, as
+/// noted in `also`.
 fn by_its_name(one: &mut Command, also: &HashMap<String, Word>) {
     let at = past_the_front(one);
     let program = one.words.get(at).and_then(|first| also.get(&place(first)));
@@ -144,12 +183,17 @@ fn by_its_name(one: &mut Command, also: &HashMap<String, Word>) {
 }
 
 /// `set -- rm x; "$@"`: from there on "$1" and the others are these.
+///
+/// `given` holds the words behind `set --`. A number that has no word stays as
+/// it is.
 fn fill(one: &mut Command, given: &[Word]) {
     let mut words = Vec::new();
     for at in std::mem::take(&mut one.words) {
         match at.text.as_str() {
             "$@" | "$*" | "${@}" | "${*}" if at.expands => words.extend(given.iter().cloned()),
             text if at.expands => {
+                // "$1" is the first word, so the count starts at one. "$0" is
+                // not one of them, and `checked_sub` leaves it alone.
                 let nth = text.trim_matches(['$', '{', '}']).parse::<usize>().ok();
                 let known = nth.and_then(|n| given.get(n.checked_sub(1)?));
                 words.push(known.cloned().unwrap_or(at));
@@ -161,6 +205,9 @@ fn fill(one: &mut Command, given: &[Word]) {
 }
 
 /// `eval "$(ssh-agent -s)"`: programs that print lines for exactly this.
+///
+/// `inside` is the text between the brackets. Returns true for one plain
+/// command of a kind that is made to be read by `eval`.
 fn prints_settings(inside: &str) -> bool {
     const MADE_FOR_IT: &[&str] = &["ssh-agent", "dircolors", "resize", "lesspipe"];
     const ASKED_FOR_IT: &[&str] = &["shellenv", "init", "hook", "completion"];
@@ -175,6 +222,7 @@ fn prints_settings(inside: &str) -> bool {
         }
 }
 
+/// Returns a plain word that Bash would not change.
 fn word(text: &str) -> Word {
     Word {
         text: text.to_string(),
@@ -182,10 +230,19 @@ fn word(text: &str) -> Word {
     }
 }
 
+/// Returns the name of a file as it is used for looking up, so that `./x` and
+/// `x` are the same.
 fn place(word: &Word) -> String {
     word.text.trim_start_matches("./").to_string()
 }
 
+// ============================================================================
+// Internal Helpers: Files and What They Hold
+// ============================================================================
+
+/// If a command runs a file that the same line wrote, this puts the text of the
+/// file in its place. `holds` has the text of each file, or `None` where it is
+/// unknown.
 fn put_in(one: &mut Command, holds: &HashMap<String, Option<Vec<Fed>>>) {
     let at = past_the_front(one);
     let Some(first) = one.words.get(at) else {
@@ -211,6 +268,8 @@ fn put_in(one: &mut Command, holds: &HashMap<String, Option<Vec<Fed>>>) {
     let Some(script) = script else {
         return;
     };
+    // From here on it is a file of this line. A shell gets `/dev/stdin` for its
+    // name, another language gets `-`.
     let Some(text) = holds.get(script.trim_start_matches("./")) else {
         return;
     };
@@ -232,6 +291,8 @@ fn put_in(one: &mut Command, holds: &HashMap<String, Option<Vec<Fed>>>) {
     one.fed = text.clone().unwrap_or_default();
 }
 
+/// Notes in `holds` what the files hold after this command. `one` is the
+/// command, and `hands_on` is the one before it if that is piped into it.
 fn writes(
     one: &Command,
     hands_on: Option<&Command>,
@@ -276,6 +337,9 @@ fn writes(
 }
 
 /// What a command prints, where that stands in the line.
+///
+/// Returns `None` when nobody can tell without running it. `hands_on` is the
+/// command whose output comes in, which only `tee` needs.
 fn says(one: &Command, hands_on: Option<&Command>) -> Option<Vec<Fed>> {
     let args = one.words.get(1..).unwrap_or_default();
     match one.name()? {
@@ -293,3 +357,5 @@ fn says(one: &Command, hands_on: Option<&Command>) -> Option<Vec<Fed>> {
         _ => None,
     }
 }
+
+// END OF FILE

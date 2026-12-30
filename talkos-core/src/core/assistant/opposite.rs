@@ -1,9 +1,18 @@
-//! The way back from everything that switches something: "unpause it" after
-//! "pause the music", "back on", "never mind".
-//!
-//! Every ability says here what undoes it, and the compiler asks for that
-//! again with each new one. What was just done is what a few words after it
-//! are about, so they are never taken for something else that sounds alike.
+// ============================================================================
+// File: talkos-core/src/core/assistant/opposite.rs
+// Module: Opposite (the way back)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// The way back from everything that switches something: "unpause it" after
+// "pause the music", "back on", "never mind".
+//
+//   - Every ability says here what undoes it. The `match` below has no part
+//     for "all others", so the compiler asks for that again with each new
+//     ability.
+//   - What was just done is what a few words after it are about, so they are
+//     never taken for something else that sounds alike.
+// ============================================================================
 
 use super::again::Acted;
 use super::engine::{Assistant, OnProgress, Session};
@@ -13,6 +22,7 @@ use super::understand::understand;
 use super::windows::{Move, Order, Which};
 use crate::core::desktop::{Level, SystemAction};
 
+/// How something that was done can be taken back.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum WayBack {
     /// Asking for the other thing.
@@ -24,6 +34,7 @@ pub(super) enum WayBack {
 }
 
 impl Intent {
+    /// Returns what undoes this request.
     pub(super) fn way_back(&self) -> WayBack {
         let by = WayBack::By;
         match self {
@@ -124,12 +135,17 @@ impl Intent {
     }
 }
 
+/// Returns the request for an action of the system. It only saves writing.
 fn system(action: SystemAction) -> Intent {
     Intent::System(action)
 }
 
 impl Assistant {
-    /// The other way from what was just done.
+    /// Does the other way from what was just done and returns the answer, or
+    /// None if there is nothing to take back.
+    ///
+    /// If that was undone already or has no opposite request, the undo list is
+    /// used.
     pub(super) fn turn_round(
         &mut self,
         session: &mut Session,
@@ -143,10 +159,15 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The way back of the way back is the first request again.
     #[test]
     fn what_is_switched_twice_is_as_it_was() {
         for text in [
@@ -169,3 +190,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

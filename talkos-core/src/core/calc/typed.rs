@@ -1,9 +1,20 @@
-//! The calculator as a tool: what a model calls it with, and every figure that
-//! comes out, not rounded for reading.
-//!
-//! `asked.rs` reads what is wanted from a line of plain words. A model that
-//! can call tools fills in names and numbers in place of that. What is worked
-//! out is the same `Ask` in both, so there is one calculator and no second.
+// ============================================================================
+// File: talkos-core/src/core/calc/typed.rs
+// Module: Calculator Tool (calculator)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// The calculator as a tool: what a model calls it with, and every figure that
+// comes out, not rounded for reading.
+//
+//   - Input: a model that can call tools fills in names and numbers, in place
+//     of the plain words that asked.rs reads.
+//   - One calculator: what is worked out is the same `Ask` in both, so there
+//     is no second one that could give another result.
+//   - What is missing or misspelled in a call is named in the error, so that
+//     the model can call again.
+//   - Used by the tools of the assistant in assistant/with_tools.rs.
+// ============================================================================
 
 use super::asked::{Ask, Of, Times, Within};
 use super::stats::{self, Cant, Curve, Interval, Like, Sample, Share, Side, Tested};
@@ -54,11 +65,17 @@ const KINDS: &[(&str, &str)] = &[
     ("choose", "of, count"),
 ];
 
+// ============================================================================
+// Public API: What a Model Can Send
+// ============================================================================
+
+/// Returns the names of everything that can be worked out.
 pub fn kinds() -> Vec<&'static str> {
     KINDS.iter().map(|(name, _)| *name).collect()
 }
 
-/// The figures that a kind wants, by name.
+/// Returns the figures that a kind wants, by name, or None for a kind that
+/// isn't there. It is told to a model that left something out.
 pub fn needs(kind: &str) -> Option<String> {
     let one = KINDS.iter().find(|(name, _)| *name == kind);
     let by_name = |needs: &str| {
@@ -69,7 +86,8 @@ pub fn needs(kind: &str) -> Option<String> {
     one.map(|(_, needs)| by_name(needs))
 }
 
-/// The schema of what goes in.
+/// Returns the JSON schema of what goes in. The model sees it as the description
+/// of the tool. Only the kind is required, because each kind needs others.
 pub fn inputs() -> Value {
     let kinds = kinds();
     let needs: Vec<String> = KINDS
@@ -103,6 +121,8 @@ pub fn inputs() -> Value {
 }
 
 /// What was asked for: something the steps know, or a look at a curve.
+///
+/// The four that are no `Ask` are looks at a curve, as in a printed table.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Wanted {
     Ask(Ask),
@@ -112,20 +132,29 @@ pub enum Wanted {
     F { at: f64, df: f64, df2: f64 },
 }
 
+// ============================================================================
+// Internal Helpers: Reading the Input
+// ============================================================================
+
+/// The JSON that the model sent, with functions to read one field of it. A
+/// field that isn't there reads as null, so nothing here panics.
 struct Input<'a>(&'a Value);
 
 impl Input<'_> {
+    /// Returns a number, also when it was sent as a text like "1,200".
     fn number(&self, name: &str) -> Option<f64> {
         let value = &self.0[name];
         let written = || value.as_str()?.trim().replace(',', "").parse().ok();
         value.as_f64().or_else(written)
     }
 
+    /// The same for a number that has to be there. The error names the field.
     fn needs(&self, name: &str) -> Result<f64, String> {
         let missing = || ["\"", name, "\" is missing"].concat();
         self.number(name).ok_or_else(missing)
     }
 
+    /// The same for a whole number from 0 on.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     fn whole(&self, name: &str) -> Result<u64, String> {
         let number = self.needs(name)?;
@@ -135,17 +164,22 @@ impl Input<'_> {
         }
     }
 
+    /// Returns a row of numbers. None if it is missing, empty or has anything
+    /// else in it.
     fn some(&self, name: &str) -> Option<Vec<f64>> {
         let all = self.0[name].as_array()?.iter().map(Value::as_f64);
         let all: Option<Vec<f64>> = all.collect();
         all.filter(|all| !all.is_empty())
     }
 
+    /// The same for a row that has to be there.
     fn values(&self, name: &str) -> Result<Vec<f64>, String> {
         let missing = || ["\"", name, "\" is missing"].concat();
         self.some(name).ok_or_else(missing)
     }
 
+    /// Returns the rows in "groups". There have to be two or more, with nothing
+    /// but numbers in them.
     fn groups(&self) -> Result<Vec<Vec<f64>>, String> {
         let rows = self.0["groups"].as_array().into_iter().flatten();
         let rows = rows.map(|row| {
@@ -157,7 +191,8 @@ impl Input<'_> {
         rows.ok_or_else(|| "\"groups\" needs two or more rows of numbers".to_string())
     }
 
-    /// Every value, or what is known of them.
+    /// Returns a sample: every value, or what is known of them. `second` reads the
+    /// fields of the second group, like "values2".
     fn sample(&self, second: bool) -> Result<Sample, String> {
         let [values, n, mean, sd] = match second {
             false => ["values", "n", "mean", "sd"],
@@ -174,7 +209,8 @@ impl Input<'_> {
         })
     }
 
-    /// Another word for it is no reason to answer something else quietly.
+    /// Returns which way a comparison looks, both ways if nothing is said. Another
+    /// word is an error, and no reason to answer something else quietly.
     fn side(&self) -> Result<Side, String> {
         match self.0["side"].as_str() {
             Some("less") => Ok(Side::Less),
@@ -184,6 +220,8 @@ impl Input<'_> {
         }
     }
 
+    /// Returns how many times something happens, from "count" and "how".
+    /// Without "how" it is exactly so many.
     fn times(&self) -> Result<Times, String> {
         let count = self.whole("count")?;
         Ok(match self.0["how"].as_str() {
@@ -194,6 +232,7 @@ impl Input<'_> {
         })
     }
 
+    /// Returns so many out of so many, from the two fields with these names.
     fn share(&self, hits: &str, of: &str) -> Result<Share, String> {
         Ok(Share {
             hits: self.needs(hits)?,
@@ -202,10 +241,15 @@ impl Input<'_> {
     }
 }
 
-/// What the model wants worked out, or what is missing in it.
+// ============================================================================
+// Public API: Reading and Working Out
+// ============================================================================
+
+/// Reads what the model wants worked out. The error says in words what is
+/// missing in it.
 pub fn read(input: &Value) -> Result<Wanted, String> {
     let from = Input(input);
-    // "95" is meant as 0.95.
+    // "95" is meant as 0.95. So a part above 1 is taken as a percentage.
     let part = |name: &str| {
         let one = from.number(name);
         one.map(|one| if one > 1.0 { one / 100.0 } else { one })
@@ -222,7 +266,8 @@ pub fn read(input: &Value) -> Result<Wanted, String> {
         "share_interval" => Ask::SureOfShare(from.share("hits", "of")?, sure),
         "one_mean" => Ask::Against(from.sample(false)?, from.needs("claimed")?, from.side()?),
         "two_means" => Ask::TwoGroups(from.sample(false)?, from.sample(true)?, from.side()?),
-        // The first less the second is what they ask about.
+        // The first less the second is what they ask about, and `Changes` takes
+        // the second of its rows less the first. So the two are turned around.
         "paired" => Ask::Changes(
             from.values("values2")?,
             from.values("values")?,
@@ -309,7 +354,8 @@ pub fn read(input: &Value) -> Result<Wanted, String> {
     Ok(Wanted::Ask(ask))
 }
 
-/// Ten digits that count, and no zeros behind them.
+/// Writes a number with ten digits that count, and no zeros behind them. Very
+/// large and very small ones get an exponent.
 pub fn precise(value: f64) -> String {
     if value == 0.0 || !value.is_finite() {
         return value.to_string();
@@ -319,6 +365,8 @@ pub fn precise(value: f64) -> String {
         return format!("{value:.9e}");
     }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    // A number of size 3 has four digits before the point, and six more make
+    // ten.
     let places = (9.0 - size).clamp(0.0, 16.0) as usize;
     let text = format!("{value:.places$}");
     match text.contains('.') {
@@ -327,22 +375,31 @@ pub fn precise(value: f64) -> String {
     }
 }
 
-/// A name and its figure, one after the other.
+// ============================================================================
+// Internal Helpers: Writing the Figures
+// ============================================================================
+
+/// The lines that come out, each a name and its figure. Every function adds
+/// lines and returns itself, so calls can be put in a row.
 #[derive(Default)]
 struct Figures(Vec<String>);
 
 impl Figures {
+    /// Adds one figure.
     fn put(&mut self, name: &str, value: f64) -> &mut Self {
         self.0.push([name, " = ", &precise(value)].concat());
         self
     }
 
+    /// Adds several figures in one line, with commas between them.
     fn all(&mut self, name: &str, values: &[f64]) -> &mut Self {
         let values: Vec<String> = values.iter().map(|one| precise(*one)).collect();
         self.0.push([name, " = ", &values.join(", ")].concat());
         self
     }
 
+    /// Adds which curve was used. For the t curve its degrees of freedom say
+    /// that.
     fn curve(&mut self, curve: Curve) -> &mut Self {
         match curve {
             Curve::Normal => {
@@ -353,6 +410,8 @@ impl Figures {
         }
     }
 
+    /// Adds everything about a test. `name` is put behind the name of each
+    /// figure, to tell two tests apart.
     fn tested(&mut self, name: &str, is: &Tested) -> &mut Self {
         self.put(&["difference", name].concat(), is.difference)
             .put(&["standard error", name].concat(), is.error)
@@ -361,6 +420,8 @@ impl Figures {
             .put(&["p value", name].concat(), is.chance)
     }
 
+    /// Adds everything about an interval. `name` is put behind the name of each
+    /// figure.
     fn interval(&mut self, name: &str, is: &Interval) -> &mut Self {
         self.put(&["estimate", name].concat(), is.middle)
             .put(&["standard error", name].concat(), is.error)
@@ -370,6 +431,8 @@ impl Figures {
             .put(&["high", name].concat(), is.high)
     }
 
+    /// Adds number, average and spread of a sample, or nothing if they can't be
+    /// worked out.
     fn sample(&mut self, name: &str, one: &Sample) -> &mut Self {
         let Ok(is) = one.summed() else { return self };
         self.put(&["n", name].concat(), is.n)
@@ -378,9 +441,17 @@ impl Figures {
     }
 }
 
+/// How sure an interval is when nobody said it.
 const SURE: f64 = 0.95;
 
-/// Every figure on the way, exactly.
+// ============================================================================
+// Public API: The Result
+// ============================================================================
+
+/// Works it out and returns every figure on the way, one in each line.
+///
+/// `like` says which way of counting is preferred. Where Excel and textbooks
+/// differ, the figures of both are there with their names.
 pub fn figures(wanted: &Wanted, like: Like) -> Result<String, Cant> {
     let mut out = Figures::default();
     match wanted {
@@ -404,6 +475,8 @@ pub fn figures(wanted: &Wanted, like: Like) -> Result<String, Cant> {
     Ok(out.0.join("\n"))
 }
 
+/// Works out what was asked and adds its figures to `out`. There is one arm for
+/// each kind of `Ask`.
 fn of_an_ask(out: &mut Figures, ask: &Ask, like: Like) -> Result<(), Cant> {
     match ask {
         Ask::Describe(values, _) => {
@@ -573,6 +646,8 @@ fn of_an_ask(out: &mut Figures, ask: &Ask, like: Like) -> Result<(), Cant> {
             let z = |x: f64| (x - mean) / spread;
             let below = super::curves::normal_below;
             match within {
+                // Above `x` is the same area as below minus `z`, and from that
+                // side a tiny part keeps its digits.
                 Within::Below(x) => out.put("z", z(*x)).put("probability", below(z(*x))),
                 Within::Above(x) => out.put("z", z(*x)).put("probability", below(-z(*x))),
                 Within::Between(low, high) => {
@@ -613,14 +688,20 @@ fn of_an_ask(out: &mut Figures, ask: &Ask, like: Like) -> Result<(), Cant> {
     Ok(())
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Reads an input that has to be right, works it out and returns the lines.
     fn worked(input: Value) -> String {
         figures(&read(&input).unwrap(), Like::Excel).unwrap()
     }
 
+    /// A few known results come out with all their digits.
     #[test]
     fn figures_come_out_whole() {
         let all = worked(json!({ "kind": "describe", "values": [2, 4, 4, 9] }));
@@ -639,6 +720,7 @@ mod tests {
         assert!(all.contains("= 10") && all.contains("= 20"), "{all}");
     }
 
+    /// Missing fields, unknown kinds and other words for a side are errors.
     #[test]
     fn what_is_missing_is_named() {
         let missing = read(&json!({ "kind": "mean_interval", "n": 5, "mean": 3 }));
@@ -655,6 +737,7 @@ mod tests {
         assert!(figures(&few, Like::Excel).is_err());
     }
 
+    /// `read` knows every kind that the schema offers to a model.
     #[test]
     fn every_kind_that_is_named_is_there() {
         for (kind, _) in KINDS {
@@ -664,6 +747,8 @@ mod tests {
         }
     }
 
+    /// Numbers of every size are written with ten digits at most, and without
+    /// zeros that say nothing.
     #[test]
     fn ten_digits_and_no_more() {
         for (value, text) in [
@@ -678,3 +763,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

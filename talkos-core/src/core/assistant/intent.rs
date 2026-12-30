@@ -1,4 +1,17 @@
-//! What a person can ask TalkOS to do.
+// ============================================================================
+// File: talkos-core/src/core/assistant/intent.rs
+// Module: Intents (assistant)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// What a person can ask TalkOS to do, as one type. Rules or a model turn a
+// sentence into an `Intent`, and the engine carries it out.
+//
+//   - A model can only choose from a short list of actions (`from_model`).
+//     The rules can make every intent.
+//   - Limit: many wishes have their own type in the file that reads them, and
+//     never become an `Intent`.
+// ============================================================================
 
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -14,6 +27,10 @@ use crate::core::files::find::Kind;
 use crate::core::settings::{AiMode, Showing, Typos};
 use crate::core::undo::PutBack;
 
+// ============================================================================
+// Public API: Requests
+// ============================================================================
+
 /// A request in a form the assistant can act on.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Intent {
@@ -25,6 +42,7 @@ pub enum Intent {
     SearchInFiles(String),
     /// Look through past conversations.
     SearchChats(String),
+    /// Something about the computer itself: volume, wifi, screenshots.
     System(SystemAction),
     /// A stick or a drive, by its name, before it is pulled out.
     TakeOut(String),
@@ -34,6 +52,7 @@ pub enum Intent {
     Play(super::playing::Wish),
     /// A setting, changed by asking: "make the text bigger".
     Change(Ask),
+    /// Which windows are open.
     ShowWindows,
     /// Bring an open window to the front.
     ToWindow(String),
@@ -45,10 +64,13 @@ pub enum Intent {
     PutBack(PutBack),
     /// "What settings did you change?"
     WhatYouChanged,
+    /// Lock, sleep, restart and the like.
     Power(PowerAction),
     /// Start TalkOS again, leaving the computer running.
     RestartTalkos,
+    /// A fact about this computer: the time, the battery, the room on the disk.
     Fact(Fact),
+    /// A change to files and folders.
     Files(FileChange),
     /// A command line, typed as one.
     Command(String),
@@ -69,9 +91,11 @@ pub enum Intent {
     InspectSelf(String),
     /// Something TalkOS should change about itself.
     ImproveSelf(String),
+    /// Take back a change that TalkOS made to itself.
     UndoSelfChange,
     /// Something about the user to keep in mind.
     Learn(Lesson),
+    /// What Paco remembers about the user.
     WhatYouKnow,
     /// The list of what he got wrong.
     WhatFrustratedThem,
@@ -95,10 +119,12 @@ pub enum Intent {
     WhichSettings,
     /// "Show me what you ran."
     WhatYouRan,
-    /// Delete all of it.
+    /// The page to delete or to export what TalkOS keeps about the user.
     Boxes(super::your_boxes::Page),
     /// Forget what matches these words; empty means everything.
     Forget(String),
+    /// Which AI may answer: the one here, the one in the cloud, or the cloud
+    /// only when the one here can't.
     SetMode(AiMode),
     /// One question for the model in the cloud, whatever is set. Without
     /// words of its own it is the last one again.
@@ -109,12 +135,17 @@ pub enum Intent {
     Key(KeyWish),
     /// The key to search the web with.
     SearchKey(SearchWish),
+    /// What went out to the cloud.
     WhatWasSent,
+    /// Read a folder, so that questions about its files can be answered.
     ReadFolder(String),
+    /// Forget what was read of a folder.
     ForgetFolder(String),
     Calculate(String),
     Weather(super::weather::Ask),
+    /// Start a new chat.
     NewChat,
+    /// What Paco can do.
     Help,
     /// Every skill, with what to say for it.
     AllSkills,
@@ -150,8 +181,10 @@ pub enum What {
     File(String),
 }
 
+/// Which files to look for. What is empty or None doesn't narrow it down.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct FileRequest {
+    /// Words from the name.
     pub words: Vec<String>,
     pub kind: Option<Kind>,
     /// Only what changed this recently.
@@ -184,6 +217,8 @@ pub enum Fact {
     Situation,
 }
 
+/// A change to files. The names are as the user said them, and are looked up
+/// later.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum FileChange {
     Copy {
@@ -211,16 +246,23 @@ pub enum FileChange {
         name: String,
         folder: Option<String>,
     },
+    /// No change: only show what is in a folder.
     List(String),
 }
 
+// ============================================================================
+// Integration Points: Models and Words
+// ============================================================================
+
 impl Intent {
-    /// Read a model's choice. `None` means it chose to talk, or chose
-    /// something that makes no sense.
+    /// Reads a model's choice, given as the name of an action and what it is for.
+    /// None means it chose to talk, or chose something that makes no sense.
     pub fn from_model(action: &str, target: &str) -> Option<Intent> {
         let target = target.trim();
         let said = target.to_lowercase();
         let named = || (!target.is_empty()).then(|| target.to_string());
+        // The target can be a switch or a level. Both are read here, and each
+        // action below takes the one that it needs.
         let on = match said.as_str() {
             "on" | "true" | "enable" => Some(true),
             "off" | "false" | "disable" => Some(false),
@@ -276,7 +318,8 @@ impl Intent {
         }
     }
 
-    /// How to ask for this, when a few words can say all of it.
+    /// Returns how to ask for this, when a few words can say all of it. None for
+    /// everything else.
     pub fn in_words(&self) -> Option<String> {
         let on = |on: &bool| if *on { "on" } else { "off" };
         Some(match self {
@@ -313,13 +356,23 @@ impl Intent {
     }
 }
 
+// ============================================================================
+// Public API: Approvals
+// ============================================================================
+
 /// What can be approved once and for all, each by itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Approval {
+    /// Changes to files.
     Files,
+    /// Changes to settings.
     Settings,
-    /// Both of these.
+    /// Files and settings, both of these.
     Changes,
+    /// Moving things to the trash.
     Deletes,
+    /// Deleting for good.
     ForGood,
 }
+
+// END OF FILE

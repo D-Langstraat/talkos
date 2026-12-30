@@ -1,11 +1,21 @@
-//! The manuals and help pages that are on this computer.
-//!
-//! They belong to the versions that are installed, they are there without a
-//! network, and nothing about the person has to leave the computer to read
-//! them. So he looks here first, and can name the page an answer came from.
-//!
-//! Only an index of the words is kept. The pages themselves are read when
-//! they are needed, so what he says is always what stands there now.
+// ============================================================================
+// File: talkos-core/src/core/manual/mod.rs
+// Module: Manuals
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Reads the manuals and help pages that are on this computer.
+//
+//   - Why these: they belong to the versions that are installed, they are
+//     there without a network, and nothing about the user has to leave the
+//     computer to read them. So Paco looks here first, and can name the page
+//     an answer came from.
+//   - Only an index of the words is kept. The pages themselves are read when
+//     they are needed, so what he says is always what stands there now.
+//   - Parts: `man.rs`, `page.rs` and `others.rs` each turn one kind of file
+//     into a `Page`, and `shelf.rs` keeps the index.
+//   - Used by: `assistant/in_manuals.rs`.
+// ============================================================================
 
 mod man;
 mod others;
@@ -24,6 +34,7 @@ pub struct Part {
     pub text: String,
 }
 
+/// What kind of text a page is. It decides how much a hit in it counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     /// Written for everyone: the help of the desktop and its apps.
@@ -39,6 +50,8 @@ pub enum Kind {
 }
 
 impl Kind {
+    // The place in this list is the number that is stored in the index. A new
+    // kind has to go at the end, or the old numbers would mean something else.
     const ALL: [Kind; 5] = [
         Kind::Help,
         Kind::Man,
@@ -47,10 +60,13 @@ impl Kind {
         Kind::Setting,
     ];
 
+    /// Returns the number of this kind for the index.
     fn number(self) -> i64 {
         Self::ALL.iter().position(|k| *k == self).unwrap_or(0) as i64
     }
 
+    /// Returns the kind for a number from the index. One that is not known
+    /// counts as a manual page.
     fn of(number: i64) -> Self {
         *Self::ALL.get(number as usize).unwrap_or(&Kind::Man)
     }
@@ -71,6 +87,9 @@ pub struct Page {
 const MAX_BYTES: u64 = 4_000_000;
 
 /// The text of a file, unpacked when it is packed.
+///
+/// Returns `None` if it can not be read. What is longer than MAX_BYTES is cut
+/// off there, and bytes that are no letters are replaced by a sign.
 fn text_of(path: &Path) -> Option<String> {
     let file = std::fs::File::open(path).ok()?;
     let mut bytes = Vec::new();
@@ -84,11 +103,19 @@ fn text_of(path: &Path) -> Option<String> {
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// Between the list of packages and the name of one of them.
+/// Between the path of the package list and the name of one package. All
+/// packages stand in one file, so a page there needs more than a path.
 const ONE_OF: char = '#';
 
-/// The pages in one of the [`folders`], each with a number that changes when
-/// the page does.
+// ============================================================================
+// Public API
+// ============================================================================
+
+/// Lists the pages in one of the [`folders`], each with a number that
+/// changes when the page does.
+///
+/// For the list of packages the number comes from the version, and for a file
+/// it is the time of its last change.
 pub fn pages_in(folder: &Path) -> Vec<(PathBuf, i64)> {
     if folder.is_file() {
         let status = text_of(folder).unwrap_or_default();
@@ -98,6 +125,8 @@ pub fn pages_in(folder: &Path) -> Vec<(PathBuf, i64)> {
             .map(|(name, version)| (place(name), version))
             .collect();
     }
+    // In the folder of a package lie many files. Only those that explain
+    // something are pages.
     let notes = folder.parent().is_some_and(|up| up.ends_with("doc"));
     let is_one = |path: &Path| {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -119,6 +148,9 @@ pub fn pages_in(folder: &Path) -> Vec<(PathBuf, i64)> {
 }
 
 /// Read one page from the disk.
+///
+/// The path itself shows what kind of page it is. Returns `None` if there is no
+/// page in it.
 pub fn read(path: &Path) -> Option<Page> {
     if let Some((list, name)) = path.to_str()?.split_once(ONE_OF) {
         return others::package(&text_of(Path::new(list))?, name);
@@ -162,8 +194,10 @@ pub fn read(path: &Path) -> Option<Page> {
     })
 }
 
-/// The folders pages are kept in, below `/usr/share` and the like, and the
-/// list of packages.
+/// Returns the folders that can have pages in them, and the list of packages.
+///
+/// `share` is `/usr/share` or a folder like it, and `packages` is the list
+/// that dpkg keeps. What is not there is left out.
 pub fn folders(share: &Path, packages: &Path) -> Vec<PathBuf> {
     let below = |folder: PathBuf| -> Vec<PathBuf> {
         let read = std::fs::read_dir(&folder).into_iter().flatten().flatten();
@@ -172,6 +206,7 @@ pub fn folders(share: &Path, packages: &Path) -> Vec<PathBuf> {
         all
     };
     let mut all = below(share.join("help/C"));
+    // Sections 2, 3 and 9 are left out: they are for people who write programs.
     all.extend(below(share.join("man")).into_iter().filter(|p| {
         let name = p.file_name().unwrap_or_default().to_string_lossy();
         name.strip_prefix("man")
@@ -183,6 +218,10 @@ pub fn folders(share: &Path, packages: &Path) -> Vec<PathBuf> {
     all.extend(packages.is_file().then(|| packages.to_path_buf()));
     all
 }
+
+// ============================================================================
+// Internal Helpers: Words of a Question
+// ============================================================================
 
 /// Words that every question has, and that say nothing about what it is about.
 const EVERYDAY: &[&str] = &[
@@ -334,7 +373,8 @@ const EVERYDAY: &[&str] = &[
     "ubuntu",
 ];
 
-/// The words to look for. When there are only everyday ones, those.
+/// Returns the words of a question that are worth looking for, in small
+/// letters. When there are only everyday ones, it returns those.
 pub fn words_of(question: &str) -> Vec<String> {
     let low = question.to_lowercase().replace(['\'', '\u{2019}'], "");
     let all: Vec<String> = low
@@ -349,3 +389,5 @@ pub fn words_of(question: &str) -> Vec<String> {
         false => some,
     }
 }
+
+// END OF FILE

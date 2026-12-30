@@ -1,10 +1,21 @@
-//! The one door out of this computer.
-//!
-//! A cloud model can only be reached with a [`Permit`], and only this file can
-//! make one. Each request is checked, stripped of secrets, also of the ones
-//! that [`stays_here`] knows from this computer, and written to a local ledger
-//! before it leaves, so "what did you send?" always has a complete answer.
-//! A request that cannot be recorded is not sent.
+// ============================================================================
+// File: talkos-core/src/core/assistant/gate.rs
+// Module: Cloud Gate (assistant)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// The one door out of this computer. Every question for a cloud model and
+// every text for a cloud voice goes through here.
+//
+//   - Permit: a cloud model can only be reached with a `Permit`, and only
+//     this file can make one, because its field is private to this file.
+//   - Before anything leaves: the request is checked, stripped of secrets,
+//     also of the ones that `stays_here` knows from this computer, and written
+//     to a local ledger. So "what did you send?" always has a complete answer.
+//   - A request that can not be recorded is not sent.
+//   - The ledger is a file with one JSON entry on each line, which only the
+//     user can read.
+// ============================================================================
 
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
@@ -26,14 +37,21 @@ const MAX_BYTES: u64 = 8 * 1024 * 1024;
 /// How an entry starts that was said out loud, not asked.
 pub const ALOUD: &str = "[said out loud]\n";
 
+// ============================================================================
+// Public API: Permits and Models
+// ============================================================================
+
 /// Proof that a request went through the gate.
 pub struct Permit(());
 
 /// A model on someone else's computer.
 pub trait CloudModel: Send + Sync {
+    /// The name of the model, for the ledger.
     fn model(&self) -> &str;
     /// The computer that receives the text, such as `api.example.com`.
     fn host(&self) -> &str;
+    /// Asks the model and returns its whole answer. `on_text` gets the pieces
+    /// of it as they come. The permit is not read: that it exists is the proof.
     fn ask(
         &self,
         permit: &Permit,
@@ -42,10 +60,12 @@ pub trait CloudModel: Send + Sync {
     ) -> Result<LlmResponse, LlmError>;
 }
 
-/// Something of the user's that would go along with a question.
+/// Something of the user's that would go along with a question, as words that
+/// the user can recognise: "your last command and its error".
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Personal(pub String);
 
+/// One entry of the ledger: something that went out.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Sent {
     pub time_utc_ms: i64,
@@ -57,22 +77,33 @@ pub struct Sent {
     pub text: String,
 }
 
+/// Why nothing came back from the gate.
 #[derive(Debug)]
 pub enum Refused {
     /// The user has to agree to these going out.
     NeedsConsent(Vec<Personal>),
+    /// It was allowed, but it could not be recorded, or the cloud gave an
+    /// error.
     Failed(LlmError),
 }
+
+// ============================================================================
+// Internal Helpers: Names
+// ============================================================================
 
 /// Words that say who and where the user is, and what stands in for them. A
 /// stand-in is no word that anybody writes, so it can be turned back: a file
 /// with the name in it is still found by what the answer calls it.
 pub(super) struct Names(Vec<(String, &'static str)>);
 
+/// What stands in for the login name.
 const THE_USER: &str = "my-login";
+/// What stands in for the name of the computer.
 const THIS_COMPUTER: &str = "my-computer";
 
 impl Names {
+    /// Collects the names of this computer: the home folder, the login name and
+    /// the host name, each with its stand-in.
     pub(super) fn of_this_computer() -> Self {
         let mut names = Vec::new();
         let home = paths::home_dir();
@@ -90,7 +121,8 @@ impl Names {
         Self(names)
     }
 
-    /// The names again, in what came back.
+    /// Puts the names back into a text that came from the cloud. "~" stays,
+    /// because the shell reads it as the home folder anyway.
     fn back(&self, text: &str) -> String {
         let mut text = text.to_string();
         for (name, stand_in) in &self.0 {
@@ -101,7 +133,9 @@ impl Names {
         text
     }
 
-    /// Replace the names wherever they stand as whole words.
+    /// Replaces the names with their stand-ins, wherever they stand as whole words.
+    /// Very short names and common ones like "root" stay, because they tell
+    /// nothing.
     pub(super) fn hide(&self, text: &str) -> String {
         const COMMON: [&str; 7] = [
             "root",
@@ -119,6 +153,9 @@ impl Names {
                 continue;
             }
             let mut hidden = String::with_capacity(text.len());
+            // `rest` is where the part begins that was not copied yet. A name
+            // inside a longer word is skipped, and is copied with the text
+            // around it later.
             let mut rest = 0;
             for (at, _) in text.match_indices(name.as_str()) {
                 let end = at + name.len();
@@ -138,7 +175,8 @@ impl Names {
     }
 }
 
-/// Change every piece of text in what a tool was called with.
+/// Changes every piece of text in what a tool was called with, also in lists and
+/// objects inside it. Numbers and the names of the fields stay.
 pub(super) fn in_every_text(value: &mut serde_json::Value, change: &mut dyn FnMut(&str) -> String) {
     match value {
         serde_json::Value::String(text) => *text = change(text),
@@ -150,8 +188,14 @@ pub(super) fn in_every_text(value: &mut serde_json::Value, change: &mut dyn FnMu
     }
 }
 
+// ============================================================================
+// Public API: The Gate
+// ============================================================================
+
+/// The gate itself. A copy of it writes to the same ledger.
 #[derive(Clone)]
 pub struct Gate {
+    /// The file in which everything that went out is written down.
     ledger: PathBuf,
     /// A private chat is going on. Shared with every copy of this gate.
     no_words: Arc<AtomicBool>,
@@ -161,12 +205,15 @@ pub struct Gate {
 const NO_WORDS: &str = "(from a private chat, so the words aren't kept)";
 
 impl Default for Gate {
+    /// The gate with the ledger in the folder for logs.
     fn default() -> Self {
         Self::at(crate::core::stores::at("logs").join("cloud.jsonl"))
     }
 }
 
 impl Gate {
+    /// A gate with its ledger at this path. The file is made with the first
+    /// entry.
     pub fn at(ledger: PathBuf) -> Self {
         Self {
             ledger,
@@ -174,15 +221,17 @@ impl Gate {
         }
     }
 
-    /// From now on the list says that something went out, and not what.
+    /// Sets whether a private chat is going on. While it is, the ledger says that
+    /// something went out, and not what.
     pub fn write_no_words(&self, private: bool) {
         self.no_words.store(private, Ordering::Relaxed);
     }
 
-    /// Send a question out, if that is allowed.
+    /// Sends a question out, if that is allowed, and returns the answer.
     ///
-    /// `agreed` means the user said yes to these items for this question, or
-    /// turned on sharing in the settings.
+    /// `personal` lists what of the user's goes along. `agreed` means the user
+    /// said yes to these items for this question, or turned on sharing in the
+    /// settings. `on_text` gets the answer piece by piece.
     pub fn send(
         &self,
         cloud: &Arc<dyn CloudModel>,
@@ -196,6 +245,8 @@ impl Gate {
         }
         stays_here::keep(&mut request);
         let names = Names::of_this_computer();
+        // One filter after the other: secrets, then names, then the marks of
+        // `stays_here` are put into words.
         let clean = |text: &str| in_words(&names.hide(&redact(text)));
         request.prompt = clean(&request.prompt);
         for message in request.messages.iter_mut().flatten() {
@@ -224,6 +275,8 @@ impl Gate {
             included: personal.iter().map(|p| p.0.clone()).collect(),
             text,
         };
+        // This has to stay before `ask`: what can not be written down does not
+        // go out.
         self.record(&entry).map_err(|e| {
             Refused::Failed(LlmError::Other(format!(
                 "not sent, because it could not be recorded: {e}"
@@ -240,9 +293,12 @@ impl Gate {
         Ok(answer)
     }
 
-    /// Let a voice on another computer say this. The user agreed to that by
-    /// turning the cloud voice on, so there is no question here, but every
-    /// word is written down like a question is, and secrets stay out.
+    /// Clears a text for a voice on another computer. Returns the text that may
+    /// go there, and the permit for it.
+    ///
+    /// The user agreed to that by turning the cloud voice on, so there is no
+    /// question here, but every word is written down like a question is, and
+    /// secrets stay out.
     pub fn aloud(&self, host: &str, model: &str, text: &str) -> Result<(String, Permit), String> {
         let text = in_words(&redact(&stays_here::keep_in(text)));
         let entry = Sent {
@@ -257,8 +313,9 @@ impl Gate {
         Ok((text, Permit(())))
     }
 
-    /// Something of ours goes there from another program, with a list of its
-    /// own. One line here, so that this list never leaves anything out.
+    /// Notes that something of ours goes out from another program, which has a
+    /// list of its own. One line here, so that this list never leaves anything
+    /// out.
     pub(super) fn note(&self, host: &str, model: &str, what: &str) -> Result<(), String> {
         let entry = Sent {
             time_utc_ms: chrono::Utc::now().timestamp_millis(),
@@ -270,6 +327,8 @@ impl Gate {
         self.record(&entry).map_err(|e| e.to_string())
     }
 
+    /// Writes one entry at the end of the ledger. In a private chat the words
+    /// and the labels are left out.
     fn record(&self, entry: &Sent) -> std::io::Result<()> {
         if let Some(folder) = self.ledger.parent() {
             paths::create_private_dir(folder)?;
@@ -293,9 +352,12 @@ impl Gate {
         ledger.write_all(format!("{line}\n").as_bytes())
     }
 
-    /// The ledger, for nobody else until it is closed. There may be more than
-    /// one gate, and more than one program that has one.
+    /// Opens the ledger and locks it for everybody else until the file is closed.
+    /// There may be more than one gate, and more than one program that has one.
     fn locked(&self) -> std::io::Result<File> {
+        // The lock sits on the file and not on its name. While we waited for
+        // it, another gate may have put a shorter ledger in its place. Then we
+        // hold the old file and have to try again.
         loop {
             let mut options = OpenOptions::new();
             options.create(true).append(true).mode(0o600);
@@ -312,12 +374,16 @@ impl Gate {
         }
     }
 
-    /// Written beside it and then put in its place, so a full disk or a power
-    /// cut leaves the whole old one. The old one stays locked until then.
+    /// Drops the older half of the ledger and returns the new file, locked.
+    ///
+    /// It is written beside the old one and then put in its place, so a full disk
+    /// or a power cut leaves the whole old one. The old one stays locked until
+    /// then.
     fn without_the_older_half(&self, old: File) -> std::io::Result<File> {
         let text = std::fs::read_to_string(&self.ledger)?;
         let lines: Vec<&str> = text.lines().collect();
         let new = self.ledger.with_extension("new");
+        // One that was left behind by a power cut goes first.
         let _ = std::fs::remove_file(&new);
         let mut options = OpenOptions::new();
         options.create_new(true).append(true).mode(0o600);
@@ -333,7 +399,8 @@ impl Gate {
         Ok(file)
     }
 
-    /// Everything that has gone out, oldest first.
+    /// Returns everything that has gone out, oldest first. Lines that can not be
+    /// read are skipped.
     pub fn history(&self) -> Vec<Sent> {
         std::fs::read_to_string(&self.ledger)
             .unwrap_or_default()
@@ -343,10 +410,16 @@ impl Gate {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
 
+    /// Proves that names are hidden as whole words only, and come back in an
+    /// answer.
     #[test]
     fn names_of_the_user_and_computer_stay_home() {
         let names = Names(vec![
@@ -373,12 +446,15 @@ pub(crate) mod tests {
     }
 
     impl CloudModel for FakeCloud {
+        /// A made-up name.
         fn model(&self) -> &str {
             "big-model"
         }
+        /// A made-up host.
         fn host(&self) -> &str {
             "api.example.com"
         }
+        /// Keeps the request and answers at once.
         fn ask(
             &self,
             _permit: &Permit,
@@ -402,6 +478,7 @@ pub(crate) mod tests {
         }
     }
 
+    /// A request with one line of the user in it.
     fn question(text: &str) -> LlmRequest {
         LlmRequest {
             messages: Some(vec![LlmChatMessage::new("user", text)]),
@@ -409,6 +486,7 @@ pub(crate) mod tests {
         }
     }
 
+    /// Proves that nothing goes out or is recorded before the user agreed.
     #[test]
     fn personal_material_waits_for_a_yes() {
         let dir = tempfile::tempdir().unwrap();
@@ -427,6 +505,8 @@ pub(crate) mod tests {
         assert_eq!(gate.history()[0].included, [items[0].0.clone()]);
     }
 
+    /// Proves that a password is taken out, and that the ledger holds what was
+    /// really sent.
     #[test]
     fn secrets_are_removed_and_the_ledger_shows_what_went_out() {
         let dir = tempfile::tempdir().unwrap();
@@ -448,6 +528,7 @@ pub(crate) mod tests {
         assert!(entry.text.contains(&sent[0].content));
     }
 
+    /// Proves that a ledger that can not be written stops the request.
     #[test]
     fn nothing_is_sent_when_it_cannot_be_recorded() {
         let dir = tempfile::tempdir().unwrap();
@@ -460,6 +541,8 @@ pub(crate) mod tests {
             .is_err());
         assert!(fake.got.lock().unwrap().is_empty());
     }
+    /// Proves that several gates can write at once while the ledger is cut,
+    /// that no new entry is lost, and that only the user can read the file.
     #[test]
     fn nothing_gets_lost_when_the_older_half_goes() {
         use std::os::unix::fs::PermissionsExt;
@@ -499,3 +582,5 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }
+
+// END OF FILE

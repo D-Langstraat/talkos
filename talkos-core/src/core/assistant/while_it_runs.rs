@@ -1,19 +1,35 @@
-//! A question about the command that runs right now: "how far is it?", "did the
-//! reader get updated?". The answer comes from what it has printed so far, and
-//! not after it is over. What a program prints is only something to read.
+// ============================================================================
+// File: talkos-core/src/core/assistant/while_it_runs.rs
+// Module: While It Runs (questions about the running command)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// A question about the command that runs right now: "how far is it?", "did
+// the reader get updated?". The answer comes from what it has printed so far,
+// and not after it is over.
+//
+//   - What a program prints is only something to read. It never decides what
+//     happens next.
+//   - When nothing runs, or the sentence is about something else, there is no
+//     answer here, and the sentence goes its usual way.
+// ============================================================================
 
 use super::reply::Reply;
 use crate::core::exec::packages;
 use crate::core::exec::runner::{self, Live};
 use crate::t;
 
+/// What someone wants to know about the running command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Asks {
+    /// "How far is it?"
     HowFar,
     /// The thing it is about, as they call it.
     About(String),
 }
 
+/// Words that name nothing. What is left without them is the thing that a
+/// question is about.
 const AROUND: &[&str] = &[
     "did",
     "does",
@@ -68,6 +84,8 @@ const AROUND: &[&str] = &[
     "ready",
 ];
 
+/// Returns what is asked, or None if this is no question about something that
+/// runs.
 fn understand(text: &str) -> Option<Asks> {
     let low = text.to_lowercase().replace('\u{2019}', "'");
     let words: Vec<&str> = low
@@ -130,19 +148,23 @@ fn understand(text: &str) -> Option<Asks> {
         .contains(w)
     }) || low.contains("get update");
     let mut left = words.iter().filter(|w| !AROUND.contains(w));
+    // There has to be exactly one word left. Two could be anything.
     let (Some(one), None) = (left.next(), left.next()) else {
         return None;
     };
     (asks && done).then(|| Asks::About((*one).to_string()))
 }
 
-/// What to say to it, when something runs and this is a question about that.
+/// Returns what to say to it, when something runs and this is a question about
+/// that. Otherwise None.
 pub fn answer(text: &str) -> Option<Reply> {
     let asks = understand(text)?;
     let live = runner::live()?;
     Some(says(&asks, &live, &runner::printed_so_far()))
 }
 
+/// Makes the reply. `live` is what the command shows right now, and `all`
+/// everything it has printed so far.
 fn says(asks: &Asks, live: &Live, all: &str) -> Reply {
     match asks {
         Asks::HowFar => Reply::say(match (live.share, live.line.trim()) {
@@ -170,6 +192,7 @@ fn says(asks: &Asks, live: &Live, all: &str) -> Reply {
     }
 }
 
+/// Turns a share from 0 to 1 into whole percent.
 fn percent(share: f32) -> u32 {
     (share * 100.0).round() as u32
 }
@@ -178,6 +201,8 @@ fn percent(share: f32) -> u32 {
 mod tests {
     use super::*;
 
+    /// Questions about progress are found, and orders or other questions are
+    /// not.
     #[test]
     fn a_question_about_what_runs_is_told_from_any_other() {
         let about = |name: &str| Some(Asks::About(name.into()));
@@ -198,6 +223,8 @@ mod tests {
         }
     }
 
+    /// The percentage, the last line and the state of one package come from the
+    /// output.
     #[test]
     fn the_answer_comes_from_what_it_printed() {
         let live = |line: &str, share| Live {
@@ -222,3 +249,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

@@ -1,34 +1,32 @@
 // ============================================================================
-// TalkOS Core - Text-to-Speech (TTS) Module
 // File: talkos-core/src/core/tts/mod.rs
+// Module: Text-to-Speech (interface)
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
-// This module defines the interface and control structures for converting
-// text into spoken audio output. In TalkOS, TTS is a first-class subsystem
-// that mirrors the STT (Speech-to-Text) architecture.
+// Defines what a voice looks like to the older TalkOS shell: the trait that
+// every text-to-speech (TTS) engine implements, and its errors.
 //
-// Architecture Flow:
-//   Skill/LLM -> speech_text -> TTS Backend -> Audio Output
-//
-// This module contains:
-//   - TtsError (error types)
-//   - TtsBackend trait (interface all TTS engines must implement)
-//
-// Backend implementations are in separate files:
-//   - espeak_backend.rs (espeak-ng/espeak external binary)
-//   - piper_backend.rs (Piper neural TTS)
-//   - openai_backend.rs (OpenAI cloud TTS)
-//   - Future: azure_backend.rs, google_backend.rs, etc.
+//   - espeak_backend.rs: the program espeak-ng. Small, quick, and sounds like
+//     a robot.
+//   - piper_backend.rs: Piper, a natural voice on this computer. Needs a
+//     voice file of about 30 to 100 MB.
+//   - openai_backend.rs: the voice in the cloud. The most natural one. Needs
+//     internet, a key and money on the account.
+//   - router.rs: chooses between Piper and the cloud by the settings.
+//   - loudness.rs: brings every voice to the same level.
+//   - How it fits in: the text comes from a skill or a model, and the sound
+//     goes to the speakers. The assistant has its own code for speaking, in
+//     assistant/speech.rs. It uses CloudVoice, Speakers and the loudness from
+//     here, and not the trait.
 // ============================================================================
 
-// ----------------------------------------------------------------------------
-// TtsError: Standardized error type for TTS failures
-// ----------------------------------------------------------------------------
-//
-// This type ensures that all backend-specific errors (missing binaries,
-// synthesis failures, etc.) unify into a Core-friendly error surface.
-//
+// ============================================================================
+// Public API
+// ============================================================================
+
+/// What can go wrong while speaking. Every backend turns its own errors into
+/// one of these.
 #[derive(Debug)]
 pub enum TtsError {
     /// Backend initialization failed (missing binary, model, etc.)
@@ -45,6 +43,7 @@ pub enum TtsError {
 }
 
 impl std::fmt::Display for TtsError {
+    /// Writes the error as one line for a person to read.
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             TtsError::InitializationFailed(msg) => write!(f, "TTS init failed: {}", msg),
@@ -57,60 +56,40 @@ impl std::fmt::Display for TtsError {
 
 impl std::error::Error for TtsError {}
 
-// ----------------------------------------------------------------------------
-// TtsBackend Trait
-// ----------------------------------------------------------------------------
-//
-// Every TTS engine-local or cloud-must implement this trait. It creates a
-// consistent contract for the rest of TalkOS.
-//
-// The lifecycle is simple:
-//   1. initialize() - one-time setup, check dependencies
-//   2. speak(text) - synthesize and play audio (blocking)
-//   3. is_initialized() - check readiness
-//
-// Design principles:
-//   - Synchronous blocking API (wrap in async if needed)
-//   - No panics - returns Result types
-//   - Thread-safe (Send + Sync)
-//   - Clean separation from voice pipeline
-//
+// ============================================================================
+// Public API: The Trait
+// ============================================================================
+
+/// What every voice can do.
+///
+/// The order is: `initialize` once, then `speak` as often as needed. Errors
+/// come back as results, so a voice that is missing does not stop the program.
+/// `Send + Sync` means that a voice may be used from several threads.
 pub trait TtsBackend: Send + Sync {
-    /// Initialize the TTS engine.
+    /// Gets the voice ready: checks that its programs, files or key are there.
     ///
-    /// This should:
-    ///   - Check for required binaries/models
-    ///   - Perform any necessary setup
-    ///   - Return error if dependencies missing
-    ///
-    /// Called once at startup.
+    /// Called once at the start. Returns an error if something is missing.
     fn initialize(&self) -> Result<(), TtsError>;
 
-    /// Synthesize and play the given text.
+    /// Speaks the text and returns when it was heard to the end.
     ///
-    /// This is a BLOCKING call - it won't return until audio finishes.
-    /// For async behavior, wrap in tokio::spawn_blocking or similar.
-    ///
-    /// Args:
-    ///   text - The text to speak (plain text, not SSML)
-    ///
-    /// Returns:
-    ///   Ok(()) if speech completed successfully
-    ///   Err(TtsError) if synthesis or playback failed
+    /// `text` is plain text, without marks for the voice. This blocks, so whoever
+    /// has other work to do calls it on a thread of its own. An error means that
+    /// making or playing the sound failed.
     fn speak(&self, text: &str) -> Result<(), TtsError>;
 
-    /// Check if the backend is initialized and ready.
+    /// Returns true after `initialize` worked.
     fn is_initialized(&self) -> bool;
 
-    /// Optional: Get the name of this TTS backend.
+    /// Returns the name of this backend, for messages.
     fn name(&self) -> &str {
         "UnknownTTS"
     }
 }
 
-// ----------------------------------------------------------------------------
-// Backend Implementations
-// ----------------------------------------------------------------------------
+// ============================================================================
+// Integration Points: The Backends
+// ============================================================================
 
 pub mod espeak_backend;
 pub mod loudness;
@@ -118,7 +97,7 @@ pub mod openai_backend;
 pub mod piper_backend;
 pub mod router;
 
-// Re-export for convenience (used by talkos-shell)
+// Shorter paths to what the older shell uses.
 #[allow(unused_imports)]
 pub use openai_backend::OpenAiTtsBackend;
 #[allow(unused_imports)]
@@ -126,39 +105,4 @@ pub use piper_backend::PiperTtsBackend;
 #[allow(unused_imports)]
 pub use router::VoiceRouter;
 
-// ============================================================================
-// TTS BACKEND SELECTION GUIDE
-// ============================================================================
-//
-// Choose the right backend for your needs:
-//
-// EspeakTtsBackend:
-//   [OK] Lightweight (~5MB)
-//   [OK] No model files needed
-//   [OK] Very fast
-//   [OK] Cross-platform
-//   [X] Robotic voice quality
-//   -> Best for: Development, testing, minimal installations
-//
-// PiperTtsBackend:
-//   [OK] Natural-sounding (neural TTS)
-//   [OK] Offline (no API)
-//   [OK] Multiple high-quality voices
-//   [OK] Fast CPU inference
-//   [X] Requires model files (~60-100MB per voice)
-//   [X] Slightly slower than espeak
-//   -> Best for: Production use, better UX, natural conversation
-//
-// OpenAiTtsBackend:
-//   [OK] Highest quality (cloud neural TTS)
-//   [OK] Low latency (~1-2 seconds)
-//   [OK] Multiple premium voices (6 options)
-//   [OK] No local models needed
-//   [X] Requires internet connection
-//   [X] Requires OpenAI API key + credits
-//   [X] Usage costs (~$0.015 per 1K characters)
-//   -> Best for: Maximum quality, low-latency cloud deployment
-//
-// ============================================================================
 // END OF FILE
-// ============================================================================

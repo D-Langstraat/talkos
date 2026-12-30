@@ -1,6 +1,20 @@
-//! What an answer to an open question means. A no is read first, wherever it
-//! stands: "no, don't ask again" has the words of a yes in it, and it isn't
-//! one. What isn't clearly a yes is asked again, and nothing happens on it.
+// ============================================================================
+// File: talkos-core/src/core/assistant/yes_or_no.rs
+// Module: Yes or No (assistant)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Reads what an answer to an open question means.
+//
+//   - A no is read first, wherever it stands: "no, don't ask again" has the
+//     words of a yes in it, and it isn't one.
+//   - What isn't clearly a yes is asked again, and nothing happens on it.
+//   - Two readers: `confirmation` is the strict one, for short whole answers.
+//     `heard` also takes the words of the question and tells an unclear
+//     answer from one about something else.
+//   - Limit: the word lists are English, with a few yes and no words from
+//     other languages.
+// ============================================================================
 
 use super::commands;
 use super::engine::{pick, Assistant, Pending, Session};
@@ -19,6 +33,8 @@ pub(super) enum Heard {
     Other,
 }
 
+/// Words that make an answer a no. They stand here without an apostrophe,
+/// because `words` takes it out.
 const NO: &[&str] = &[
     "no", "nope", "nah", "nay", "nein", "not", "never", "neither", "none", "nothing", "dont",
     "doesnt", "didnt", "wont", "wouldnt", "cant", "cannot", "couldnt", "shouldnt", "isnt", "arent",
@@ -29,6 +45,7 @@ const NO: &[&str] = &[
 /// "Leave it", "keep them all": the thing stays as it is.
 const STAYS: &[&str] = &["leave", "keep", "drop", "forget", "let", "undo"];
 
+/// Words that are a yes by themselves.
 const YES: &[&str] = &[
     "yes",
     "y",
@@ -101,7 +118,13 @@ const ASKS: &[&str] = &[
     "will", "would", "can", "could", "should", "am",
 ];
 
+// ============================================================================
+// Internal Helpers: Words
+// ============================================================================
+
 /// The words of an answer, with the ways of writing one word made one.
+///
+/// Everything is lower case, without apostrophes and signs.
 pub(super) fn words(text: &str) -> Vec<String> {
     text.to_lowercase()
         .replace(['\'', '\u{2019}'], "")
@@ -117,7 +140,10 @@ pub(super) fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Adds `dedup_ends` to String. A trait of our own is how Rust lets us add a
+/// method to a type from the standard library.
 trait DedupEnds {
+    /// Shortens a word with a drawn-out end, in place.
     fn dedup_ends(&mut self);
 }
 
@@ -128,6 +154,7 @@ impl DedupEnds for String {
             return;
         };
         let base = self.trim_end_matches(last);
+        // Fewer than two of the same letter at the end: nothing is drawn out.
         if self.len() - base.len() < last.len_utf8() * 2 {
             return;
         }
@@ -138,10 +165,14 @@ impl DedupEnds for String {
     }
 }
 
-/// Takes what only sounds like a no out of it. Whether it said not to ask
-/// again comes with it.
+/// Takes phrases out that only sound like a no, such as "no problem".
+///
+/// Returns the words that are left, and whether one of the phrases asked not
+/// to be asked again.
 fn without_kind_words(all: &[String]) -> (Vec<&str>, bool) {
-    // Each with how much has to stand before it.
+    // The phrase, whether it means "don't ask again", and how many words have
+    // to stand before it. "Why not" alone can be a question, "sure, why not"
+    // is a yes.
     const KIND: &[(&[&str], bool, usize)] = &[
         (&["dont", "ask", "me", "again"], true, 0),
         (&["dont", "ask", "again"], true, 0),
@@ -175,7 +206,12 @@ fn without_kind_words(all: &[String]) -> (Vec<&str>, bool) {
     (left, asked_not_to)
 }
 
-/// Whether there is a no in it, anywhere.
+// ============================================================================
+// Public API
+// ============================================================================
+
+/// Returns whether there is a no in `text`, anywhere. "Leave it", "bad idea"
+/// and "changed my mind" count as one.
 pub fn has_a_no(text: &str) -> bool {
     let all = words(text);
     let (left, _) = without_kind_words(&all);
@@ -188,7 +224,8 @@ pub fn has_a_no(text: &str) -> bool {
     stays || left.iter().any(|w| NO.contains(w))
 }
 
-/// "Cancel", "never mind": not the other choice, but none at all.
+/// Returns whether `text` calls the whole thing off: "cancel", "never mind".
+/// That is not the other choice, but none at all. A plain "no" gives false.
 pub(super) fn calls_it_off(text: &str) -> bool {
     let all = words(text);
     has_a_no(text)
@@ -197,8 +234,10 @@ pub(super) fn calls_it_off(text: &str) -> bool {
             .all(|w| ["no", "nope", "nah", "n"].contains(&w.as_str()))
 }
 
-/// Read an answer to a question that takes a yes or a no. The question's own
-/// words can stand in the answer: "Restart the computer?" "Yes, restart."
+/// Reads an answer to a question that takes a yes or a no.
+///
+/// `question` is what was asked. Its own words can stand in the answer:
+/// "Restart the computer?" "Yes, restart."
 pub(super) fn heard(text: &str, question: &str) -> Heard {
     let all = words(text);
     let asks = text.trim_end().ends_with('?') || starts_a_question(&all);
@@ -222,6 +261,8 @@ pub(super) fn heard(text: &str, question: &str) -> Heard {
             false => Heard::Yes,
         };
     }
+    // Words from the question don't spoil a yes, unless they are words of
+    // doubt.
     let question = words(question);
     let whole = left.join(" ");
     let said_yes = left.iter().any(|w| YES.contains(w));
@@ -230,6 +271,8 @@ pub(super) fn heard(text: &str, question: &str) -> Heard {
         YES.contains(w) || AROUND.contains(w) || !hedge && question.iter().any(|q| q == w)
     });
     let always = asked_not_to || left.contains(&"always");
+    // A yes in one of three ways: a whole phrase like "go ahead", a yes word
+    // with nothing strange beside it, or "always" with nothing but yes words.
     if WHOLE.contains(&whole.as_str())
         || said_yes && clear
         || always
@@ -249,7 +292,8 @@ pub(super) fn heard(text: &str, question: &str) -> Heard {
     }
 }
 
-/// What stands behind the yes or the no: "no, open firefox".
+/// Returns what stands behind the yes or the no, for "no, open firefox" it is
+/// "open firefox". Empty if nothing follows.
 pub(super) fn after_the_answer(text: &str) -> &str {
     let mut rest = text.trim();
     loop {
@@ -267,7 +311,8 @@ pub(super) fn after_the_answer(text: &str) -> &str {
     }
 }
 
-/// "No, another one", "no, something else".
+/// Returns whether `rest` asks for another choice: "another one", "something
+/// else".
 fn wants_another(rest: &str) -> bool {
     let all = words(rest);
     let first = all.iter().find(|w| *w != "the" && *w != "a");
@@ -276,7 +321,8 @@ fn wants_another(rest: &str) -> bool {
     })
 }
 
-/// "Call it no more tears", or the name in quotes.
+/// Returns whether an answer says a name as a name: "call it no more tears",
+/// or the name in quotes. Then a no word in it is part of the name.
 pub(super) fn says_a_name(text: &str) -> bool {
     let low = text.trim().to_lowercase();
     low.starts_with(['"', '\u{201c}'])
@@ -285,7 +331,8 @@ pub(super) fn says_a_name(text: &str) -> bool {
             .any(|start| low.starts_with(start))
 }
 
-/// "Don't make it after all", "stop, that's not it".
+/// Returns whether the answer begins with calling it off: "don't make it
+/// after all", "stop, that's not it".
 pub(super) fn calls_off_first(text: &str) -> bool {
     let all = words(text);
     let first = all.iter().find(|w| *w != "no" && *w != "nope");
@@ -295,8 +342,8 @@ pub(super) fn calls_off_first(text: &str) -> bool {
         })
 }
 
-/// "If you think so", "are you sure?": said instead of the name that was
-/// asked for, and no name.
+/// Returns whether the person is in doubt: "if you think so", "are you
+/// sure?". Said instead of the name that was asked for, and no name.
 pub(super) fn wavers(text: &str) -> bool {
     const STARTS: &[&str] = &[
         "maybe",
@@ -335,7 +382,8 @@ pub(super) fn wavers(text: &str) -> bool {
     text.trim_end().ends_with('?') || half_a_yes || STARTS.iter().any(starts)
 }
 
-/// An answer to "to the trash, or for good?"
+/// An answer to "to the trash, or for good?". `Gone` means for good, `Neither`
+/// a no, and `Other` something that isn't about the question.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Which {
     Trash,
@@ -345,6 +393,8 @@ pub(super) enum Which {
     Other,
 }
 
+/// Reads an answer to "to the trash, or for good?". `question` is the question
+/// as it was asked. A plain yes means the trash, because that can be undone.
 pub(super) fn trash_or_gone(text: &str, question: &str) -> Which {
     let heard = heard(text, question);
     let all = words(text);
@@ -371,12 +421,14 @@ pub(super) fn trash_or_gone(text: &str, question: &str) -> Which {
     }
 }
 
+/// Returns whether these words start like a question. Two words are too few to
+/// tell, and "do it now" is an order.
 fn starts_a_question(all: &[String]) -> bool {
     all.len() > 2 && all[0] != "do" && ASKS.contains(&&*all[0])
 }
 
-/// The parts of an answer that have no no in them: "not for good, just the
-/// trash" names one thing it wants.
+/// Returns the parts of an answer that have no no in them: "not for good,
+/// just the trash" names one thing it wants.
 pub(super) fn wanted_parts(text: &str) -> Vec<String> {
     let low = text.to_lowercase().replace(['\'', '\u{2019}'], "");
     let low = [" but ", " just ", " instead "]
@@ -389,6 +441,11 @@ pub(super) fn wanted_parts(text: &str) -> Vec<String> {
         .collect()
 }
 
+// ============================================================================
+// Public API: The Strict Reader
+// ============================================================================
+
+/// A clear answer to a yes or no question.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Confirmation {
     Yes,
@@ -397,7 +454,8 @@ pub(super) enum Confirmation {
     No,
 }
 
-/// Read a yes or no. Only a whole answer counts: "yesterday" is not a yes.
+/// Reads a yes or no. Only a whole answer counts: "yesterday" is not a yes.
+/// Returns None when it is unclear or about something else.
 pub(super) fn confirmation(text: &str) -> Option<Confirmation> {
     const MOST_OF_AN_ANSWER: usize = 12;
     let mut words: Vec<String> = text
@@ -511,8 +569,16 @@ pub(super) enum Answer {
     Else,
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 impl Assistant {
-    /// What was said, as an answer to this question. Nothing is done here.
+    /// Reads `text` as an answer to the open question `pending`. Nothing is done
+    /// here, the caller acts on what comes back.
+    ///
+    /// Some questions take a name, a place or a time. For those a no has to be
+    /// short or clear, because the words of a no can be part of a name.
     pub(super) fn what_was_answered(
         &self,
         session: &Session,
@@ -550,7 +616,7 @@ impl Assistant {
                     Some(answer) => Answer::Clear(answer),
                     None if asks_for_more => Answer::Else,
                     None if heard == Heard::No && sure => Answer::Clear(Confirmation::No),
-                    // A name with a no in it is said as one: "call it …".
+                    // A name with a no in it is said as one: "call it ...".
                     None if (heard == Heard::No || wavers(text)) && !says_a_name(text) => {
                         Answer::AskAgain
                     }
@@ -576,16 +642,24 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Returns the lines of a test file, without empty ones and notes.
     fn lines(text: &'static str) -> impl Iterator<Item = &'static str> {
         text.lines()
             .filter(|line| !line.starts_with('#') && !line.is_empty())
     }
 
     /// The short way to read it, which questions about a name or a time use.
+    ///
+    /// No line from the lists of noes and unclear answers may come out as a
+    /// yes.
     #[test]
     fn a_yes_for_later_never_beats_a_no_or_a_question() {
         let yes = |text: &&str| {
@@ -605,6 +679,8 @@ mod tests {
         }
     }
 
+    /// The longer way to read it: no line of the two lists is a yes, and every
+    /// line of the list of yeses is one.
     #[test]
     fn a_no_wins_and_what_is_unclear_is_no_yes() {
         let question = "Should I delete 3 files for good? Run this command?";
@@ -618,6 +694,8 @@ mod tests {
         assert!(missed.is_empty(), "{missed:?}");
     }
 
+    /// Files are only deleted for good when that was said without a no. A plain
+    /// yes and a mixed answer never do it.
     #[test]
     fn what_goes_for_good_was_asked_for_without_a_no() {
         let which = |text: &str| trash_or_gone(text, "To the trash, or for good?");
@@ -647,6 +725,8 @@ mod tests {
         assert_eq!(which("not in the trash"), Which::Neither);
     }
 
+    /// "Don't ask again" alone is unclear, with a yes it is `Always`, and with
+    /// a no it stays a no.
     #[test]
     fn always_needs_a_yes_beside_it() {
         assert_eq!(heard("no, don't ask again", ""), Heard::No);
@@ -662,3 +742,5 @@ mod tests {
         assert!(wanted_parts("don't put it in the trash").is_empty());
     }
 }
+
+// END OF FILE

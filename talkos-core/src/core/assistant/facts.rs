@@ -1,23 +1,38 @@
-//! Turns a remark into a fact with a subject, a kind and a value.
-//!
-//! "I live in Oslo" and "I moved to Bergen" sound alike to a search, and only
-//! one of them is still true. Knowing that both are about the same thing, the
-//! user's home, lets the newer one close the older one.
-//!
-//! These are rules, so they are instant and predictable. A sentence they
-//! don't know simply stays a note in the user's own words.
+// ============================================================================
+// File: talkos-core/src/core/assistant/facts.rs
+// Module: Facts (assistant)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Turns a remark into a fact with a subject, a kind and a value. The memory
+// of what Paco knows about the user (learned.rs) builds on it.
+//
+//   - Why: "I live in Oslo" and "I moved to Bergen" sound alike to a search,
+//     and only one of them is still true. Knowing that both are about the
+//     same thing, the user's home, lets the newer one close the older one.
+//   - Rules, no model: they are instant and predictable.
+//   - Limit: a sentence that the rules don't know simply stays a note in the
+//     user's own words.
+// ============================================================================
 
 use serde::{Deserialize, Serialize};
 
+// ============================================================================
+// Public API: Facts
+// ============================================================================
+
+/// One fact, such as "the sister's home is Rome".
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Fact {
-    /// "you", "sister", "ana"
+    /// Who it is about, in lower case: "you", "sister", "ana".
     pub whose: String,
     /// "home", "work", "birthday", or whatever the user called it.
     pub kind: String,
+    /// "Oslo", "May 4", as the user wrote it.
     pub value: String,
 }
 
+/// Whether something is so now, or was so once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tense {
     Now,
@@ -25,6 +40,7 @@ pub enum Tense {
     Over,
 }
 
+/// What a remark says: a fact, and how it stands to what was known before.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Statement {
     pub fact: Fact,
@@ -34,7 +50,8 @@ pub struct Statement {
 }
 
 impl Fact {
-    /// Two facts that can't both be true at once.
+    /// Returns whether both facts answer the same question, like where the sister
+    /// lives. Two such facts with different values can't both be true at once.
     pub fn same_question(&self, other: &Fact) -> bool {
         self.whose == other.whose && self.kind == other.kind
     }
@@ -67,7 +84,7 @@ impl Fact {
         self.value.eq_ignore_ascii_case(&other.value)
     }
 
-    /// Something that never changes, so a new value corrects the old one.
+    /// Returns whether this never changes, so a new value corrects the old one.
     pub fn is_fixed(&self) -> bool {
         [
             "birthday",
@@ -79,7 +96,8 @@ impl Fact {
         .contains(&self.kind.as_str())
     }
 
-    /// Someone can have several of these, so a second one may be in addition.
+    /// Returns whether someone can have several of these, so a second name may be
+    /// in addition to the first: a second dog.
     pub fn may_be_another(&self) -> bool {
         const SEVERAL: &[&str] = &[
             "dog",
@@ -104,7 +122,7 @@ impl Fact {
         self.kind == "name" && SEVERAL.contains(&self.whose.as_str())
     }
 
-    /// Kinds that change every few years without anyone telling.
+    /// Returns whether this changes every few years without anyone telling.
     pub fn goes_stale(&self) -> bool {
         [
             "home",
@@ -118,7 +136,7 @@ impl Fact {
         .contains(&self.kind.as_str())
     }
 
-    /// Other words a question may use for this kind.
+    /// Returns other words that a question may use for this kind, for the search.
     pub fn also_called(&self) -> &'static str {
         match self.kind.as_str() {
             "home" => "live home city town house move",
@@ -128,7 +146,8 @@ impl Fact {
         }
     }
 
-    /// The fact as said to the user.
+    /// Returns the fact as Paco says it to the user, like "You live in Oslo", or
+    /// None when the user's own sentence reads better.
     pub fn in_words(&self, tense: Tense) -> Option<String> {
         let you = self.whose == "you";
         let now = tense == Tense::Now;
@@ -142,6 +161,8 @@ impl Fact {
         } else {
             capitalized(&self.whose)
         };
+        // The verb in the right form: "You live", "Ana lives", "Ana used to
+        // live".
         let act = |verb: &str| match (now, you) {
             (true, true) => format!("{who} {verb}"),
             (true, false) => format!("{who} {verb}s"),
@@ -237,16 +258,24 @@ pub const RELATIONS: &[&str] = &[
     "colleague",
 ];
 
-/// What a remark says, or `None` when it isn't a plain statement of fact.
+// ============================================================================
+// Public API: Reading a Remark
+// ============================================================================
+
+/// Reads what a remark says, or returns None when it isn't a plain statement of
+/// fact.
 pub fn read(text: &str) -> Option<Statement> {
     let text = text.trim().trim_end_matches(['.', '!']);
     if text.ends_with('?') || text.contains('\n') {
         return None;
     }
-    // ASCII only, so positions in the two stay the same.
+    // Only ASCII letters are made small. Each letter keeps its number of
+    // bytes then, so a place in `lower` is the same place in `text`.
     let lower = text.to_ascii_lowercase();
     let mut at = 0;
     let mut correction = false;
+    // Take off the words of a correction at the start, one after another: "no,
+    // actually I live in Bergen".
     while let Some(marker) = [
         "no, ",
         "no ",
@@ -279,8 +308,9 @@ pub fn read(text: &str) -> Option<Statement> {
     })
 }
 
-/// The same for something they asked me to keep, where a name may have more
-/// words: "Slow Harvey is from Cedar Falls".
+/// The same for something they asked Paco to keep, where a name may have more
+/// words: "Slow Harvey is from Cedar Falls". Looser than `read`, because here
+/// it is known that the sentence is meant as a fact.
 pub fn read_kept(text: &str) -> Option<Statement> {
     read(text).or_else(|| {
         let text = text.trim().trim_end_matches(['.', '!']);
@@ -317,7 +347,12 @@ pub fn read_kept(text: &str) -> Option<Statement> {
     })
 }
 
-/// Wishes, guesses, jokes and stories.
+// ============================================================================
+// Internal Helpers
+// ============================================================================
+
+/// Returns whether a sentence is a wish, a guess, a joke or a story, and so no
+/// fact. `lower` is in lower case.
 fn not_meant(lower: &str) -> bool {
     const SIGNS: &[&str] = &[
         "if",
@@ -360,7 +395,10 @@ fn not_meant(lower: &str) -> bool {
         || lower.contains("lets say")
 }
 
-/// Verbs that say where someone lives or works, longest first.
+/// Verbs that say where someone lives or works, with the kind of the fact and
+/// whether it is still so. The first that fits is taken, so "quit my job at"
+/// has to stand before "quit". An empty kind means that only the value is
+/// known: "I left Acme" can be about a job or a home.
 const ACTS: &[(&str, &str, Tense)] = &[
     ("used to live in ", "home", Tense::Over),
     ("used to live at ", "home", Tense::Over),
@@ -402,7 +440,8 @@ const ACTS: &[(&str, &str, Tense)] = &[
     ("switched jobs to ", "work", Tense::Now),
 ];
 
-/// "live in Oslo now" as home, Oslo.
+/// Reads what someone does: "live in Oslo now" gives home, Oslo and now.
+/// `text` and `lower` are the same words, as written and in lower case.
 fn act(text: &str, lower: &str) -> Option<(String, String, Tense)> {
     let mut at = 0;
     while let Some(small) = [
@@ -435,7 +474,8 @@ fn act(text: &str, lower: &str) -> Option<(String, String, Tense)> {
     fine.then(|| (kind.to_string(), value, *tense))
 }
 
-/// The value alone, without what is said after it.
+/// Returns the value alone, without what is said after it: "Oslo since May"
+/// gives "Oslo". It ends at the first of these words or signs.
 fn value(text: &str) -> String {
     let lower = text.to_ascii_lowercase();
     let end = [
@@ -472,6 +512,7 @@ fn value(text: &str) -> String {
     text[..end].trim().trim_end_matches(['.', '!']).to_string()
 }
 
+/// Reads a remark about the user: "I live in Oslo".
 fn about_me(text: &str, lower: &str) -> Option<(Fact, Tense)> {
     let start = ["i ", "i've ", "we "]
         .iter()
@@ -488,14 +529,16 @@ fn about_me(text: &str, lower: &str) -> Option<(Fact, Tense)> {
     ))
 }
 
-/// "my sister lives in Rome", "my sister's birthday is May 4", "my flight is
-/// on Friday", "my dog is called Rex"
+/// Reads a remark about something or someone of the user's: "my sister lives in
+/// Rome", "my sister's birthday is May 4", "my flight is on Friday", "my dog is
+/// called Rex".
 fn about_mine(text: &str, lower: &str) -> Option<(Fact, Tense)> {
     let start = ["my ", "our "]
         .iter()
         .find(|s| lower.starts_with(**s))?
         .len();
     let (text, lower) = (&text[start..], &lower[start..]);
+    // The last word counts, so "little sister" is a sister.
     let related = |who: &str| RELATIONS.contains(&who.rsplit(' ').next().unwrap_or(who));
     // One or two words, "sister" or "friend Bob", then what they do.
     for (at, _) in lower.match_indices(' ').take(2) {
@@ -515,6 +558,8 @@ fn about_mine(text: &str, lower: &str) -> Option<(Fact, Tense)> {
             }
         }
     }
+    // The verb that comes first in the sentence divides it into what it is
+    // about and what is said about it.
     let (at, verb) = [
         " is ",
         " are ",
@@ -546,6 +591,9 @@ fn about_mine(text: &str, lower: &str) -> Option<(Fact, Tense)> {
             said = &said[small.len()..];
         }
     }
+    // "Sister's birthday" has an owner. A relation alone only counts with a
+    // name: "my dog is called Rex", but not "my dog is hungry". All else
+    // belongs to the user.
     let (whose, kind) = match subject.split_once("'s ") {
         Some((who, kind)) => (who.to_string(), kind.to_string()),
         None if related(subject) => {
@@ -578,7 +626,7 @@ fn about_mine(text: &str, lower: &str) -> Option<(Fact, Tense)> {
     Some((Fact { whose, kind, value }, tense))
 }
 
-/// "Ana works at the bakery": someone called by name.
+/// Reads a remark about someone called by name: "Ana works at the bakery".
 fn about_someone(text: &str, lower: &str) -> Option<(Fact, Tense)> {
     let (name, _) = text.split_once(' ')?;
     let is_name = name.starts_with(char::is_uppercase)
@@ -606,7 +654,8 @@ fn about_someone(text: &str, lower: &str) -> Option<(Fact, Tense)> {
     })
 }
 
-/// "we decided on Lisbon for the trip"
+/// Reads a decision: "we decided on Lisbon for the trip" gives the kind "plan
+/// for trip" with the value Lisbon.
 fn plan(text: &str, lower: &str) -> Option<(Fact, Tense)> {
     let verbs = [
         "decided on ",
@@ -650,6 +699,7 @@ fn plan(text: &str, lower: &str) -> Option<(Fact, Tense)> {
     })
 }
 
+/// Returns the word with its first letter as a capital.
 fn capitalized(word: &str) -> String {
     let mut letters = word.chars();
     letters
@@ -658,14 +708,20 @@ fn capitalized(word: &str) -> String {
         .unwrap_or_default()
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Reads a remark into its parts: whose, kind, value and tense.
     fn said(text: &str) -> Option<(String, String, String, Tense)> {
         read(text).map(|s| (s.fact.whose, s.fact.kind, s.fact.value, s.tense))
     }
 
+    /// Proves that many ways to say a thing give the same kind of fact.
     #[test]
     fn different_words_for_the_same_fact() {
         let fact = |whose: &str, kind: &str, value: &str, tense| {
@@ -730,6 +786,7 @@ mod tests {
         }
     }
 
+    /// Proves that wishes, jokes, stories and questions give no fact.
     #[test]
     fn wishes_jokes_and_questions_are_not_facts() {
         for text in [
@@ -749,6 +806,7 @@ mod tests {
         }
     }
 
+    /// Proves that "no" and "actually" at the start mark a correction.
     #[test]
     fn a_correction_says_so() {
         assert!(read("no, my flight is on Sunday").unwrap().correction);
@@ -756,3 +814,5 @@ mod tests {
         assert!(!read("I live in Bergen").unwrap().correction);
     }
 }
+
+// END OF FILE

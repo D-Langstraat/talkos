@@ -1,9 +1,18 @@
-//! How the Smart Terminal looks, by asking: a ready-made look, a size, a font
-//! or a single color, and always a way back to how it was.
-//!
-//! The rest of the computer has its own words for these things ("dark mode",
-//! "bigger text"). So this only listens when the Smart Terminal, Paco or a
-//! look is named.
+// ============================================================================
+// File: talkos-core/src/core/assistant/dress.rs
+// Module: Look of the Smart Terminal (assistant)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// How the Smart Terminal looks, by asking: a ready-made look, a size, a font
+// or a single color, and always a way back to how it was.
+//
+//   - Only when it is meant: the rest of the computer has its own words for
+//     these things ("dark mode", "bigger text"). So this only listens when
+//     the Smart Terminal, Paco or a look is named.
+//   - Where it is kept: the look is a theme file (core/theme.rs). This file
+//     reads the wish, changes the theme and saves it.
+// ============================================================================
 
 use super::engine::Assistant;
 use super::reply::Reply;
@@ -11,13 +20,16 @@ use crate::core::theme::{names, ready, Rgb, Theme, BIGGEST, SMALLEST};
 use crate::core::undo::LOOK;
 use crate::t;
 
+/// What someone wants to have changed about the look.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Wish {
     /// One of those that come with it.
     Ready(&'static str),
-    /// Times what it is now, or exactly this.
+    /// So many times the size it is now.
     Bigger(f32),
+    /// Exactly this size, where 1.0 is the usual one.
     Size(f32),
+    /// One part in this color.
     Color(Part, Rgb),
     /// Around what they say, around what Paco says, or both.
     Bubbles(Whose, bool),
@@ -26,18 +38,23 @@ pub(super) enum Wish {
     Follows(bool),
     /// As it was made.
     Normal,
+    /// Which looks there are.
     Which,
 }
 
+/// A part of the look that can have a color of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Part {
     Background,
     Text,
+    /// Around what the person says.
     Bubble,
+    /// Around what Paco says.
     HisBubble,
     Accent,
 }
 
+/// Whose words are meant: those of the person, those of Paco, or both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Whose {
     Theirs,
@@ -45,6 +62,7 @@ pub(super) enum Whose {
     Both,
 }
 
+/// What a button says to have it follow dark and light mode, and to stop that.
 pub(super) const FOLLOW: &str = "follow dark and light mode";
 pub(super) const DONT_FOLLOW: &str = "don't follow dark and light mode";
 
@@ -64,6 +82,7 @@ const CALLED: &[(&str, &[&str])] = &[
     ("Cake", &["cake", "birthday", "party", "candy", "pink"]),
 ];
 
+/// The colors that can be named, as red, green and blue.
 const COLORS: &[(&str, Rgb)] = &[
     ("black", Rgb(0, 0, 0)),
     ("white", Rgb(255, 255, 255)),
@@ -83,6 +102,12 @@ const COLORS: &[(&str, Rgb)] = &[
     ("cream", Rgb(250, 244, 226)),
 ];
 
+// ============================================================================
+// Public API: Reading the Request
+// ============================================================================
+
+/// Reads a wish about the look, or returns None when it is about something
+/// else.
 pub(super) fn understand(text: &str) -> Option<Wish> {
     let low = text.to_lowercase().replace('\u{2019}', "'");
     let words: Vec<&str> = low
@@ -91,6 +116,8 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         .filter(|w| !w.is_empty())
         .collect();
     let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
+    // `here` means that the Smart Terminal or something in it was named. Many
+    // words below only count with it.
     let here = low.contains("smart terminal")
         || low.contains("this window")
         || has(&["talkos", "paco", "paco's", "bubble", "bubbles", "debubble"]);
@@ -127,6 +154,8 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
             && has(&["themes", "looks", "colors", "colours", "theme"]))
         .then_some(Wish::Which);
     }
+    // Whose bubble it is. The first arm wins, so "both" beats all other words.
+    // With words for both people, "my bubble" decides, and else it is Paco's.
     let whose = match (
         has(&["my", "me", "mine", "myself", "i"]),
         has(&[
@@ -185,6 +214,8 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         (false, true) => color.mix(Rgb(255, 255, 255), 0.5),
         _ => color,
     });
+    // The first part that is named is taken, so "the text in the bubble" is
+    // about the bubble.
     let part = [
         (Part::Bubble, &["bubble", "bubbles"][..]),
         (Part::Background, &["background", "back"][..]),
@@ -229,7 +260,13 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         .map(|(name, _)| Wish::Ready(name))
 }
 
+// ============================================================================
+// Integration Points: The Assistant
+// ============================================================================
+
 impl Assistant {
+    /// Changes the look as `wish` says, saves it and returns the answer with a
+    /// way back. A font that isn't installed changes nothing.
     pub(super) fn dress(&mut self, wish: Wish) -> Reply {
         let before = Theme::load();
         let mut look = before.clone();
@@ -287,6 +324,8 @@ impl Assistant {
                 t!("dress.the_font_is_now", name = name)
             }
             Wish::Bubbles(whose, on) => {
+                // These two conditions are not opposites: with `Both`, both of
+                // them hold.
                 if whose != Whose::Pacos {
                     look.your_bubble = on;
                 }
@@ -310,6 +349,8 @@ impl Assistant {
                         // What is on it goes along, or nothing stands out.
                         all.background = color;
                         let (white, black) = (Rgb(255, 255, 255), Rgb(0, 0, 0));
+                        // 4.5 is the contrast that guidelines ask for so that
+                        // text is easy to read.
                         if all.text.contrast(color) < 4.5 {
                             let light = white.contrast(color) > black.contrast(color);
                             all.text = if light { white } else { black };
@@ -348,6 +389,8 @@ impl Assistant {
         if look == before {
             return Reply::say(t!("dress.it_already_looks_like_that"));
         }
+        // Only warn when this change made it hard to read, not when it was so
+        // before.
         let warns = look
             .hard_to_read()
             .filter(|_| before.hard_to_read().is_none());
@@ -369,10 +412,16 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Proves what each sentence is read as, and that the look of the rest of
+    /// the computer is left alone.
     #[test]
     fn listens_only_when_it_is_meant() {
         for (text, wish) in [
@@ -443,3 +492,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

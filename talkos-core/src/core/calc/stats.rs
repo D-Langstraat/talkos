@@ -1,9 +1,18 @@
-//! What a pile of numbers says: in the middle, how far apart, how sure, and
-//! whether two of them differ or go together.
-//!
-//! Only the numbers are here, each step with what came out of it. Which test
-//! fits is picked here too, so nobody has to know its name. The words are in
-//! `steps.rs`.
+// ============================================================================
+// File: talkos-core/src/core/calc/stats.rs
+// Module: Statistics (calculator)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Works out what a pile of numbers says: what is in the middle, how far apart
+// they are, how sure one can be, and whether two of them differ or go together.
+//
+//   - Only the numbers are here, each step with what came out of it. The words
+//     are in steps.rs.
+//   - Which curve fits is picked here, so nobody has to know its name.
+//   - Nothing panics on odd input. What can't be worked out comes back as a
+//     `Cant` that says why.
+// ============================================================================
 
 use super::curves;
 
@@ -20,6 +29,8 @@ pub enum Sample {
     },
 }
 
+/// What a sample comes to: how many, their average and their spread. `of_all`
+/// is true if it is the known spread of everybody.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Summed {
     pub n: f64,
@@ -41,17 +52,27 @@ pub enum Cant {
     OutOfRange,
 }
 
+/// What every function here returns: the result, or why there is none.
 type Is<T> = Result<T, Cant>;
 
+// ============================================================================
+// Internal Helpers
+// ============================================================================
+
+/// Returns how many values there are, as a number to divide by.
 #[allow(clippy::cast_precision_loss)]
 fn count(values: &[f64]) -> f64 {
     values.len() as f64
 }
 
-/// Added up so that a small number beside a big one isn't lost.
+/// Adds values up so that a small number beside a big one isn't lost, and
+/// returns the sum.
 pub fn sum(values: impl IntoIterator<Item = f64>) -> f64 {
     let (mut sum, mut lost) = (0.0_f64, 0.0_f64);
     for value in values {
+        // A number holds only about 16 digits, so a small value added to a big
+        // sum loses its last ones. What gets lost in each step is collected in
+        // `lost` and added at the end.
         let next = sum + value;
         lost += match sum.abs() >= value.abs() {
             true => (sum - next) + value,
@@ -62,17 +83,25 @@ pub fn sum(values: impl IntoIterator<Item = f64>) -> f64 {
     sum + lost
 }
 
+/// Returns the average of the values.
 fn mean(values: &[f64]) -> f64 {
     sum(values.iter().copied()) / count(values)
 }
 
-/// The sum of squares around the mean.
+/// Returns the sum of squares around the mean: how far each value is off,
+/// squared and added up.
 fn squares(values: &[f64]) -> f64 {
     let mean = mean(values);
     sum(values.iter().map(|v| (v - mean).powi(2)))
 }
 
+// ============================================================================
+// Public API: Describing Numbers
+// ============================================================================
+
 impl Sample {
+    /// Returns the number, average and spread of the sample, worked out or as
+    /// they were given. It needs two values, because one alone has no spread.
     pub fn summed(&self) -> Is<Summed> {
         match self {
             Self::Values(values) if values.len() < 2 => Err(Cant::TooFew(2)),
@@ -106,13 +135,16 @@ pub enum Like {
     /// KURT.
     #[default]
     Excel,
-    /// Many a textbook: position p · (n + 1), and the plain average of z³ and
-    /// z⁴.
+    /// Many a textbook: position p times (n + 1), and the plain average of the
+    /// cubes and fourth powers of z.
     Book,
 }
 
-/// The value below which this part of the sorted values lies, with the
+/// Returns the value below which this part of the sorted values lies, with its
 /// position, counted from 1.
+///
+/// `part` goes from 0 to 1. A position between two values gives a value between
+/// the two.
 pub fn percentile(sorted: &[f64], part: f64, how: Like) -> Is<(f64, f64)> {
     if sorted.is_empty() {
         return Err(Cant::TooFew(1));
@@ -132,6 +164,7 @@ pub fn percentile(sorted: &[f64], part: f64, how: Like) -> Is<(f64, f64)> {
     Ok((low + (position - position.floor()) * (high - low), position))
 }
 
+/// Everything that is said about a pile of numbers.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Described {
     pub sorted: Vec<f64>,
@@ -155,6 +188,9 @@ pub struct Described {
     pub tails: Option<f64>,
 }
 
+/// Works out everything about the values that can be said without a test. `how`
+/// is the way to count quarters and shape. One value is enough, but then there
+/// is no spread.
 pub fn describe(values: &[f64], how: Like) -> Is<Described> {
     if values.is_empty() {
         return Err(Cant::TooFew(1));
@@ -173,6 +209,9 @@ pub fn describe(values: &[f64], how: Like) -> Is<Described> {
     let far_out = far_out.filter(|v| *v < fences.0 || *v > fences.1).collect();
     let median = at(0.5)?;
     let average = mean(values);
+    // The shape, from the third and fourth powers of how far each value is off.
+    // The factors in front make up for a small sample, and are the ones that
+    // Excel uses.
     let shape = spread.filter(|s| *s > 0.0).map(|s| {
         let power = |p: i32| sum(values.iter().map(|v| ((v - average) / s).powi(p)));
         let lean = (n >= 3.0).then(|| n / ((n - 1.0) * (n - 2.0)) * power(3));
@@ -208,6 +247,8 @@ pub fn describe(values: &[f64], how: Like) -> Is<Described> {
     })
 }
 
+/// Returns the values that are there most often, and how many times. The values
+/// have to be sorted, so that equal ones stand together.
 fn most_often(sorted: &[f64]) -> (Vec<f64>, usize) {
     let runs: Vec<(f64, usize)> = sorted
         .chunk_by(|a, b| a == b)
@@ -221,6 +262,10 @@ fn most_often(sorted: &[f64]) -> (Vec<f64>, usize) {
     (which.map(|(value, _)| *value).collect(), most)
 }
 
+// ============================================================================
+// Public API: How Sure and Whether It Differs
+// ============================================================================
+
 /// Which curve something is held against.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Curve {
@@ -231,7 +276,8 @@ pub enum Curve {
 }
 
 impl Curve {
-    /// So far from the middle that this part lies between.
+    /// Returns how far from the middle one has to go so that this part lies
+    /// between the two ends.
     fn reach(self, sure: f64) -> f64 {
         let below = f64::midpoint(1.0, sure);
         match self {
@@ -240,6 +286,8 @@ impl Curve {
         }
     }
 
+    /// Returns the chance to come out at `at` or further off, on the side that
+    /// counts.
     fn chance(self, at: f64, side: Side) -> f64 {
         let below = |x: f64| match self {
             Self::Normal => curves::normal_below(x),
@@ -276,6 +324,8 @@ pub struct Interval {
     pub high: f64,
 }
 
+/// Returns the interval around `middle` that holds the true value with the
+/// certainty `sure`, which has to lie between 0 and 1.
 fn interval(middle: f64, error: f64, curve: Curve, sure: f64) -> Is<Interval> {
     if !(sure > 0.0 && sure < 1.0) {
         return Err(Cant::OutOfRange);
@@ -293,6 +343,7 @@ fn interval(middle: f64, error: f64, curve: Curve, sure: f64) -> Is<Interval> {
     })
 }
 
+/// What a test came to.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Tested {
     /// What was found, less what was claimed.
@@ -305,6 +356,8 @@ pub struct Tested {
     pub chance: f64,
 }
 
+/// Holds a difference against its error on a curve. Without any error there is
+/// nothing to compare with, and that gives `NoSpread`.
 fn tested(difference: f64, error: f64, curve: Curve, side: Side) -> Is<Tested> {
     if error <= 0.0 {
         return Err(Cant::NoSpread);
@@ -320,10 +373,14 @@ fn tested(difference: f64, error: f64, curve: Curve, side: Side) -> Is<Tested> {
 }
 
 impl Summed {
+    /// Returns the standard error: how far the average of so many values is
+    /// off, typically.
     fn error(&self) -> f64 {
         self.spread / self.n.sqrt()
     }
 
+    /// Returns the curve for this sample. With a spread that is only estimated
+    /// the t curve is right, because it has wider ends.
     fn curve(&self) -> Curve {
         match self.of_all {
             true => Curve::Normal,
@@ -332,20 +389,20 @@ impl Summed {
     }
 }
 
-/// Where the true average lies.
+/// Returns the interval where the true average lies, with the certainty `sure`.
 pub fn how_sure(sample: &Sample, sure: f64) -> Is<Interval> {
     let is = sample.summed()?;
     interval(is.mean, is.error(), is.curve(), sure)
 }
 
-/// Whether the average is really another one than was claimed.
+/// Tests whether the average is really another one than was claimed.
 pub fn against(sample: &Sample, claimed: f64, side: Side) -> Is<Tested> {
     let is = sample.summed()?;
     tested(is.mean - claimed, is.error(), is.curve(), side)
 }
 
-/// The spread of a difference between two groups that needn't be equally wide
-/// or equally large (Welch), and its curve.
+/// Returns the standard error of the difference between two groups, and its
+/// curve. The groups needn't be equally wide or equally large (Welch).
 fn between(one: &Summed, other: &Summed) -> (f64, Curve) {
     let (a, b) = (one.error().powi(2), other.error().powi(2));
     let curve = match one.of_all && other.of_all {
@@ -358,6 +415,8 @@ fn between(one: &Summed, other: &Summed) -> (f64, Curve) {
     ((a + b).sqrt(), curve)
 }
 
+/// Tests whether the averages of two groups differ, without taking them to be
+/// equally wide.
 pub fn two_groups(one: &Sample, other: &Sample, side: Side) -> Is<Tested> {
     let (one, other) = (one.summed()?, other.summed()?);
     let (error, curve) = between(&one, &other);
@@ -374,13 +433,15 @@ pub fn two_groups_alike(one: &Sample, other: &Sample, side: Side) -> Is<Tested> 
     tested(one.mean - other.mean, error, Curve::T(df), side)
 }
 
+/// Returns the interval for the difference between the averages of two groups.
 pub fn gap_between(one: &Sample, other: &Sample, sure: f64) -> Is<Interval> {
     let (one, other) = (one.summed()?, other.summed()?);
     let (error, curve) = between(&one, &other);
     interval(one.mean - other.mean, error, curve, sure)
 }
 
-/// The same ones before and after: only what changed counts.
+/// Returns what changed from `before` to `after`, one value for each pair. For
+/// the same ones measured twice only that counts.
 pub fn changes(before: &[f64], after: &[f64]) -> Is<Sample> {
     if before.len() != after.len() {
         return Err(Cant::NotPaired);
@@ -397,6 +458,8 @@ pub struct Share {
 }
 
 impl Share {
+    /// Returns the share as a part from 0 to 1. It is out of range if there are
+    /// more hits than tries.
     pub fn part(self) -> Is<f64> {
         match self.of >= 1.0 && self.hits >= 0.0 && self.hits <= self.of {
             true => Ok(self.hits / self.of),
@@ -404,12 +467,15 @@ impl Share {
         }
     }
 
-    /// Ten that did and ten that didn't is what the normal curve needs.
+    /// Returns whether there are enough for the normal curve: ten that did and
+    /// ten that didn't.
     pub fn is_enough(self) -> bool {
         self.hits >= 10.0 && self.of - self.hits >= 10.0
     }
 }
 
+/// Returns the interval where the true share lies. The ends are kept between 0
+/// and 1.
 pub fn how_sure_of_share(share: Share, sure: f64) -> Is<Interval> {
     let p = share.part()?;
     let all = interval(p, (p * (1.0 - p) / share.of).sqrt(), Curve::Normal, sure)?;
@@ -420,6 +486,7 @@ pub fn how_sure_of_share(share: Share, sure: f64) -> Is<Interval> {
     })
 }
 
+/// Tests whether a share is really another one than was claimed.
 pub fn share_against(share: Share, claimed: f64, side: Side) -> Is<Tested> {
     if !(claimed > 0.0 && claimed < 1.0) {
         return Err(Cant::OutOfRange);
@@ -428,7 +495,8 @@ pub fn share_against(share: Share, claimed: f64, side: Side) -> Is<Tested> {
     tested(share.part()? - claimed, error, Curve::Normal, side)
 }
 
-/// With both together as the share that nothing would differ from.
+/// Tests whether two shares differ. Returns the test, and the share of both
+/// together, which is what they would have if nothing differed.
 pub fn two_shares(one: Share, other: Share, side: Side) -> Is<(Tested, f64)> {
     let difference = one.part()? - other.part()?;
     let both = (one.hits + other.hits) / (one.of + other.of);
@@ -436,13 +504,15 @@ pub fn two_shares(one: Share, other: Share, side: Side) -> Is<(Tested, f64)> {
     Ok((tested(difference, error, Curve::Normal, side)?, both))
 }
 
+/// Returns the interval for the difference between two shares.
 pub fn gap_between_shares(one: Share, other: Share, sure: f64) -> Is<Interval> {
     let (p, q) = (one.part()?, other.part()?);
     let error = (p * (1.0 - p) / one.of + q * (1.0 - q) / other.of).sqrt();
     interval(p - q, error, Curve::Normal, sure)
 }
 
-/// How many are needed to be off by no more than this.
+/// Returns how many values are needed for the average to be off by no more than
+/// `off`, rounded up.
 pub fn needed_for_mean(off: f64, spread: f64, sure: f64) -> Is<f64> {
     if off <= 0.0 || spread <= 0.0 || !(sure > 0.0 && sure < 1.0) {
         return Err(Cant::OutOfRange);
@@ -450,7 +520,9 @@ pub fn needed_for_mean(off: f64, spread: f64, sure: f64) -> Is<f64> {
     Ok((Curve::Normal.reach(sure) * spread / off).powi(2).ceil())
 }
 
-/// `part` is what is expected. Half is the most that can be needed.
+/// Returns how many are needed for a share to be off by no more than `off`,
+/// rounded up. `part` is the share that is expected. A half needs the most, so
+/// it is the safe choice when nobody knows.
 pub fn needed_for_share(off: f64, part: f64, sure: f64) -> Is<f64> {
     if off <= 0.0 || !(0.0..=1.0).contains(&part) || !(sure > 0.0 && sure < 1.0) {
         return Err(Cant::OutOfRange);
@@ -458,6 +530,10 @@ pub fn needed_for_share(off: f64, part: f64, sure: f64) -> Is<f64> {
     let z = Curve::Normal.reach(sure);
     Ok((z * z * part * (1.0 - part) / (off * off)).ceil())
 }
+
+// ============================================================================
+// Public API: Two Things Together
+// ============================================================================
 
 /// Two things that were measured together, and the straight line through them.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -480,6 +556,9 @@ pub struct Line {
     pub slope_is: Option<Tested>,
 }
 
+/// Works out the straight line that fits best through the points, and how well
+/// it does. `x` and `y` belong together one by one, and three pairs are the
+/// least.
 pub fn line(x: &[f64], y: &[f64]) -> Is<Line> {
     if x.len() != y.len() {
         return Err(Cant::NotPaired);
@@ -519,12 +598,13 @@ pub fn line(x: &[f64], y: &[f64]) -> Is<Line> {
 }
 
 impl Line {
+    /// Returns the height of the line at `x`.
     pub fn at(&self, x: f64) -> f64 {
         self.start + self.slope * x
     }
 
-    /// Where the average of all with this `x` lies, and where a single one
-    /// does, which is further apart.
+    /// Returns two intervals for a given `x`: where the average of all with this
+    /// `x` lies, and where a single one does, which is wider.
     pub fn foresees(&self, x: f64, sure: f64) -> Is<(Interval, Interval)> {
         let away = 1.0 / self.n + (x - self.mean_x).powi(2) / self.xx;
         let curve = Curve::T(self.n - 2.0);
@@ -532,6 +612,10 @@ impl Line {
         Ok((of(away)?, of(1.0 + away)?))
     }
 }
+
+// ============================================================================
+// Public API: Counts and Many Groups
+// ============================================================================
 
 /// Counts in a table: whether its rows and its columns have to do with each
 /// other.
@@ -541,11 +625,13 @@ pub struct Counts {
     pub square: f64,
     pub df: f64,
     pub chance: f64,
-    /// From 0, nothing, to 1, one says all about the other (Cramér's V).
-    /// `None` where counts are held against what was expected.
+    /// From 0, nothing, to 1, one says all about the other (Cramer's V).
+    /// None where counts are held against what was expected.
     pub strength: Option<f64>,
 }
 
+/// Tests whether the rows and columns of a table of counts have to do with each
+/// other (chi-square). Every row has to be equally long.
 pub fn table(seen: &[Vec<f64>]) -> Is<Counts> {
     let wide = seen.first().map_or(0, Vec::len);
     if seen.len() < 2 || wide < 2 {
@@ -576,12 +662,14 @@ pub fn table(seen: &[Vec<f64>]) -> Is<Counts> {
     })
 }
 
+/// Returns the chi-square: how far each count is off what was expected, squared
+/// and divided by the expected count, all added up.
 fn squares_off(seen: &[Vec<f64>], expected: &[Vec<f64>]) -> f64 {
     let pairs = seen.iter().flatten().zip(expected.iter().flatten());
     sum(pairs.map(|(o, e)| (o - e).powi(2) / e))
 }
 
-/// Counts against what they should be. The shares needn't add up to 1.
+/// Tests counts against what they should be. The shares needn't add up to 1.
 pub fn fits(seen: &[f64], shares: &[f64]) -> Is<Counts> {
     if seen.len() != shares.len() {
         return Err(Cant::NotPaired);
@@ -607,6 +695,9 @@ pub fn fits(seen: &[f64], shares: &[f64]) -> Is<Counts> {
 }
 
 /// Three groups or more, all at once.
+///
+/// `between` and `within` are the sums of squares between the groups and inside
+/// them, `df` the degrees of freedom of the two.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Groups {
     pub mean: f64,
@@ -617,6 +708,8 @@ pub struct Groups {
     pub chance: f64,
 }
 
+/// Tests whether the averages of several groups differ (analysis of variance).
+/// Each group needs two values or more.
 pub fn groups(all: &[Vec<f64>]) -> Is<Groups> {
     if all.len() < 2 || all.iter().any(|group| group.len() < 2) {
         return Err(Cant::TooFew(2));
@@ -642,10 +735,15 @@ pub fn groups(all: &[Vec<f64>]) -> Is<Groups> {
     })
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Fails if a value is off a known one by more than half a millionth.
     fn close(is: f64, known: f64) {
         let off = (is - known).abs() / known.abs().max(1.0);
         assert!(off < 5e-7, "{is} is not {known}");
@@ -654,12 +752,15 @@ mod tests {
     /// The hours that ten people slept longer with one of two medicines. They
     /// were printed in 1908 and stand in R as `sleep`, with these results.
     const ONE: [f64; 10] = [0.7, -1.6, -0.2, -1.2, -0.1, 3.4, 3.7, 0.8, 0.0, 2.0];
+    /// The same ten people with the other medicine.
     const TWO: [f64; 10] = [1.9, 0.8, 1.1, 0.1, -0.1, 4.4, 5.5, 1.6, 4.6, 3.4];
 
+    /// Makes a sample from a list of values.
     fn values(of: &[f64]) -> Sample {
         Sample::Values(of.to_vec())
     }
 
+    /// Welch, its interval and the paired test give what R gives.
     #[test]
     fn two_groups_as_in_r() {
         let is = two_groups(&values(&ONE), &values(&TWO), Side::Either).unwrap();
@@ -677,6 +778,8 @@ mod tests {
         close(is.chance, 0.002_832_89);
     }
 
+    /// The chances of the two sides add up to 1, and both ways is twice the one
+    /// way.
     #[test]
     fn each_side_has_its_chance() {
         let of = |side| against(&values(&ONE), 0.0, side).unwrap().chance;
@@ -727,6 +830,7 @@ mod tests {
         assert!(one.margin > all.margin && all.low < 8.0 && all.high > 8.0);
     }
 
+    /// Shares, sample sizes, tables and fits give known results.
     #[test]
     fn shares_and_counts() {
         let sure = how_sure_of_share(
@@ -782,6 +886,7 @@ mod tests {
         close(is.chance, 0.079_186_71);
     }
 
+    /// Too few values, no spread and unequal lengths are each named.
     #[test]
     fn says_what_is_missing() {
         assert_eq!(how_sure(&values(&[1.0]), 0.95), Err(Cant::TooFew(2)));
@@ -794,8 +899,11 @@ mod tests {
         );
     }
 
+    /// A 1 between two huge numbers that cancel out is still there at the end.
     #[test]
     fn a_small_number_beside_a_big_one_counts() {
         assert_eq!(sum([1e16, 1.0, -1e16]), 1.0);
     }
 }
+
+// END OF FILE

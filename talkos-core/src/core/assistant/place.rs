@@ -1,13 +1,32 @@
-//! Where the TalkOS window is: against a side, bigger or smaller, on top.
-//!
-//! On Wayland only the desktop may place a window, so the TalkOS extension
-//! does it, and remembers it. Dragging and resizing work without it.
+// ============================================================================
+// File: talkos-core/src/core/assistant/place.rs
+// Module: Place (the TalkOS window and desktops)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Hears where people want the TalkOS window to be, and puts it there:
+// against a side, bigger or smaller, over the whole screen, on top, or on
+// every desktop. Going to another desktop is heard here too.
+//
+//   - How it fits: the engine calls shares() and understand() on what was
+//     typed. The Place that comes out is carried out by Assistant::place.
+//   - Why an extension: on Wayland only the desktop may place a window, so
+//     the TalkOS extension does it, and remembers it. Dragging and resizing
+//     work without it.
+//   - Only our own window: every rule gives up as soon as a word is left that
+//     it does not know. "Move firefox to the left" is for other code.
+//   - Limit: only English sentences are understood here.
+// ============================================================================
 
 use super::engine::Assistant;
 use super::reply::Reply;
 use super::windows::call;
 use crate::core::desktop::pieces::{self, Side};
 use crate::t;
+
+// ============================================================================
+// Public API
+// ============================================================================
 
 /// What the window should do. The words are what the extension knows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,9 +37,12 @@ pub(super) enum Place {
     Calendar,
     /// Only asks what there is.
     Options,
+    /// One word that the extension knows: a side, "free", "above", "whole",
+    /// "slim" and so on.
     To(&'static str),
     /// "next", "previous", "new" or a number: another workspace.
     Workspace(&'static str),
+    /// The workspace with this number, counted from 1.
     WorkspaceNumber(u32),
     /// So many percent of the screen, along a side if one was named.
     Size(Option<&'static str>, u32),
@@ -32,6 +54,11 @@ pub(super) enum Place {
     OppositeTheDock,
 }
 
+/// Finds out what the TalkOS window should do, or which desktop to go to.
+///
+/// `text` is what the user typed. None means that it is about something else.
+/// Whole sentences are checked first, then each kind of wish, and at last a side
+/// or a size after a known verb. The first check that knows the text decides.
 pub(super) fn understand(text: &str) -> Option<Place> {
     let text = super::to_him::reword(text).unwrap_or(text);
     let low = text.trim().to_lowercase().replace('\u{2019}', "'");
@@ -109,6 +136,8 @@ pub(super) fn understand(text: &str) -> Option<Place> {
         return Some(place);
     }
     // Its own window, by any of its names. Another app has a name of its own.
+    // `own` is true when every word can mean our window, also for no words at
+    // all. `named` asks for at least one that really names it.
     let own = |rest: &[&str]| {
         rest.iter().all(|w| {
             [
@@ -140,6 +169,8 @@ pub(super) fn understand(text: &str) -> Option<Place> {
     let calls_itself = bare
         .iter()
         .any(|w| ["terminal", "talkos", "yourself", "paco"].contains(w));
+    // The first word has to name the window. That keeps "open the terminal"
+    // out, which is about another program.
     if calls_itself && own(&bare[..1]) {
         let halves = words.iter().filter(|w| **w == "half").count();
         let sides: Vec<&str> = bare.iter().copied().filter_map(side).collect();
@@ -170,6 +201,9 @@ pub(super) fn understand(text: &str) -> Option<Place> {
     let (first, rest) = words.split_first()?;
     match *first {
         "snap" | "dock" | "move" | "go" | "put" | "stick" | "place" | "sit" => {
+            // "Move it back", "put yourself loose": the window lets go of its
+            // side. "Go back" is left out, because that can mean many other
+            // things.
             if ["back", "free", "loose"].iter().any(|w| rest.contains(w))
                 && own(&rest
                     .iter()
@@ -208,8 +242,15 @@ pub(super) fn understand(text: &str) -> Option<Place> {
     }
 }
 
+// ============================================================================
+// Internal Helpers: Getting Out of the Way
+// ============================================================================
+
 /// "Get out of the way", "hide for a bit, paco": he goes, and nothing else is
 /// named that could.
+///
+/// `low` is the text in small letters. The result is true only when every other
+/// word is small talk around it.
 fn goes_down(low: &str) -> bool {
     const GO: &[&str] = &[
         "out of the way",
@@ -238,6 +279,7 @@ fn goes_down(low: &str) -> bool {
         "second", "sec", "little", "hour", "i", "need", "to", "want", "work", "the", "of", "let",
         "me", "and", "just", "there",
     ];
+    // The phrase has to stand as whole words: "hide" is not in "hideous".
     let letter = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
     let there = |go: &&&str| {
         low.find(**go).is_some_and(|at| {
@@ -253,7 +295,15 @@ fn goes_down(low: &str) -> bool {
         .all(|w| WITH_IT.contains(&w) || super::again::CHATTER.contains(&w))
 }
 
+// ============================================================================
+// Public API: Sharing the Screen
+// ============================================================================
+
 /// How much of the screen is for this window, however that is said.
+///
+/// Returns a Place::By with the direction and the amount, or None when `text`
+/// is not about that. The engine asks this earlier than understand(), so it
+/// takes only sentences in which it knows every word.
 pub(super) fn shares(text: &str) -> Option<Place> {
     let low = text.trim().to_lowercase().replace('\u{2019}', "'");
     // "Paco, ..." calls him and doesn't speak of him.
@@ -262,9 +312,16 @@ pub(super) fn shares(text: &str) -> Option<Place> {
     more_or_less(low).or_else(|| resized(low))
 }
 
+// ============================================================================
+// Internal Helpers: Sharing the Screen
+// ============================================================================
+
 /// "Could you shrink the chat box so I can see my work?": it is named, and a
 /// word says which way. What it is for, behind "so" or "to", only helps when
 /// the way isn't said.
+///
+/// `low` is the text in small letters. None when our window is not named, when
+/// a word is not known, or when both ways are said.
 fn resized(low: &str) -> Option<Place> {
     let words: Vec<&str> = low
         .split(|c: char| !(c.is_alphanumeric() || c == '\''))
@@ -388,6 +445,8 @@ fn resized(low: &str) -> Option<Place> {
                 .contains(&next)
             || *w == "for" && !NAMES.contains(&next)
     });
+    // position() counts from behind the two skipped words, so they are added
+    // again here.
     let (wish, reason) = words.split_at(reason.map_or(words.len(), |at| at + 2));
     let has = |any: &[&str]| wish.iter().any(|w| any.contains(w));
     let known = |w: &&str| {
@@ -411,6 +470,8 @@ fn resized(low: &str) -> Option<Place> {
         }
         _ => return None,
     };
+    // How far, in percent of the screen. A match on () is used like a chain of
+    // if and else: the first line that is true wins.
     let points = match () {
         _ if has(&["little", "bit", "slightly", "somewhat"]) => 10,
         _ if has(&[
@@ -431,6 +492,9 @@ fn resized(low: &str) -> Option<Place> {
 
 /// "A little more desktop", "you take up too much of the screen", "less of
 /// you, more of my windows": how the screen is shared between us and the rest.
+///
+/// `low` is the text in small letters. None when the sentence has a word that
+/// is not known here, or does not say who is to get more.
 fn more_or_less(low: &str) -> Option<Place> {
     let words: Vec<&str> = low
         .split(|c: char| !(c.is_alphanumeric() || c == '\''))
@@ -462,6 +526,7 @@ fn more_or_less(low: &str) -> Option<Place> {
         return None;
     }
     let at = |any: &[&str]| words.iter().position(|w| any.contains(w));
+    // Some(true) is this window, Some(false) is everything else.
     let whose = |w: &str| match w {
         w if REST.contains(&w) => Some(false),
         w if ITSELF.contains(&w) => Some(true),
@@ -474,12 +539,15 @@ fn more_or_less(low: &str) -> Option<Place> {
         if !(small || much) {
             return None;
         }
+        // The word nearest before "too" is looked at first, then what follows.
         // "You take up too much", else what there is too much of.
         let who = words[..too]
             .iter()
             .rev()
             .chain(&words[too..])
             .find_map(|w| whose(w))?;
+        // Too small and ours means that we get more. Too big and theirs means
+        // the same. In both cases the two values are equal.
         who == small
     } else {
         let (at, more) = match (at(&["more"]), at(&["less"])) {
@@ -514,7 +582,14 @@ fn more_or_less(low: &str) -> Option<Place> {
     Some(Place::By(ours, points))
 }
 
+// ============================================================================
+// Internal Helpers: One of Several Desktops
+// ============================================================================
+
 /// "The next desktop", "desk 2": one of several, and not the folder.
+///
+/// `words` is the sentence in small letters without the little words. "Desktop"
+/// alone gives false, because that is the folder.
 fn which_desktop(words: &[&str]) -> bool {
     let before = [
         "next", "previous", "last", "other", "another", "new", "empty", "first", "second", "third",
@@ -531,21 +606,39 @@ fn which_desktop(words: &[&str]) -> bool {
     })
 }
 
+// ============================================================================
+// Public API: Numbered Desktops
+// ============================================================================
+
 /// A desktop with a number, in a sentence about where someone wants to be:
 /// "please guide me to desktop two". `true` when it is them who go there, in
 /// so many words. Anything else on the way there is another wish.
+///
+/// `low` is the text in small letters. The number is 1 to 6. None when no
+/// desktop has a number there, or when a word points to something else.
 pub(super) fn goes_to_a_desktop(low: &str) -> Option<(u32, bool)> {
     going(low).map(|(number, sure, _)| (number, sure))
 }
 
 /// All the words of it, when each one says to go to a desktop and none is
 /// about something else.
+///
+/// Returns `text` in small letters, or None. Other code uses it to leave such a
+/// sentence alone.
 pub(super) fn only_goes_there(text: &str) -> Option<String> {
     let low = text.to_lowercase();
     going(&low).filter(|(_, _, only)| *only).map(|_| low)
 }
 
+// ============================================================================
+// Internal Helpers: Numbered Desktops
+// ============================================================================
+
 /// Which desktop, whether that's sure, and whether every word says so.
+///
+/// `low` is the text in small letters. The three values are the number, "it is
+/// surely the user who goes there", and "no other word is left over". None when
+/// it is not about a numbered desktop.
 fn going(low: &str) -> Option<(u32, bool, bool)> {
     const NUMBERS: &[&str] = &["one", "two", "three", "four", "five", "six"];
     // They are about something that is there, or about what isn't wanted.
@@ -627,6 +720,7 @@ fn going(low: &str) -> Option<(u32, bool, bool)> {
     let words = &words[..end];
     let is_one = |w: &str| ["desktop", "desk", "workspace"].contains(&w);
     let named = words.iter().enumerate().find_map(|(at, w)| {
+        // "Desktop number 2": the word between is stepped over.
         let next = words.get(at + 1).filter(|w| !["number", "no"].contains(w));
         let next = next.or_else(|| words.get(at + 2))?;
         is_one(w).then(|| number(next)).flatten().map(|n| (at, n))
@@ -663,6 +757,8 @@ fn going(low: &str) -> Option<(u32, bool, bool)> {
         };
     };
     let before = &words[..at];
+    // "Take me to ...": the user is carried along. "Show me" and "tell me" do
+    // not carry anybody, so some words before "me" do not count.
     let carried = before.windows(2).any(|pair| {
         ["me", "us"].contains(&pair[1])
             && ![
@@ -701,6 +797,8 @@ fn going(low: &str) -> Option<(u32, bool, bool)> {
             ]
             .contains(*w)
     };
+    // What is left in front after all the small words. Nothing, or one verb of
+    // going or seeing, is a clear wish.
     let left: Vec<&&str> = before.iter().filter(|w| !along(w)).collect();
     let after = words[at + 1..]
         .iter()
@@ -720,6 +818,9 @@ fn going(low: &str) -> Option<(u32, bool, bool)> {
 }
 
 /// "Next workspace", "go to workspace 2", "a new virtual desktop".
+///
+/// `words` is the sentence in small letters without the little words. None when
+/// it is about something else, or about how many workspaces there are.
 fn another_workspace(words: &[&str]) -> Option<Place> {
     let about = words
         .iter()
@@ -744,6 +845,9 @@ fn another_workspace(words: &[&str]) -> Option<Place> {
             .any(|w| w[0] == "workspace" && w[1].parse::<u32>().is_ok());
     let mut place = None;
     for (at, word) in words.iter().enumerate() {
+        // With a number behind it, the first word may be any verb that is not
+        // in DOES. It is stepped over, unless it is itself the answer, like
+        // "next".
         if at == 0 && numbered && word.parse::<u32>().is_err() && !DOES.contains(word) {
             let own = [
                 "next", "previous", "last", "other", "new", "another", "empty", "first", "second",
@@ -767,14 +871,25 @@ fn another_workspace(words: &[&str]) -> Option<Place> {
             | "again" | "can" | "you" | "let's" | "lets" | "change" | "move" | "me" | "open"
             | "show" | "take" | "a" | "an" | "my" | "number" | "on" | "make" | "give" | "start"
             | "i" | "want" => continue,
+            // Any other word has to be a number from 1 to 36. If not, the `?`
+            // ends the function with None: a word that is not known means
+            // another wish.
             number => Place::WorkspaceNumber(number.parse().ok().filter(|n| (1..=36).contains(n))?),
         });
     }
     place.filter(|place| !(how_many && matches!(place, Place::WorkspaceNumber(_))))
 }
 
+// ============================================================================
+// Internal Helpers: Sizes
+// ============================================================================
+
 /// "Smart terminal 40% of the screen", "take up the top third", "be a slim
 /// line", "your usual size".
+///
+/// `words` is the sentence in small letters without the little words. None when
+/// the window is not meant or no size is said. "Make the text 40% bigger" fails
+/// on "text".
 fn as_big_as(words: &[&str]) -> Option<Place> {
     let words: Vec<&str> = words.iter().map(|w| w.trim_matches(',')).collect();
     let itself = words.iter().any(|w| {
@@ -797,6 +912,8 @@ fn as_big_as(words: &[&str]) -> Option<Place> {
     if !itself {
         return None;
     }
+    // peekable() lets next_if() look at the following word and take it only
+    // when it fits: "two" needs "thirds", and "40" needs "percent".
     let (mut side, mut size) = (None, None);
     let mut rest = words.iter().peekable();
     let mut halves = 0;
@@ -833,6 +950,8 @@ fn as_big_as(words: &[&str]) -> Option<Place> {
             _ => return None,
         }
     }
+    // "Half terminal, half desktop" says half twice. Then the upper half is
+    // meant when no side is named.
     Some(match size? {
         Place::Size(_, _) if halves == 1 && side.is_none() => Place::Size(None, 50),
         Place::Size(_, percent) if halves == 2 => Place::Size(side.or(Some("top")), percent),
@@ -841,8 +960,15 @@ fn as_big_as(words: &[&str]) -> Option<Place> {
     })
 }
 
+// ============================================================================
+// Public API: Our Own Name
+// ============================================================================
+
 /// Its own window by name. "The terminal" may be another one, and which it is
 /// depends on what is open.
+///
+/// `said` is how a window was called. The result is true only when one word is
+/// really our name and no word is strange to it.
 pub(super) fn is_itself(said: &str) -> bool {
     const NAMES: &[&str] = &["talkos", "smart", "paco", "yourself", "you", "taco"];
     const WITH_THEM: &[&str] = &[
@@ -874,13 +1000,22 @@ pub(super) fn is_itself(said: &str) -> bool {
     (his || words.iter().any(&names)) && words.iter().all(|w| names(w) || WITH_THEM.contains(w))
 }
 
+// ============================================================================
+// Internal Helpers: Full Screen, Dock and Every Desktop
+// ============================================================================
+
 /// "Fill the whole screen, Paco", "smart terminal full screen", and the way
 /// back. Only with a name: "full screen" can be about any window.
+///
+/// `low` is the text in small letters. Returns "whole" (maximized), "full"
+/// (full screen) or "as-it-was", or None when another window can be meant.
 fn all_of_the_screen(low: &str) -> Option<Place> {
     let words: Vec<&str> = low
         .split(|c: char| !(c.is_alphanumeric() || c == '\''))
         .filter(|w| !w.is_empty())
         .collect();
+    // With a blank at both ends, a phrase can be searched as whole words: "end"
+    // is not found in "send".
     let joined = [" ", &words.join(" "), " "].concat();
     let says = |any: &[&'static str]| -> Option<&'static str> {
         any.iter()
@@ -950,6 +1085,9 @@ fn all_of_the_screen(low: &str) -> Option<Place> {
 }
 
 /// "Put it along the bar", "smart terminal opposite the bar".
+///
+/// `words` is the sentence in small letters. None when it does not speak of the
+/// dock, or has a word that is not known here.
 fn beside_the_dock(words: &[&str]) -> Option<Place> {
     if !words.iter().any(|w| ["bar", "dock", "taskbar"].contains(w))
         || words.iter().any(|w| ["top", "bottom", "left"].contains(w))
@@ -959,6 +1097,8 @@ fn beside_the_dock(words: &[&str]) -> Option<Place> {
     let mut place = None;
     for word in words {
         match *word {
+            // This one wins over the words below, so "next to the other side"
+            // is still the other side.
             "opposite" | "across" | "away" | "other" => place = Some(Place::OppositeTheDock),
             "along" | "alongside" | "beside" | "next" | "against" | "near" => {
                 place = place.or(Some(Place::AlongTheDock));
@@ -975,6 +1115,9 @@ fn beside_the_dock(words: &[&str]) -> Option<Place> {
 
 /// "Be on every desktop", "follow me to each workspace" and "stay on one
 /// desktop only": whether this window comes along.
+///
+/// `low` is the text in small letters. Returns "everywhere", "not-everywhere",
+/// or None when the sentence is about something else.
 fn on_every_desktop(low: &str) -> Option<Place> {
     let low = low.replace("smart terminal", "yourself");
     let words: Vec<&str> = low
@@ -1094,18 +1237,29 @@ fn on_every_desktop(low: &str) -> Option<Place> {
     }))
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 impl Assistant {
+    /// Goes to another workspace and says which one it is now.
+    ///
+    /// `place` has to be one of the two Workspace kinds. When there is no such
+    /// workspace, or the extension does not answer, the reply says so. The
+    /// desktop we came from is written to `came_from`.
     fn switch_workspace(&mut self, place: Place) -> Reply {
         let which = match place {
             Place::WorkspaceNumber(number) => number.to_string(),
             Place::Workspace(which) => which.to_string(),
             _ => return Reply::sorry(t!("place.i_dont_know_that_workspace")),
         };
-        // "(uint32 2,)"
+        // gdbus answers "(uint32 2,)". The number is the last run of digits, so it
+        // is searched from the right. From the left, the 32 would be found.
         let number = |out: &str| {
             let mut numbers = out.rsplit(|c: char| !c.is_ascii_digit());
             numbers.find(|n| !n.is_empty()).map(str::to_string)
         };
+        // "here" only asks for the number, nothing moves.
         let here = number(&self.run_quietly(&call("Workspace", " here")).stdout);
         let outcome = self.run_quietly(&call("Workspace", &format!(" {which}")));
         let now = number(&outcome.stdout);
@@ -1114,6 +1268,9 @@ impl Assistant {
             let from = here.and_then(|n| n.parse().ok()).filter(|n| *n > 0);
             self.came_from = from.map(|from| (from, self.asked_so_far));
         }
+        // An underscore with an `if` takes any value, so a failed call is
+        // caught before the number is looked at. The extension gives 0 when
+        // there is no such workspace.
         match now {
             _ if !outcome.success() => Reply::sorry(t!("place.thats_up_to_the_desktop_and")),
             None | Some("0") => Reply::sorry(match which.as_str() {
@@ -1125,10 +1282,17 @@ impl Assistant {
         }
     }
 
+    /// Carries out what understand() or shares() found, and tells about it.
+    ///
+    /// Returns the reply for the chat. A change of the window is written down
+    /// together with the commands that put it back, so "undo that" works. When
+    /// the extension does not do it, the reply says that it did not work.
     pub(super) fn place(&mut self, place: Place) -> Reply {
         if place == Place::To("down") {
             return self.with_my_window(super::windows::Move::Minimize);
         }
+        // `percents` lives out here because `how` borrows its text. Inside the
+        // match it would be gone too early.
         let percents;
         let mut first = None;
         let how: &str = match place {
@@ -1170,6 +1334,10 @@ impl Assistant {
                 &percents
             }
             Place::By(bigger, points) => {
+                // The setting holds a share from 0 to 1 for each direction. The
+                // new size is worked out here, from what it is now. A loose
+                // window has no side, so the extension gets the word "bigger"
+                // or "smaller" instead.
                 let along = self.look_up("gsettings get org.talkos.desktop window-place");
                 let key = match along.stdout.trim().trim_matches('\'') {
                     "top" | "bottom" => Some("height-share"),
@@ -1228,6 +1396,7 @@ impl Assistant {
             return Reply::say(t!("own_desktop.no_bigger"))
                 .choice(t!("own_desktop.a_window_again"), super::own_desktop::WINDOW);
         }
+        // All of this is read before anything changes. It is what undo needs.
         let was = self.look_up("gsettings get org.talkos.desktop window-place");
         let above = self.look_up("gsettings get org.talkos.desktop window-above");
         let everywhere = self.look_up("gsettings get org.talkos.desktop window-everywhere");
@@ -1236,12 +1405,15 @@ impl Assistant {
             let now = self.look_up(&format!("gsettings get org.talkos.desktop {key}"));
             (key, now.stdout.trim().to_string())
         });
+        // First the side and then the size, because a size counts along a side.
         if let Some(side) = first {
             self.run_quietly(&call("Place", &format!(" {side}")));
         }
         let outcome = self.run_quietly(&call("Place", &format!(" {how}")));
         let sized = matches!(place, Place::Size(..) | Place::To("slim" | "usual"));
         let over_all = ["whole", "full", "as-it-was"].contains(&how);
+        // These words came later. For them, "false" is taken to mean that the
+        // desktop still runs an older extension.
         let newer = sized || over_all || how.ends_with("everywhere");
         if outcome.success() && newer && outcome.stdout.contains("false") {
             return Reply::sorry(t!("place.the_desktop_still_runs_an_older"));
@@ -1250,6 +1422,7 @@ impl Assistant {
             return Reply::sorry(t!("place.thats_up_to_the_desktop_and_2"));
         }
         let was = was.stdout.trim().trim_matches('\'').to_string();
+        // The command that takes this change back.
         let back = match how {
             // The place that the window had waits with the rest of that way.
             _ if own => Self::way_command(true),
@@ -1322,10 +1495,16 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Proves that Paco goes away when told to, and that nothing else is hidden
+    /// by it.
     #[test]
     fn he_gets_out_of_the_way() {
         for said in [
@@ -1355,6 +1534,8 @@ mod tests {
     }
 
     /// What the date in the menu says when it is pressed.
+    ///
+    /// Proves that these sentences ask for the calendar of the desktop.
     #[test]
     fn the_calendar_comes_down() {
         for said in [
@@ -1367,6 +1548,8 @@ mod tests {
         }
     }
 
+    /// Runs the sentences of a test file. A wrong desktop is never allowed, and
+    /// at most three may be missed.
     #[test]
     fn a_desktop_with_a_number_is_a_place_to_go() {
         let all = include_str!("../../../tests/people/to_desktops_unseen.tsv");
@@ -1391,6 +1574,8 @@ mod tests {
         assert!(missed.len() <= 3, "{missed:?}");
     }
 
+    /// Proves which way the window grows and how far, and that other sizes are
+    /// left alone.
     #[test]
     fn the_screen_is_shared() {
         let by = |bigger, points| Some(Place::By(bigger, points));
@@ -1430,6 +1615,8 @@ mod tests {
         }
     }
 
+    /// Proves that "second" and "3rd" work like a number, and that an app on a
+    /// desktop is not the user going there.
     #[test]
     fn a_desktop_can_be_counted_too() {
         for (text, wanted) in [
@@ -1446,6 +1633,8 @@ mod tests {
         );
     }
 
+    /// Proves that filling the screen needs our name, and never catches another
+    /// window.
     #[test]
     fn the_whole_screen_is_for_who_is_named() {
         for (text, wanted) in [
@@ -1473,6 +1662,8 @@ mod tests {
         }
     }
 
+    /// Proves the rest of understand(): sides, sizes, the dock, every desktop
+    /// and workspaces, and what is not for it.
     #[test]
     fn its_own_window_and_no_other() {
         for (said, place) in [
@@ -1613,3 +1804,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

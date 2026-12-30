@@ -1,23 +1,24 @@
 // ============================================================================
 // File: talkos-core/src/core/speech_pipeline.rs
-// Module: Speech Pipeline (Voice Input -> STT -> Text)
+// Module: Speech Pipeline (Voice Input to Text)
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
-// This module coordinates the flow of data from the microphone (voice input
-// backend) into the speech-to-text (STT) backend.
+// Connects the microphone with speech recognition: it takes sound from a
+// voice input backend, gives it to a speech-to-text (STT) backend, and hands
+// the text to a callback.
 //
-// High-level flow:
+//   1. Start the STT backend.
+//   2. Start the microphone and pass on every AudioFrame.
+//   3. Call the callback with each finished text.
+//   4. The callback returns true to go on, or false to be sent no more.
 //
-//   1. Start capturing audio from the default input device.
-//   2. Stream AudioFrame values into an STT engine.
-//   3. Emit transcribed text via callback for routing and execution.
-//   4. Callback returns bool: true to continue, false to stop.
-//
-// The implementation is backend-agnostic. It does not know whether the STT
-// engine is local (e.g., Whisper.cpp) or remote (cloud APIs). It simply
-// connects the voice input + STT layers and exposes a clean, minimal control
-// interface for starting, stopping, and checking status.
+//   - How it fits in: the older shell uses it for its voice command. The
+//     microphone is in core/voice_input, speech recognition in core/stt.
+//   - Why it is generic: it only knows the two traits. A local engine or
+//     one in the cloud can be used without a change here.
+//   - Limits: only finished texts reach the callback. Partial ones are
+//     dropped.
 // ============================================================================
 
 use super::stt::{STTError, STTResult, SpeechToTextBackend};
@@ -28,14 +29,8 @@ use std::sync::{
 };
 use std::time::SystemTime;
 
-// ----------------------------------------------------------------------------
-// SpeechPipelineError
-// ----------------------------------------------------------------------------
-//
-// Unified error type for the speech pipeline. This wraps errors coming from
-// the voice input and STT backends, plus simple lifecycle issues like
-// attempting to start an already-running pipeline.
-//
+/// What can go wrong in the pipeline: an error of the microphone, an error of
+/// the STT engine, or a start or stop at the wrong moment.
 #[derive(Debug)]
 pub enum SpeechPipelineError {
     /// Underlying microphone / voice input failure.
@@ -51,23 +46,16 @@ pub enum SpeechPipelineError {
     NotRunning,
 }
 
-// ----------------------------------------------------------------------------
-// SpeechPipeline
-// ----------------------------------------------------------------------------
-//
-// The SpeechPipeline type binds together:
-//   - A voice input backend (microphone, audio driver)
-//   - An STT backend (local/remote transcription engine)
-//   - A callback that receives transcribed text strings
-//
-// It is generic over the concrete backend types so different implementations
-// can be swapped in without changing the core logic.
-//
-// NOTE:
-//  - The backends are stored inside Arc so they can be safely
-//    captured in the 'static closures required for streaming callbacks.
-//  - The pipeline itself is lightweight and can be shared across tasks.
-//
+// ============================================================================
+// Public API
+// ============================================================================
+
+/// Binds one microphone backend and one STT backend together.
+///
+/// `BIn` and `BStt` are the types of the two backends. Both sit in an Arc (a
+/// shared pointer), because the closure that receives the sound needs an STT
+/// backend of its own that lives as long as the capture does. That is what
+/// 'static in the bounds stands for.
 #[allow(dead_code)]
 pub struct SpeechPipeline<BIn, BStt>
 where
@@ -84,11 +72,10 @@ where
     BIn: VoiceInputBackend + 'static,
     BStt: SpeechToTextBackend + 'static,
 {
-    /// Create a new speech pipeline from the provided backends.
+    /// Returns a pipeline with the two given backends. It is not started yet.
     ///
-    /// Typical usage:
-    ///   - Wrap real backends (e.g., CPAL + Whisper)
-    ///   - Or use the stub backends during early development
+    /// The stub backends work here too, for example in a test without a
+    /// microphone.
     #[allow(dead_code)]
     pub fn new(voice_backend: BIn, stt_backend: BStt) -> Self {
         Self {
@@ -98,25 +85,21 @@ where
         }
     }
 
-    /// Start the speech pipeline.
+    /// Starts the STT backend and then the microphone.
     ///
-    /// This will:
-    ///   1. Initialize the STT backend.
-    ///   2. Start capturing audio from the voice backend.
-    ///   3. For each AudioFrame, feed it into the STT engine.
-    ///   4. Emit transcribed text strings via the callback.
+    /// `on_text` is called with every finished text, on the thread of the
+    /// microphone backend. It returns true to keep listening. After a false the
+    /// frames that still come are ignored.
     ///
-    /// The on_text callback receives:
-    ///   - Finalized text strings from STTResult::Final
-    ///   - Should return `true` to keep listening, `false` to stop the pipeline
-    ///   - Partial results are currently ignored but can later be used
-    ///     for live UI captioning or pre-emptive hints.
+    /// Returns AlreadyRunning when the pipeline was started before, or the error
+    /// of the backend that did not start.
     #[allow(dead_code)]
     pub fn start<F>(&self, on_text: F) -> Result<(), SpeechPipelineError>
     where
         F: Fn(String) -> bool + Send + Sync + 'static,
     {
-        // Ensure we only start once.
+        // swap writes the new value and returns the old one in one step, so of two
+        // threads that start at the same time only one gets through.
         if self.is_running.swap(true, Ordering::SeqCst) {
             return Err(SpeechPipelineError::AlreadyRunning);
         }
@@ -129,11 +112,11 @@ where
         let stt_backend = Arc::clone(&self.stt_backend);
         let on_text_arc: Arc<dyn Fn(String) -> bool + Send + Sync> = Arc::new(on_text);
 
-        // Create a flag that the callback can set to request stopping
+        // The callback clears this flag when it wants no more text.
         let should_continue = Arc::new(AtomicBool::new(true));
         let should_continue_clone = Arc::clone(&should_continue);
 
-        // Prepare a timestamp for debugging or correlation if needed later.
+        // Not used yet. Kept for measuring delays.
         let _pipeline_start_time: SystemTime = SystemTime::now();
 
         // Start capturing audio from the voice backend.
@@ -152,7 +135,7 @@ where
 
                 // Feed each frame into the STT engine.
                 let _ = stt_backend.feed_audio_frame(frame, move |result: STTResult| {
-                    // Only finalized STT results are returned as text
+                    // Only finished text goes on. Partial text is dropped here.
                     if let STTResult::Final { text, .. } = result {
                         // Call callback and check if we should continue
                         let continue_listening = on_text_cb(text);
@@ -164,7 +147,9 @@ where
             })
             .map_err(SpeechPipelineError::Voice)?;
 
-        // Wait a moment to allow the stop signal to propagate, then actually stop
+        // This looks at the flag once, after 100 ms. If the callback already said
+        // false by then, everything is shut down here. Later it is up to the
+        // caller to call stop.
         std::thread::sleep(std::time::Duration::from_millis(100));
         if !should_continue.load(Ordering::SeqCst) {
             let _ = self.stop();
@@ -173,11 +158,10 @@ where
         Ok(())
     }
 
-    /// Stop the speech pipeline.
+    /// Stops the microphone and then the STT backend.
     ///
-    /// This will:
-    ///   - Stop audio capture from the voice backend.
-    ///   - Shut down the STT backend.
+    /// Returns NotRunning when the pipeline was not started, or the error of the
+    /// backend that did not stop.
     #[allow(dead_code)]
     pub fn stop(&self) -> Result<(), SpeechPipelineError> {
         if !self.is_running.swap(false, Ordering::SeqCst) {
@@ -195,13 +179,11 @@ where
         Ok(())
     }
 
-    /// Returns true if the pipeline is currently running.
+    /// Returns true from start until stop, also while the frames are ignored.
     #[allow(dead_code)]
     pub fn is_running(&self) -> bool {
         self.is_running.load(Ordering::SeqCst)
     }
 }
 
-// ============================================================================
 // END OF FILE
-// ============================================================================

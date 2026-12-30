@@ -2,15 +2,23 @@
 // File: talkos-core/src/core/semantic_search/database.rs
 // Module: Semantic Search Database
 // ----------------------------------------------------------------------------
-// PURPOSE (ST-0201)
+// PURPOSE
 // --------
-// SQLite schema for semantic search chunks and vectors with versioning.
+// Keeps the search index in one SQLite file: the pieces of text ("chunks"),
+// the vectors made from them, and what was known about each indexed file
+// (ST-0201).
 //
-// Features:
-//   - Schema versioning using PRAGMA user_version
-//   - Deterministic chunk IDs using blake3 hash
-//   - Foreign key constraints for data integrity
-//   - Migration support for future schema changes
+// The indexers for code, logs, history and chats write here, and the search
+// service reads from here.
+//
+//   - Schema version: PRAGMA user_version holds it. An older file is brought
+//     up to date step by step when it is opened, a newer one is refused.
+//   - Chunk ids: a blake3 hash of where the chunk comes from, so indexing the
+//     same place again replaces the row and never makes a second one.
+//   - Vectors belong to their chunk by a foreign key. Deleting a chunk deletes
+//     its vectors too, but only while PRAGMA foreign_keys is on.
+//   - Room: a vector of words is almost all zeros, so packed.rs stores it
+//     without them.
 // ============================================================================
 
 use super::packed::{self, Packed};
@@ -44,6 +52,7 @@ const DB_FILENAME: &str = "semantic_search.sqlite";
 // Error Types
 // ============================================================================
 
+/// What can go wrong with the index. Each case carries the text of the cause.
 #[derive(Debug)]
 pub enum DatabaseError {
     /// Failed to find repository root
@@ -57,6 +66,8 @@ pub enum DatabaseError {
 }
 
 impl std::fmt::Display for DatabaseError {
+    /// Writes the error as one line for a log or for the caller, with its cause
+    /// at the end.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             DatabaseError::RepoRootNotFound(msg) => write!(f, "Repository root not found: {}", msg),
@@ -75,12 +86,11 @@ impl std::error::Error for DatabaseError {}
 // Database Path Resolution
 // ============================================================================
 
-/// Get the path to the semantic search database file.
+/// Returns the path of the index file and makes its folder if needed.
 ///
-/// Returns: `<data>/semantic_index/semantic_search.sqlite`
-///
-/// For testing: If `TALKOS_TEST_DB_PATH` environment variable is set,
-/// use that path directly (useful for self-contained tests).
+/// This is `<data>/semantic_index/semantic_search.sqlite`. Tests can set the
+/// environment variable `TALKOS_TEST_DB_PATH` to use a file of their own
+/// instead. The caller gets an error when the folder can not be made.
 pub fn get_db_path() -> Result<PathBuf, DatabaseError> {
     // Test override: allow tests to specify a custom DB path
     if let Ok(test_db_path) = std::env::var("TALKOS_TEST_DB_PATH") {
@@ -110,21 +120,26 @@ pub fn get_db_path() -> Result<PathBuf, DatabaseError> {
 // Schema Management
 // ============================================================================
 
-/// Open database connection and ensure schema is up to date.
+/// Opens the usual index file and brings its schema up to date.
+///
+/// Returns the open connection, or an error when the file can not be opened,
+/// changed or was written by a newer version.
 pub fn open_database() -> Result<Connection, DatabaseError> {
     open_database_at(&get_db_path()?)
 }
 
-/// Open or create an index at a given place.
+/// Opens the index at `db_path`, or creates it there, and brings its schema up
+/// to date. Returns the connection, set up the same way every time.
 pub fn open_database_at(db_path: &std::path::Path) -> Result<Connection, DatabaseError> {
     let conn = Connection::open(db_path)
         .map_err(|e| DatabaseError::SqlFailed(format!("Failed to open database: {}", e)))?;
 
-    // Enable foreign keys
     // Deleted text is overwritten, not just marked as free.
     conn.pragma_update(None, "secure_delete", true)
         .map_err(|e| DatabaseError::SqlFailed(e.to_string()))?;
 
+    // SQLite has foreign keys off by default, for every new connection. Without
+    // this, deleting a chunk would leave its vectors behind.
     conn.execute("PRAGMA foreign_keys = ON", [])
         .map_err(|e| DatabaseError::SqlFailed(format!("Failed to enable foreign keys: {}", e)))?;
 
@@ -143,7 +158,10 @@ pub fn open_database_at(db_path: &std::path::Path) -> Result<Connection, Databas
     Ok(conn)
 }
 
-/// Ensure database schema is at the current version.
+/// Brings the schema to the current version, one step at a time.
+///
+/// A new file (version 0) gets the newest schema at once. A file from a newer
+/// version gives an error, because its tables may mean something else.
 fn ensure_schema(conn: &Connection) -> Result<(), DatabaseError> {
     let version: u32 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
@@ -156,7 +174,7 @@ fn ensure_schema(conn: &Connection) -> Result<(), DatabaseError> {
             Ok(())
         }
         1 => {
-            // v1→v2→v3→v4→v5
+            // v1 -> v2 -> v3 -> v4 -> v5
             migrate_v1_to_v2(conn)?;
             migrate_v2_to_v3(conn)?;
             migrate_v3_to_v4(conn)?;
@@ -164,20 +182,20 @@ fn ensure_schema(conn: &Connection) -> Result<(), DatabaseError> {
             Ok(())
         }
         2 => {
-            // v2→v3→v4→v5
+            // v2 -> v3 -> v4 -> v5
             migrate_v2_to_v3(conn)?;
             migrate_v3_to_v4(conn)?;
             migrate_v4_to_v5(conn)?;
             Ok(())
         }
         3 => {
-            // v3→v4→v5
+            // v3 -> v4 -> v5
             migrate_v3_to_v4(conn)?;
             migrate_v4_to_v5(conn)?;
             Ok(())
         }
         4 => {
-            // v4→v5
+            // v4 -> v5
             migrate_v4_to_v5(conn)?;
             Ok(())
         }
@@ -310,6 +328,9 @@ fn migrate_v3_to_v4(conn: &Connection) -> Result<(), DatabaseError> {
 fn migrate_v4_to_v5(conn: &Connection) -> Result<(), DatabaseError> {
     println!("🔄 Migrating schema v4 → v5 (removing composite UNIQUE constraint, adding performance indexes).");
 
+    // SQLite can not drop a UNIQUE rule from a table, so the table is built
+    // anew. Dropping the old one with foreign keys on would delete every
+    // vector.
     // Temporarily disable foreign key enforcement during table rebuild
     conn.execute("PRAGMA foreign_keys = OFF", [])
         .map_err(|e| DatabaseError::SqlFailed(format!("Failed to disable foreign keys: {}", e)))?;
@@ -387,6 +408,8 @@ fn migrate_v4_to_v5(conn: &Connection) -> Result<(), DatabaseError> {
 
 /// Create schema version 5 (includes files table, symbol metadata columns, log/history metadata columns,
 /// and removes composite UNIQUE constraint from the start).
+///
+/// Every statement is harmless when its table or index is already there.
 fn create_schema_v5(conn: &Connection) -> Result<(), DatabaseError> {
     conn.execute_batch(
         r#"
@@ -471,7 +494,10 @@ fn create_schema_v5(conn: &Connection) -> Result<(), DatabaseError> {
 // Chunk ID Generation
 // ============================================================================
 
-/// Generate chunk ID with explicit chunker version
+/// Returns the id for a chunk, made by the chunker named in `chunker_version`.
+///
+/// The id is the blake3 hash of all arguments, as 64 hex characters. The
+/// version is part of it, so two chunkers never share an id for one place.
 pub fn generate_chunk_id_with_version(
     source: &SearchSource,
     workspace: &str,
@@ -515,9 +541,11 @@ pub fn generate_chunk_id(
 // Database Operations
 // ============================================================================
 
-/// Insert a chunk into the database.
+/// Saves a chunk, or replaces the one that has the same id.
 ///
-/// Takes pre-computed chunk ID and optional symbol metadata.
+/// `chunk_id` was worked out by the chunker and is trusted as it is. The
+/// symbol fields are for code, the time and byte fields for logs and history;
+/// all of them may be None. Returns the id, or an error from SQLite.
 #[allow(clippy::too_many_arguments)]
 pub fn insert_chunk(
     conn: &Connection,
@@ -587,7 +615,10 @@ pub fn insert_chunk(
     Ok(chunk_id.to_string())
 }
 
-/// Insert a vector for a chunk.
+/// Saves a vector for a chunk, or replaces the one of the same `version`.
+///
+/// `dims` must be the length of `vector`, or nothing is saved and the caller
+/// gets an error. The chunk itself has to be there already.
 pub fn insert_vector(
     conn: &Connection,
     chunk_id: &str,
@@ -625,7 +656,7 @@ pub fn insert_vector(
     Ok(())
 }
 
-/// Get a chunk by ID.
+/// Returns the chunk with this id, or None when there is none.
 pub fn get_chunk(conn: &Connection, chunk_id: &str) -> SqlResult<Option<ChunkRow>> {
     conn.query_row(
         "SELECT id, source, workspace, path, start_line, end_line, text, updated_at, symbol_kind, symbol_name, module_path, time_start_utc_ms, time_end_utc_ms, source_subtype, byte_start, byte_end FROM chunks WHERE id = ?1",
@@ -654,9 +685,15 @@ pub fn get_chunk(conn: &Connection, chunk_id: &str) -> SqlResult<Option<ChunkRow
     .optional()
 }
 
-/// Vectors from before zeros were left out, a few at a time. True while there
-/// may be more of them.
+/// Rewrites vectors from an older version, which still hold every zero, in the
+/// short form.
+///
+/// At most `most` of them are read in one call, so that it can run between
+/// questions. Returns true while there may be more of them. When none are
+/// left, the file itself may be made smaller too.
 pub fn pack_some(conn: &Connection, most: usize) -> SqlResult<bool> {
+    // A vector that was written out in full takes four bytes for each number,
+    // so its length alone tells the old form from the short one.
     let whole = crate::core::semantic_search::vectorizer::VECTOR_DIMS * 4;
     let old: Vec<(i64, Vec<u8>)> = conn
         .prepare_cached("SELECT rowid, vector FROM vectors WHERE length(vector) = ?1 LIMIT ?2")?
@@ -677,9 +714,13 @@ pub fn pack_some(conn: &Connection, most: usize) -> SqlResult<bool> {
         }
     }
     all.commit()?;
+    // A round that made nothing smaller would find the same rows again, so it
+    // ends here and does not ask for another one.
     if smaller > 0 && old.len() == most {
         return Ok(true);
     }
+    // "Most" is more than half, and files of 1000 pages or fewer are left
+    // alone, because VACUUM copies the whole database.
     // The room is given back once most of the file is empty.
     let pages =
         |what: &str| conn.query_row(&["PRAGMA ", what].concat(), [], |r| r.get::<_, i64>(0));
@@ -690,7 +731,8 @@ pub fn pack_some(conn: &Connection, most: usize) -> SqlResult<bool> {
     Ok(false)
 }
 
-/// Get a vector by chunk_id and version.
+/// Returns the vector of a chunk in this version, written out in full, or None
+/// when it has none.
 pub fn get_vector(conn: &Connection, chunk_id: &str, version: u32) -> SqlResult<Option<VectorRow>> {
     conn.query_row(
         "SELECT chunk_id, dims, vector, version, updated_at FROM vectors WHERE chunk_id = ?1 AND version = ?2",
@@ -711,7 +753,8 @@ pub fn get_vector(conn: &Connection, chunk_id: &str, version: u32) -> SqlResult<
     .optional()
 }
 
-/// Delete a chunk (vectors will be cascade deleted).
+/// Deletes a chunk. Its vectors go with it by the foreign key. An id that does
+/// not exist is not an error.
 pub fn delete_chunk(conn: &Connection, chunk_id: &str) -> Result<(), DatabaseError> {
     conn.execute("DELETE FROM chunks WHERE id = ?1", [chunk_id])
         .map_err(|e| DatabaseError::SqlFailed(format!("Failed to delete chunk: {}", e)))?;
@@ -753,6 +796,8 @@ pub fn delete_stale_chunks_for_file(
             })?;
         Ok(deleted)
     } else {
+        // The ids go into a temporary table and not into the query, because
+        // SQLite limits how many values one query can take.
         // Use a temporary table approach for better scalability
         conn.execute(
             "CREATE TEMP TABLE IF NOT EXISTS temp_new_ids (id TEXT PRIMARY KEY)",
@@ -791,7 +836,7 @@ pub fn delete_stale_chunks_for_file(
     }
 }
 
-/// Get count of chunks in the database.
+/// Returns how many chunks there are, from all sources.
 pub fn count_chunks(conn: &Connection) -> Result<usize, DatabaseError> {
     let count: i64 = conn
         .query_row("SELECT COUNT(*) FROM chunks", [], |row| row.get(0))
@@ -799,7 +844,7 @@ pub fn count_chunks(conn: &Connection) -> Result<usize, DatabaseError> {
     Ok(count as usize)
 }
 
-/// Get count of vectors in the database.
+/// Returns how many vectors there are, in all versions together.
 pub fn count_vectors(conn: &Connection) -> Result<usize, DatabaseError> {
     let count: i64 = conn
         .query_row("SELECT COUNT(*) FROM vectors", [], |row| row.get(0))
@@ -807,19 +852,14 @@ pub fn count_vectors(conn: &Connection) -> Result<usize, DatabaseError> {
     Ok(count as usize)
 }
 
-/// Fetch candidate chunks with vectors that match the search scope (ST-0301).
+/// Returns every chunk in `scope` together with its vector (ST-0301).
 ///
-/// Filters candidates by workspace, source, and path_prefix before cosine similarity ranking.
-/// Returns candidates ordered deterministically for stable tests/debugging.
+/// Only vectors of `vector_version` count. The rows are ordered by path and
+/// line, so that tests always see the same order. The second value says how
+/// many rows were left out because their vector has the wrong size (ST-0304F).
 ///
-/// # Arguments
-/// * `conn` - Database connection
-/// * `scope` - Search scope filters (workspace, sources, path_prefix)
-/// * `vector_version` - Vector version to fetch (typically 1)
-///
-/// # Returns
-/// Tuple of (candidate rows with chunk metadata and decoded vectors, count of skipped invalid vectors)
-/// ST-0304F: Returns skipped count for log throttling
+/// Everything is held in memory at once. For a real search use
+/// `each_candidate`, which does not do that.
 pub fn fetch_candidates(
     conn: &Connection,
     scope: &crate::interprocess_communication::messages::SearchScope,
@@ -836,9 +876,16 @@ pub fn fetch_candidates(
     Ok((candidates, skipped))
 }
 
-/// The same, one after the other, and nothing is kept: after a year of talk
-/// all of them together are hundreds of megabytes. `in_order` is by path and
-/// line, which costs a copy of everything.
+/// Calls `each` for every chunk in `scope` that has a vector of
+/// `vector_version`, one after the other, and keeps nothing.
+///
+/// After a year of talk all of them together are hundreds of megabytes, so
+/// they are read where they lie. `in_order` sorts them by path and line, which
+/// costs a copy of everything. Returns how many rows were left out because
+/// their vector has the wrong size.
+///
+/// Of the two times in `scope` only `min_time_utc_ms` is used, and only for
+/// logs, history and chats.
 pub fn each_candidate(
     conn: &Connection,
     scope: &crate::interprocess_communication::messages::SearchScope,
@@ -856,7 +903,9 @@ pub fn each_candidate(
         "#,
     );
 
-    // Track parameter index
+    // The placeholders in the SQL are numbered (?1, ?2, ...). The values have to
+    // be pushed further down in exactly the order in which the filters are
+    // added here.
     let mut param_idx = 2;
 
     // Add workspace filter if present
@@ -952,8 +1001,8 @@ pub fn each_candidate(
 
     // ST-0804: Add time filtering for logs/history when since: is active
     if scope.min_time_utc_ms.is_some() {
-        // Filter Logs/History rows by event time (overlap semantics)
-        // Leaves Code/Docs rows unaffected
+        // A row passes if it ended at or after the given time. Code and docs have
+        // no time and always pass; a log or chat without one never does.
         sql.push_str(&format!(" AND (c.source NOT IN ('logs', 'history', 'chat', 'chat_summary') OR (c.time_start_utc_ms IS NOT NULL AND c.time_end_utc_ms IS NOT NULL AND c.time_end_utc_ms >= ?{}))", param_idx));
     }
 
@@ -1017,6 +1066,9 @@ pub fn each_candidate(
 }
 
 /// A chunk where it lies in the database, only for as long as it is looked at.
+///
+/// The texts are borrowed from the row that SQLite holds, so nothing is copied
+/// until `to_row` is called.
 pub struct Seen<'a> {
     pub chunk_id: &'a str,
     pub source: &'a str,
@@ -1029,6 +1081,8 @@ pub struct Seen<'a> {
 }
 
 impl<'a> Seen<'a> {
+    /// Reads a row of the query in `each_candidate`. The numbers are the places
+    /// of the columns in its SELECT.
     fn of(row: &'a rusqlite::Row<'_>) -> rusqlite::Result<Self> {
         let words = |at: usize| row.get_ref(at)?.as_str().map_err(rusqlite::Error::from);
         Ok(Self {
@@ -1043,8 +1097,11 @@ impl<'a> Seen<'a> {
         })
     }
 
-    /// How close it is to a question, of which only the places that aren't
-    /// zero are given. Both have a length of one.
+    /// Returns how close this chunk is to a question, 1.0 for the same direction.
+    ///
+    /// `question` holds only the places of the question's vector that are not
+    /// zero, each with its weight. Both vectors have a length of one, so the sum
+    /// of the products is already the cosine similarity.
     pub fn close_to(&self, question: &[(usize, f32)]) -> f32 {
         let shared = question
             .iter()
@@ -1052,7 +1109,8 @@ impl<'a> Seen<'a> {
         shared.sum()
     }
 
-    /// To keep, without its vector: whoever compares has done that by now.
+    /// Copies the chunk so that it can be kept. Its `vector` is left empty, because
+    /// whoever compares has done that by now.
     pub fn to_row(&self) -> CandidateRow {
         CandidateRow {
             chunk_id: self.chunk_id.to_string(),
@@ -1068,9 +1126,10 @@ impl<'a> Seen<'a> {
     }
 }
 
-/// Check if a file is unchanged (same mtime_ns and size_bytes).
+/// Checks if a file is the same as when it was indexed.
 ///
-/// Returns Some((mtime_ns, size_bytes)) if file exists and matches, None if new/changed.
+/// Same means the same change time and the same size; the contents are not
+/// read. Returns both values then, and None for a new or changed file.
 pub fn check_file_unchanged(
     conn: &Connection,
     source: &SearchSource,
@@ -1102,7 +1161,8 @@ pub fn check_file_unchanged(
     })
 }
 
-/// Upsert file metadata in the files table.
+/// Notes the change time and the size of a file that was just indexed, so that
+/// `check_file_unchanged` can skip it the next time.
 pub fn upsert_file_metadata(
     conn: &Connection,
     source: &SearchSource,
@@ -1138,10 +1198,11 @@ pub fn upsert_file_metadata(
     Ok(())
 }
 
-/// Clean up deleted files using temp-table set diff (Approach B).
+/// Removes everything about code and docs files that no longer exist.
 ///
-/// Removes chunks, vectors, and file metadata for files that no longer exist.
-/// Returns the number of files removed.
+/// `current_files` lists every file there is now, as (source, workspace,
+/// path). Chunks, vectors and file notes of any other are deleted, all in one
+/// transaction. Returns the number of files removed.
 pub fn cleanup_deleted_files(
     conn: &mut Connection,
     current_files: &[(SearchSource, String, String)], // (source, workspace, path)
@@ -1218,7 +1279,7 @@ pub fn cleanup_deleted_files(
 // Data Structures
 // ============================================================================
 
-/// Chunk row from database
+/// One row of the table `chunks`.
 #[derive(Debug, Clone)]
 pub struct ChunkRow {
     pub id: String,
@@ -1240,7 +1301,7 @@ pub struct ChunkRow {
     pub byte_end: Option<i64>,
 }
 
-/// Vector row from database
+/// One row of the table `vectors`, with the vector written out in full.
 #[derive(Debug, Clone)]
 pub struct VectorRow {
     pub chunk_id: String,
@@ -1252,12 +1313,13 @@ pub struct VectorRow {
 
 /// Candidate row for semantic search (ST-0301)
 ///
-/// Represents a chunk with its vector, ready for cosine similarity ranking.
+/// A chunk as the search compares it. `to_row` makes it without the vector,
+/// `fetch_candidates` with it.
 #[derive(Debug, Clone)]
 pub struct CandidateRow {
     /// Chunk ID (primary key)
     pub chunk_id: String,
-    /// Source type (code, docs, logs, history)
+    /// Source type (code, docs, logs, history, chat, chat_summary)
     pub source: String,
     /// Workspace name (e.g., "talkos-core")
     pub workspace: String,
@@ -1271,7 +1333,7 @@ pub struct CandidateRow {
     pub text: String,
     /// Vector dimensions
     pub dims: usize,
-    /// Decoded vector (f32 values)
+    /// Decoded vector (f32 values), empty when it was not kept
     pub vector: Vec<f32>,
 }
 
@@ -1292,7 +1354,8 @@ pub mod tests {
     // Global lock for test environment variable access
     static TEST_ENV_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
 
-    /// Helper function to get the test environment lock
+    /// Returns the lock that belongs to the variable. All tests of a program share
+    /// its environment, so only one at a time may set it.
     fn test_env_lock() -> &'static std::sync::Mutex<()> {
         TEST_ENV_LOCK.get_or_init(|| std::sync::Mutex::new(()))
     }
@@ -1324,6 +1387,7 @@ pub mod tests {
     }
 
     impl Drop for TestDbPathGuard {
+        /// Puts the old value back, or removes the variable if there was none.
         fn drop(&mut self) {
             if let Some(ref prev) = self.prev {
                 std::env::set_var("TALKOS_TEST_DB_PATH", prev);
@@ -1333,7 +1397,8 @@ pub mod tests {
         }
     }
 
-    /// Helper to create a test database in a temporary directory
+    /// Makes an empty index in a folder of its own. The folder is deleted when
+    /// the returned TempDir goes away, so the test has to keep it.
     fn create_test_db() -> (Connection, TempDir) {
         let temp_dir = TempDir::new().expect("Failed to create temp dir");
         let db_path = temp_dir.path().join(DB_FILENAME);
@@ -1350,6 +1415,7 @@ pub mod tests {
         (conn, temp_dir)
     }
 
+    /// A new index has its tables, its indexes and the right version numbers.
     #[test]
     fn test_schema_creation() {
         let (conn, _temp_dir) = create_test_db();
@@ -1427,6 +1493,8 @@ pub mod tests {
         assert_eq!(vector_version, "1");
     }
 
+    /// The same place always gives the same id, another place gives another
+    /// one, and an id is 64 hex characters.
     #[test]
     fn test_chunk_id_generation() {
         let source = SearchSource::Code;
@@ -1459,6 +1527,7 @@ pub mod tests {
         );
     }
 
+    /// A saved chunk can be read back with every value it had.
     #[test]
     fn test_insert_and_read_chunk() {
         let (conn, _temp_dir) = create_test_db();
@@ -1513,6 +1582,7 @@ pub mod tests {
         assert!(chunk.updated_at > 0, "updated_at should be set");
     }
 
+    /// A saved vector can be read back with the same numbers.
     #[test]
     fn test_insert_and_read_vector() {
         let (conn, _temp_dir) = create_test_db();
@@ -1552,6 +1622,7 @@ pub mod tests {
         assert!(vector_row.updated_at > 0, "updated_at should be set");
     }
 
+    /// Deleting a chunk deletes its vector too.
     #[test]
     fn test_foreign_key_cascade() {
         let (conn, _temp_dir) = create_test_db();
@@ -1591,6 +1662,7 @@ pub mod tests {
         assert!(vector_row.is_none(), "Vector should be cascade deleted");
     }
 
+    /// A vector whose length is not the given one is refused.
     #[test]
     fn test_vector_dimension_validation() {
         let (conn, _temp_dir) = create_test_db();
@@ -1628,6 +1700,7 @@ pub mod tests {
         );
     }
 
+    /// With a workspace in the scope, chunks of other workspaces stay out.
     #[test]
     fn test_fetch_candidates_workspace_filter() {
         use crate::interprocess_communication::messages::SearchScope;
@@ -1705,6 +1778,7 @@ pub mod tests {
         assert_eq!(candidates[0].chunk_id, chunk1_id);
     }
 
+    /// With only docs in the scope, code stays out.
     #[test]
     fn test_fetch_candidates_source_filter() {
         use crate::interprocess_communication::messages::SearchScope;
@@ -1776,6 +1850,8 @@ pub mod tests {
         assert_eq!(candidates[0].chunk_id, chunk2_id);
     }
 
+    /// With a path prefix in the scope, only paths that begin with it are
+    /// found.
     #[test]
     fn test_fetch_candidates_path_prefix_filter() {
         use crate::interprocess_communication::messages::SearchScope;
@@ -1849,6 +1925,8 @@ pub mod tests {
         assert_eq!(candidates[0].chunk_id, chunk1_id);
     }
 
+    /// Workspace, source and path prefix work together, and the prefix may
+    /// leave out the workspace folder.
     #[test]
     fn test_fetch_candidates_combined_filters() {
         use crate::interprocess_communication::messages::SearchScope;
@@ -1962,6 +2040,7 @@ pub mod tests {
         assert_eq!(candidates[0].chunk_id, chunk1_id);
     }
 
+    /// Without a workspace, the prefix "src/" fits in every workspace.
     #[test]
     fn test_fetch_candidates_path_prefix_cross_workspace() {
         use crate::interprocess_communication::messages::SearchScope;
@@ -2040,6 +2119,8 @@ pub mod tests {
         assert!(candidates.iter().any(|c| c.chunk_id == chunk_shell));
     }
 
+    /// The rows come back by path and then by line, whatever order they were
+    /// saved in.
     #[test]
     fn test_fetch_candidates_deterministic_ordering() {
         use crate::interprocess_communication::messages::SearchScope;
@@ -2100,6 +2181,7 @@ pub mod tests {
         assert_eq!(candidates[2].start_line, 1);
     }
 
+    /// The guard removes the variable even when the test panics.
     #[test]
     fn test_test_db_path_guard_clears_on_panic() {
         // Ensure env var is removed first
@@ -2118,6 +2200,7 @@ pub mod tests {
         assert!(std::env::var("TALKOS_TEST_DB_PATH").is_err());
     }
 
+    /// While one thread holds the lock, another has to wait for it.
     #[test]
     fn test_env_lock_is_exclusive() {
         use std::sync::mpsc;
@@ -2159,6 +2242,7 @@ pub mod tests {
         handle_b.join().unwrap();
     }
 
+    /// Without the variable, the path is the one in the data folder.
     #[test]
     fn test_get_db_path_defaults_when_env_unset() {
         // Remove env var
@@ -2232,3 +2316,5 @@ pub mod tests {
         }
     }
 }
+
+// END OF FILE

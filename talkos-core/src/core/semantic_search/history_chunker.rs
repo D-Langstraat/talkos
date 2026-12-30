@@ -2,23 +2,35 @@
 // File: talkos-core/src/core/semantic_search/history_chunker.rs
 // Module: History Chunker
 // ----------------------------------------------------------------------------
-// PURPOSE (ST-0803)
+// PURPOSE
 // --------
-// Chunks history JSONL file into normalized chunks (one JSON line = one chunk).
+// Turns the file with the command history into chunks for the search index:
+// one line of JSON becomes one chunk (ST-0803).
 //
-// Features:
-//   - JSONL parsing (one JSON object per line)
-//   - Command and output snippet normalization
-//   - UTF-8 safe truncation for output snippets
-//   - Exact byte offset tracking
+// history_ingestion.rs reads the file, this module cuts it up, and
+// history_indexer.rs saves the result.
+//
+//   - Text of a chunk: always the same three lines, with the time, the command
+//     and the first part of its output.
+//   - Long output is cut, but never in the middle of a character.
+//   - Every chunk knows its exact place in the file, in bytes. Its id is made
+//     from that place.
+//   - A line that can not be read is skipped and counted. It never stops the
+//     rest.
 // ============================================================================
 
 use serde::{Deserialize, Serialize};
 
+// Two kilobytes of output are enough to recognize a command by.
 const OUTPUT_SNIPPET_MAX_BYTES: usize = 2048;
 const NORMALIZED_FIELD_NEWLINE_REPLACEMENT: &str = "\\n"; // Literal two ASCII chars
 
-/// Internal representation of a parsed history event
+// ============================================================================
+// Data Structures
+// ============================================================================
+
+/// One line of the history file, as the JSON says it. The output may be
+/// missing.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct HistoryEvent {
     timestamp_utc_ms: i64,
@@ -27,7 +39,8 @@ struct HistoryEvent {
     output_snippet: Option<String>,
 }
 
-/// Internal representation of a history chunk candidate during chunking
+/// One chunk, before it has an id: its place in the file (`byte_end` is the
+/// first byte after it), the time of the command, and the text to index.
 #[derive(Debug, Clone)]
 pub struct HistoryChunkCandidate {
     pub byte_start: u64,
@@ -36,12 +49,15 @@ pub struct HistoryChunkCandidate {
     pub normalized_text: String,
 }
 
-/// Truncate string to max_bytes, ensuring valid UTF-8 boundary.
+// ============================================================================
+// Internal Helpers
+// ============================================================================
+
+/// Returns the beginning of `s`, at most `max_bytes` long.
 ///
-/// LOCKED algorithm:
-/// 1. If s.len() <= max_bytes, return unchanged
-/// 2. Walk backward from max_bytes to find valid char boundary
-/// 3. Return slice up to that boundary
+/// A character can take up to four bytes. If the limit falls inside one, the
+/// text ends before it, because Rust panics on a slice that splits a
+/// character.
 fn truncate_utf8_safe(s: &str, max_bytes: usize) -> &str {
     if s.len() <= max_bytes {
         return s;
@@ -53,20 +69,21 @@ fn truncate_utf8_safe(s: &str, max_bytes: usize) -> &str {
     &s[..end]
 }
 
-/// Normalize command text by replacing newlines with literal \\n.
+/// Returns the command on one line.
 ///
-/// Replaces \r\n, \n, or \r with the literal two-character sequence \\n (ASCII).
+/// Every line break (\r\n, \n or \r) becomes the two characters \ and n, so
+/// that the chunk keeps its three lines.
 fn normalize_command(command: &str) -> String {
     command
         .replace("\r\n", NORMALIZED_FIELD_NEWLINE_REPLACEMENT)
         .replace(['\n', '\r'], NORMALIZED_FIELD_NEWLINE_REPLACEMENT)
 }
 
-/// Normalize output snippet: apply byte cap, then replace newlines.
+/// Returns the beginning of the output on one line.
 ///
-/// LOCKED: Apply OUTPUT_SNIPPET_MAX_BYTES cap to raw bytes (UTF-8 boundary safe),
-/// then replace newlines with literal \\n. The final out= line may exceed
-/// OUTPUT_SNIPPET_MAX_BYTES after escaping (this is intended).
+/// It is cut to OUTPUT_SNIPPET_MAX_BYTES first, and the line breaks are
+/// replaced after that. The result can be a little longer than the limit,
+/// and that is intended.
 fn normalize_output_snippet(output_snippet: &str) -> String {
     // Step 1: Truncate to max bytes (UTF-8 safe)
     let truncated = truncate_utf8_safe(output_snippet, OUTPUT_SNIPPET_MAX_BYTES);
@@ -102,18 +119,20 @@ fn build_normalized_text(
     )
 }
 
-/// Chunk history JSONL buffer into normalized chunks.
+// ============================================================================
+// Public API
+// ============================================================================
+
+/// Cuts the contents of the history file into chunks, one for each line.
 ///
-/// Iterates by byte offsets (find \n boundaries), not lines().
-/// Each valid JSONL line becomes exactly one chunk.
+/// These lines are left out:
+/// - empty lines
+/// - lines that are not UTF-8 or not JSON
+/// - lines without a time or a command, or with one of the wrong type
+/// - lines whose command is only spaces
 ///
-/// LOCKED behavior:
-/// - Skip empty/whitespace-only lines deterministically
-/// - Skip invalid UTF-8 lines (increment counter + debug log)
-/// - Skip invalid JSON lines (increment counter + debug log)
-/// - Skip lines missing required fields or wrong types
-/// - Skip lines with empty/whitespace-only command (increment skipped_empty_command counter)
-/// - Record exact byte_start/byte_end for line span (includes trailing \n if present)
+/// All but the empty ones are counted, and the counts go to stderr. A chunk
+/// covers its whole line, with the line break if there is one.
 pub fn chunk_history_jsonl(buffer: &[u8]) -> Vec<HistoryChunkCandidate> {
     let mut candidates = Vec::new();
     let mut skipped_invalid_utf8 = 0u64;
@@ -123,6 +142,8 @@ pub fn chunk_history_jsonl(buffer: &[u8]) -> Vec<HistoryChunkCandidate> {
 
     let mut cursor = 0usize;
 
+    // The lines are found by their bytes and not with `lines()`, because that
+    // needs valid UTF-8 for the whole file and does not tell the byte offsets.
     while cursor < buffer.len() {
         // Find next newline (or EOF)
         let line_end = match buffer[cursor..].iter().position(|&b| b == b'\n') {
@@ -242,10 +263,16 @@ pub fn chunk_history_jsonl(buffer: &[u8]) -> Vec<HistoryChunkCandidate> {
     candidates
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A text is cut at the limit, left alone when it is short, and never cut
+    /// inside a character.
     #[test]
     fn test_truncate_utf8_safe() {
         // Test normal truncation
@@ -262,6 +289,7 @@ mod tests {
         assert!(truncated.is_char_boundary(truncated.len()));
     }
 
+    /// Each kind of line break in a command becomes the same two characters.
     #[test]
     fn test_normalize_command() {
         assert_eq!(normalize_command("echo hello"), "echo hello");
@@ -270,6 +298,7 @@ mod tests {
         assert_eq!(normalize_command("echo\rhello"), "echo\\nhello");
     }
 
+    /// Line breaks in the output are replaced, and a long output is cut.
     #[test]
     fn test_normalize_output_snippet() {
         assert_eq!(normalize_output_snippet("output"), "output");
@@ -281,6 +310,7 @@ mod tests {
         assert!(truncated.len() <= OUTPUT_SNIPPET_MAX_BYTES + 100); // Allow some overhead from escaping
     }
 
+    /// The text has exactly three lines, also when there is no output.
     #[test]
     fn test_build_normalized_text() {
         let text = build_normalized_text(1234567890, "cargo build", Some("Compiling..."));
@@ -295,6 +325,7 @@ mod tests {
         assert!(text_no_out.ends_with("out=")); // Empty out= at end
     }
 
+    /// Two good lines give two chunks with their times and texts.
     #[test]
     fn test_chunk_history_jsonl_valid() {
         let jsonl = r#"{"timestamp_utc_ms":1234567890,"command":"cargo build","output_snippet":"Compiling..."}
@@ -312,6 +343,7 @@ mod tests {
         assert_eq!(chunks[1].timestamp_utc_ms, 1234567891);
     }
 
+    /// A line that is not JSON is skipped, and the ones around it stay.
     #[test]
     fn test_chunk_history_jsonl_skips_invalid() {
         // Invalid UTF-8 (not testable in Rust string literals, but would skip)
@@ -327,6 +359,7 @@ invalid json
         assert_eq!(chunks.len(), 2);
     }
 
+    /// A line whose command is only spaces is skipped.
     #[test]
     fn test_chunk_history_jsonl_skips_empty_command() {
         let jsonl = r#"{"timestamp_utc_ms":1234567890,"command":"cargo build"}
@@ -342,6 +375,7 @@ invalid json
         assert_eq!(chunks[1].timestamp_utc_ms, 1234567892);
     }
 
+    /// Bytes that are not UTF-8 cost only their own line.
     #[test]
     fn test_chunk_history_jsonl_skips_invalid_utf8_per_line() {
         // Create buffer with invalid UTF-8 bytes followed by valid JSONL
@@ -363,6 +397,8 @@ invalid json
         assert!(chunks[0].normalized_text.contains("cargo build"));
     }
 
+    /// A line is skipped when the time or the command is missing or has the
+    /// wrong type.
     #[test]
     fn test_chunk_history_jsonl_skips_missing_fields() {
         // Missing command field
@@ -402,6 +438,7 @@ invalid json
         assert_eq!(chunks4[0].timestamp_utc_ms, 1234567891);
     }
 
+    /// The chunks lie one right after the other and cover the whole file.
     #[test]
     fn test_chunk_history_jsonl_byte_offsets() {
         let jsonl = r#"{"timestamp_utc_ms":1234567890,"command":"cmd1"}
@@ -419,3 +456,5 @@ invalid json
         assert_eq!(chunks[1].byte_end, buffer.len() as u64);
     }
 }
+
+// END OF FILE

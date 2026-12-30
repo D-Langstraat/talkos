@@ -1,11 +1,21 @@
-//! "When I type 1234, list my mp3 files": words of the person's own that stand
-//! for something else they could have said.
-//!
-//! A shortcut is a row in the same table as the plans, with other words where
-//! a plan has a time. What it does goes through the same door as something that
-//! is typed, so it never may more than its steps would by themselves. It is
-//! matched letter for letter, without a model, and only the person's own
-//! sentence makes one.
+// ============================================================================
+// File: talkos-core/src/core/assistant/shortcuts.rs
+// Module: Shortcuts (own words for something)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// "When I type 1234, list my mp3 files": words of the person's own that stand
+// for something else they could have said.
+//
+//   - Where it is kept: a shortcut is a row in the same table as the plans,
+//     with other words where a plan has a time.
+//   - No extra rights: what it does goes through the same door as something
+//     that is typed, so it never may more than its steps would by themselves.
+//   - Exact: it is matched letter for letter, without a model, and only the
+//     person's own sentence makes one.
+//   - How it fits: the engine asks by_shortcut() for each line that is typed,
+//     and wants_a_shortcut() for a sentence that may make one.
+// ============================================================================
 
 use super::bash_or_talk::{self, Read};
 use super::claims;
@@ -19,11 +29,17 @@ use crate::core::text::shorten;
 use crate::core::todos::{Back, Kind, State, Todo};
 use crate::t;
 
+// ============================================================================
+// Public API
+// ============================================================================
+
+/// What the user wants with shortcuts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Wish {
     /// These words, and what they stand for. Empty when that wasn't said.
     Make(String, String),
     List,
+    /// These words should do nothing special any more.
     Remove(String),
     RemoveAll,
 }
@@ -41,6 +57,7 @@ const WHEN: &[&str] = &[
     "next time",
     "as soon as",
 ];
+/// What somebody does with the words. It has to follow "when I".
 const TYPES: &[&str] = &[
     "type",
     "say",
@@ -106,6 +123,8 @@ const LEADS: &[&str] = &[
     "run",
 ];
 /// It says that there is something, and not what.
+///
+/// A shortcut without more than this is asked about.
 const VAGUE: &[&str] = &[
     "do something",
     "something",
@@ -122,6 +141,7 @@ const VAGUE: &[&str] = &[
     "do this",
     "this",
 ];
+/// Whole sentences that ask for the list.
 const LIST: &[&str] = &[
     "what are my shortcuts",
     "what shortcuts do i have",
@@ -142,10 +162,16 @@ const LIST: &[&str] = &[
 pub(super) fn key(words: &str) -> String {
     let low = words.trim().to_lowercase().replace('\u{2019}', "'");
     let bare = low.trim_end_matches(['.', '!', '?', ',', ' ']);
+    // A shortcut can be only marks, like "??". Then they stay.
     let bare = if bare.is_empty() { low.trim() } else { bare };
     bare.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+// ============================================================================
+// Internal Helpers
+// ============================================================================
+
+/// Returns `text` without blanks and quotes at both ends.
 fn without_quotes(text: &str) -> &str {
     text.trim()
         .trim_matches(['"', '\u{201c}', '\u{201d}', '\u{2018}', '`'])
@@ -155,10 +181,14 @@ fn without_quotes(text: &str) -> &str {
 
 /// The rest after a start, whatever the case and wherever the spaces fell:
 /// "i wan tyou to". Only whole words of the text are taken off.
+///
+/// `start` is in small letters. None when `text` does not begin with it.
 fn after_loosely<'a>(text: &'a str, start: &str) -> Option<&'a str> {
     let wanted: Vec<char> = start.chars().filter(|c| c.is_alphanumeric()).collect();
     let mut at = 0;
     for (i, c) in text.char_indices() {
+        // All letters of the start were found. The next one must not go on with
+        // the same word.
         if at == wanted.len() {
             return (!c.is_alphanumeric()).then(|| text[i..].trim_start_matches([' ', ',', ':']));
         }
@@ -174,6 +204,8 @@ fn after_loosely<'a>(text: &'a str, start: &str) -> Option<&'a str> {
     (at == wanted.len()).then_some("")
 }
 
+/// Takes all of these starts off, again and again until none is left. The
+/// longest is tried first, so that "you" does not cut "you should".
 fn off(text: &str, starts: &[&str]) -> String {
     let mut starts: Vec<&str> = starts.to_vec();
     starts.sort_by_key(|s| std::cmp::Reverse(s.len()));
@@ -185,10 +217,13 @@ fn off(text: &str, starts: &[&str]) -> String {
 }
 
 /// "When I send you the message ": how long that is, when it stands here.
+///
+/// None when no trigger stands right at the start of `text`.
 fn trigger_at(text: &str) -> Option<usize> {
     let rest = WHEN
         .iter()
         .filter_map(|w| after_loosely(text, w))
+        // The shortest rest means that the longest start was found.
         .min_by_key(|rest| rest.len())?;
     let rest = after_loosely(rest, "i")?;
     let rest = TYPES
@@ -206,6 +241,9 @@ fn trigger_at(text: &str) -> Option<usize> {
 }
 
 /// Where a trigger begins in here, and where its words begin.
+///
+/// Both are positions in `text`. Each word is tried as a beginning. None when
+/// there is no trigger.
 pub(super) fn find_trigger(text: &str) -> Option<(usize, usize)> {
     let starts = std::iter::once(0).chain(text.match_indices(' ').map(|(at, _)| at + 1));
     starts
@@ -214,6 +252,10 @@ pub(super) fn find_trigger(text: &str) -> Option<(usize, usize)> {
 }
 
 /// The words of a shortcut and what comes after them.
+///
+/// The user may type them without quotes. `makes_sense` tells whether a piece
+/// of text could be a request by itself, and that shows where the words end.
+/// None when it is not clear.
 fn split_words(text: &str, makes_sense: &dyn Fn(&str) -> bool) -> Option<(String, String)> {
     let text = text.trim();
     for (open, close) in [
@@ -259,6 +301,7 @@ fn split_words(text: &str, makes_sense: &dyn Fn(&str) -> bool) -> Option<(String
             .iter()
             .any(|lead| after_loosely(rest.trim_start(), lead).is_some())
     });
+    // Then the first place counts from which the rest could be a request.
     let end = clear.or_else(|| {
         ends.iter()
             .copied()
@@ -274,6 +317,9 @@ fn split_words(text: &str, makes_sense: &dyn Fn(&str) -> bool) -> Option<(String
 }
 
 /// What has to be done, without the talk around it.
+///
+/// `text` can have several parts. The result is empty when none of them says
+/// what to do.
 fn action(text: &str) -> String {
     let mut parts: Vec<String> = Vec::new();
     for part in text.split([',', ';', '.']).map(str::trim) {
@@ -291,6 +337,14 @@ fn action(text: &str) -> String {
     parts.join(", ")
 }
 
+// ============================================================================
+// Public API: Reading a Wish
+// ============================================================================
+
+/// Finds out whether `text` makes, lists or removes a shortcut.
+///
+/// `makes_sense` tells whether a piece of text could be a request by itself.
+/// None means that the sentence is about something else.
 pub(super) fn understand(text: &str, makes_sense: &dyn Fn(&str) -> bool) -> Option<Wish> {
     let text = text.trim();
     if text.len() > 600 || text.contains('\n') {
@@ -344,6 +398,8 @@ pub(super) fn understand(text: &str, makes_sense: &dyn Fn(&str) -> bool) -> Opti
         (" a shortcut to ", &["make", "set", "let", "use"]),
         (" as shorthand for ", &["use"]),
     ] {
+        // The position was found in the small letters and is used in the
+        // original. That works only when both have the same length.
         if let Some(at) = low
             .find(between)
             .filter(|_| low.len() == text.trim_end_matches(['.', '!', '?', ',', ' ']).len())
@@ -399,6 +455,12 @@ pub(super) fn understand(text: &str, makes_sense: &dyn Fn(&str) -> bool) -> Opti
     None
 }
 
+// ============================================================================
+// Internal Helpers: The Result
+// ============================================================================
+
+/// Puts the two parts together. None when there are no words, or too many for a
+/// shortcut.
 fn made(words: &str, does: &str) -> Option<Wish> {
     let words = without_quotes(words.trim().trim_end_matches(['?', '!', '.', ',']));
     if words.is_empty() || words.len() > 80 || words.split_whitespace().count() > 8 {
@@ -410,6 +472,8 @@ fn made(words: &str, does: &str) -> Option<Wish> {
     ))
 }
 
+/// Finds out whether `low`, the text in small letters, removes one shortcut or
+/// all of them.
 fn removes(low: &str) -> Option<Wish> {
     let rest = [
         "remove",
@@ -441,10 +505,16 @@ fn removes(low: &str) -> Option<Wish> {
     Some(Wish::Remove(key(without_quotes(name))))
 }
 
+// ============================================================================
+// Public API: Rows of the Table
+// ============================================================================
+
+/// Whether this row of the table is a shortcut that still counts.
 pub(super) fn is_a_shortcut(todo: &Todo) -> bool {
     todo.state.is_open() && matches!(todo.repeat, Some(When::Said { .. }))
 }
 
+/// The words of a shortcut, or empty text for any other row.
 pub(super) fn words_of(todo: &Todo) -> &str {
     match &todo.repeat {
         Some(When::Said { words }) => words,
@@ -461,6 +531,8 @@ pub(super) fn line_of(todo: &Todo) -> String {
 /// "Print good morning everyone" as a step: the words are what was asked for,
 /// and they are here already. `knows` tells whether it is an order for
 /// something else, like "show the weather".
+///
+/// Returns those words, or None when the step has to be carried out.
 pub(super) fn words_to_say(step: &str, knows: &dyn Fn(&str) -> bool) -> Option<String> {
     const SAYS: &[&str] = &[
         "answer with",
@@ -533,6 +605,8 @@ pub(super) fn words_to_say(step: &str, knows: &dyn Fn(&str) -> bool) -> Option<S
 }
 
 /// "report.pdf", and not "Hello."
+///
+/// `word` is one word. The part after the last dot has to have 2 to 4 letters.
 fn has_an_ending(word: &str) -> bool {
     let end = word
         .rsplit_once('.')
@@ -541,7 +615,12 @@ fn has_an_ending(word: &str) -> bool {
     (2..=4).contains(&end.len()) && end.chars().all(char::is_alphanumeric)
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 impl Assistant {
+    /// All shortcuts there are. An error while reading gives an empty list.
     pub(super) fn shortcuts(&self) -> Vec<Todo> {
         let all = self.parts.todos.open().unwrap_or_default();
         all.into_iter().filter(is_a_shortcut).collect()
@@ -561,6 +640,8 @@ impl Assistant {
                 || self.knows(text))
     }
 
+    /// Whether `text` means something already, with every word of it. A
+    /// shortcut with these words would cover that up.
     pub(super) fn does_that_in_so_many_words(&self, text: &str) -> bool {
         let apps = (self.parts.apps)();
         let bash = matches!(bash_or_talk::read_here(text, &apps), Read::Bash { .. });
@@ -573,12 +654,17 @@ impl Assistant {
         bash || reading.is_some_and(|r| super::reading::left_anywhere(text, &r).is_empty())
     }
 
+    /// Reads `text` with understand(). Whether a piece of it makes sense is
+    /// asked of all that TalkOS knows.
     pub(super) fn wants_a_shortcut(&self, text: &str) -> Option<Wish> {
         understand(text, &|rest| self.could_be_said(rest))
     }
 
     /// What was typed is one of theirs. While an answer is waited for, it is
     /// that answer instead.
+    ///
+    /// None when no shortcut has these words. The steps run one after the
+    /// other, until one of them asks something.
     pub(super) fn by_shortcut(
         &mut self,
         session: &mut Session,
@@ -600,6 +686,8 @@ impl Assistant {
                 || after("open ") == Some(words.as_str())
         })?;
         session.choices.clear();
+        // While this is set, a step can not start another shortcut. So two that
+        // name each other never run in a circle.
         self.in_a_shortcut = true;
         let steps: Vec<&str> = row.text.split('\n').collect();
         let mut whole: Option<Reply> = None;
@@ -630,6 +718,8 @@ impl Assistant {
         whole
     }
 
+    /// Carries out `wish`. When it was not said what a new one should do, it
+    /// asks for that.
     pub(super) fn do_with_shortcuts(&mut self, session: &mut Session, wish: Wish) -> Reply {
         // "Undo that" is about this now.
         session.just_planned = None;
@@ -665,6 +755,11 @@ impl Assistant {
         }
     }
 
+    /// Saves a shortcut, or changes the one that has these words already.
+    ///
+    /// `words` are what will be typed and `does` is what they stand for. The
+    /// reply comes with an undo, and says so when the words did something else
+    /// before.
     pub(super) fn make_a_shortcut(&mut self, words: &str, does: &str) -> Reply {
         let when = When::Said {
             words: words.to_string(),
@@ -675,6 +770,7 @@ impl Assistant {
             .find(|todo| key(words_of(todo)) == key(words));
         // Only what did something in those very words is covered up.
         let covers = old.is_none() && self.does_that_in_so_many_words(words);
+        // What undo needs: the old row as it was, or the number of the new one.
         let mut back = Back::default();
         let kept = match &old {
             Some(old) => {
@@ -705,6 +801,7 @@ impl Assistant {
             .choice(t!("shortcuts.try_it"), words.to_string())
     }
 
+    /// Removes these shortcuts. The reply comes with an undo.
     pub(super) fn drop_shortcuts(&mut self, which: Vec<Todo>) -> Reply {
         for todo in &which {
             if let Err(e) = self.parts.todos.change(todo.clone(), State::Dropped, "") {
@@ -724,6 +821,8 @@ impl Assistant {
     }
 
     /// With the setups, which are opened by a sentence of their own too.
+    ///
+    /// The first six shortcuts get a button that removes them.
     fn list_shortcuts(&mut self) -> Reply {
         let mut lines: Vec<String> = self.shortcuts_in_words();
         let own = lines.len();
@@ -760,15 +859,21 @@ impl Assistant {
         self.shortcuts().iter().map(row).collect()
     }
 
+    /// A line for each shortcut: the words and what they do.
     pub(super) fn shortcuts_in_words(&self) -> Vec<String> {
         self.shortcuts().iter().map(line_of).collect()
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Runs understand() with a few verbs as all that makes sense.
     fn u(text: &str) -> Option<Wish> {
         let verbs = [
             "open", "list", "show", "play", "close", "print", "sort", "lock", "ls", "mute", "tidy",
@@ -780,6 +885,8 @@ mod tests {
         understand(text, &makes_sense)
     }
 
+    /// Runs all lines of a test file. Returns how many are right, and a line
+    /// about each wrong one.
     fn count(all: &str) -> (usize, Vec<String>) {
         let (mut right, mut wrong) = (0, Vec::new());
         for line in all.lines().filter(|l| !l.starts_with('#')) {
@@ -801,6 +908,8 @@ mod tests {
         (right, wrong)
     }
 
+    /// Proves when a step is only words to say, and when it has to be carried
+    /// out.
     #[test]
     fn words_that_are_the_point_are_said_word_for_word() {
         let knows = |text: &str| text == "say good night to the computer";
@@ -821,6 +930,7 @@ mod tests {
         }
     }
 
+    /// Proves that every sentence in this file is understood.
     #[test]
     fn a_shortcut_is_read_in_any_order() {
         let (_, wrong) = count(include_str!("../../../tests/people/shortcuts.tsv"));
@@ -828,6 +938,8 @@ mod tests {
     }
 
     /// Only the number, so that nobody writes code for these.
+    ///
+    /// At least 18 lines of the file have to be right.
     #[test]
     fn others_make_them_too() {
         let (right, wrong) = count(include_str!("../../../tests/people/shortcuts_unseen.tsv"));
@@ -835,3 +947,5 @@ mod tests {
         assert!(right >= 18, "{right} of {}", right + wrong.len());
     }
 }
+
+// END OF FILE

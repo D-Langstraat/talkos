@@ -1,7 +1,23 @@
+// ============================================================================
+// File: packaging/housekeeping.rules
+// Module: Housekeeping Permission (polkit rule)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
 // Put here by a yes to "take care of this computer". People who may do things
 // as administrator can start and stop these three services without a password,
 // and nothing else, while it is them who has the screen, locked or not.
 // TalkOS removes it when asked to.
+//
+//   - Polkit is the part of Linux that decides whether a program may do
+//     something that needs more rights. It reads rules like this one, which
+//     are written in JavaScript.
+//   - The package only brings this file along in /usr/share/talkos/. It counts
+//     after it was copied to /etc/polkit-1/rules.d/.
+//   - When the function returns nothing, polkit goes on to the next rule, so
+//     everything else is asked for as before.
+// ============================================================================
+
 polkit.addRule(function(action, subject) {
     if (action.id == "org.freedesktop.systemd1.manage-units" &&
         ["talkos-housekeeping.service", "talkos-snaps.service",
@@ -11,3 +27,5 @@ polkit.addRule(function(action, subject) {
         return polkit.Result.YES;
     }
 });
+
+// END OF FILE

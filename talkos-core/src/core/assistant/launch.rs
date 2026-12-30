@@ -1,9 +1,19 @@
-//! Opening apps, files and pages, and seeing that they open.
-//!
-//! A program that starts isn't a window yet, and "it's opening" is worth
-//! nothing when none comes. So where the desktop says which windows there are,
-//! I wait for the new one and bring it to the front. When none comes, I start
-//! the app's own command, and when that fails too, I say so and why.
+// ============================================================================
+// File: talkos-core/src/core/assistant/launch.rs
+// Module: Launching (assistant)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Opens apps, files and pages, and sees that they open.
+//
+//   - Why: a program that starts isn't a window yet, and "it's opening" is
+//     worth nothing when none comes. So where the desktop says which windows
+//     there are, Paco waits for the new one and brings it to the front.
+//   - When none comes, he starts the app's own command, and when that fails
+//     too, he says so and why.
+//   - Limit: a desktop that doesn't tell its windows only shows errors that
+//     come at once.
+// ============================================================================
 
 use super::engine::Assistant;
 use super::everyday;
@@ -25,8 +35,10 @@ use std::time::{Duration, Instant};
 pub(super) const PATIENCE: Duration = Duration::from_secs(20);
 /// Shorter where another way is left to try.
 const FIRST_TRY: Duration = Duration::from_secs(4);
+/// The pause between two looks at the windows.
 const BETWEEN_LOOKS: Duration = Duration::from_millis(120);
 
+/// What was seen after something was started.
 #[derive(Debug, PartialEq)]
 enum Seen {
     /// Its window is there.
@@ -39,10 +51,18 @@ enum Seen {
     Unknown,
 }
 
-/// Where a program that was started leaves its last words, in memory.
+/// The file where a program that was started leaves its last words, in the
+/// folder that lives as long as they are signed in. A second file beside it,
+/// with the ending "exit", gets the code it ended with. Both go when this
+/// value is dropped.
 struct Notes(PathBuf);
 
+// ============================================================================
+// Internal Helpers: Starting a Program
+// ============================================================================
+
 impl Notes {
+    /// Picks a name that no other start uses. The file is not made here.
     fn new() -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let folder = crate::core::paths::runtime_dir();
@@ -50,11 +70,13 @@ impl Notes {
         Self(folder.join(format!("talkos-start-{}-{number}", std::process::id())))
     }
 
+    /// Returns the code the program ended with, or None while it still runs.
     fn ended(&self) -> Option<i32> {
         let text = std::fs::read_to_string(self.0.with_extension("exit")).ok()?;
         text.trim().parse().ok()
     }
 
+    /// Returns what the program said, without space around it.
     fn words(&self) -> String {
         std::fs::read_to_string(&self.0)
             .unwrap_or_default()
@@ -64,15 +86,20 @@ impl Notes {
 }
 
 impl Drop for Notes {
+    /// Deletes both files. Rust calls this by itself when the value is no
+    /// longer used.
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
         let _ = std::fs::remove_file(self.0.with_extension("exit"));
     }
 }
 
-/// Its own place among the user's programs, as the desktop gives each app. So
-/// it neither goes when TalkOS restarts nor stays behind after a log out.
-/// `as_it_is` keeps a `${name}` in the command for Bash to read.
+/// Returns the words before a command that give a program its own place among
+/// the user's programs, as the desktop gives each app. So it neither goes when
+/// TalkOS restarts nor stays behind after a log out.
+///
+/// `id` is the name of the app, and signs that such a name can't have become
+/// "_". `as_it_is` keeps a `${name}` in the command for Bash to read.
 fn in_its_own_scope(id: &str, as_it_is: &str) -> String {
     let id: String = id
         .chars()
@@ -84,8 +111,13 @@ fn in_its_own_scope(id: &str, as_it_is: &str) -> String {
     format!("systemd-run --user --scope --quiet --collect{as_it_is} --slice=app.slice --unit=app-talkos-{id}-$$.scope --")
 }
 
-/// Start a program, and note how it ends and what it said by then.
+/// Returns a command that starts a program by itself, and notes how it ends and
+/// what it said by then in the file `notes`.
 fn noted(scope: &str, command: &str, notes: &Path) -> String {
+    // "$0" is the file for the notes. The first 4000 bytes are kept, and the
+    // rest is read and thrown away, so that the program never waits for a
+    // reader. The code is only written while the file is there, so nothing is
+    // left behind once nobody waits any more.
     let script = format!(
         "{command} > >(head -c 4000 > \"$0\"; cat > /dev/null) 2>&1; s=$?; \
          [ -e \"$0\" ] && echo $s > \"$0.exit\""
@@ -97,13 +129,18 @@ fn noted(scope: &str, command: &str, notes: &Path) -> String {
     )
 }
 
+// ============================================================================
+// Integration Points: The Assistant
+// ============================================================================
+
 impl Assistant {
-    /// Open an application.
+    /// Opens an application and returns how it went.
     pub(super) fn launch_app(&mut self, app: &App) -> Reply {
         self.open_it(&app.name, Some(app), None)
     }
 
-    /// Open a file, folder or address in its usual program.
+    /// Opens a file, folder or address in its usual program. `name` is what it is
+    /// called in the answer.
     pub(super) fn launch_target(&mut self, name: &str, target: &str) -> Reply {
         if target.starts_with('/') {
             self.at_hand.note(Path::new(target));
@@ -114,7 +151,7 @@ impl Assistant {
         self.open_it(name, None, Some(target))
     }
 
-    /// Run a command that opens something of its own.
+    /// Runs a command that opens something of its own.
     pub(super) fn launch(&mut self, name: &str, command: &str) -> Reply {
         let before = self.window_list();
         let started = Instant::now();
@@ -127,8 +164,8 @@ impl Assistant {
         self.say_how(name, command, &seen, started)
     }
 
-    /// Open a page of the desktop's settings. Says whether it is to be seen
-    /// yet, or what went wrong.
+    /// Opens a page of the desktop's settings. Returns whether it is to be seen
+    /// yet, or the answer that says what went wrong.
     pub(super) fn bring_up(&mut self, name: &str, command: &str) -> Result<bool, Box<Reply>> {
         let before = self.window_list();
         let started = Instant::now();
@@ -148,7 +185,11 @@ impl Assistant {
         }
     }
 
-    /// Run a command where it can draw, in a terminal window of its own.
+    /// Runs a command where it can draw: in a terminal window of its own, or in
+    /// our window, when they asked from there and the settings allow it.
+    ///
+    /// `agreed` says that they saw the command and what it does to a folder, and
+    /// said yes.
     pub(super) fn launch_in_a_terminal(
         &mut self,
         program: &str,
@@ -157,7 +198,8 @@ impl Assistant {
         agreed: bool,
         in_the_window: bool,
     ) -> Reply {
-        // In there nothing of mine looks at it any more.
+        // In there nothing of ours looks at it any more, so the last check comes
+        // before it starts.
         let home = self.parts.home.clone();
         let checked = match door::check(command, folder, &home, agreed) {
             Ok(checked) => checked,
@@ -189,7 +231,7 @@ impl Assistant {
         }
     }
 
-    /// A terminal with something at its prompt. Nothing runs there yet.
+    /// Opens a terminal with something at its prompt. Nothing runs there yet.
     pub(super) fn launch_with_text(&mut self, line: &str) -> Reply {
         let name = t!("launch.the_terminal");
         let before = self.window_list();
@@ -204,12 +246,12 @@ impl Assistant {
         }
     }
 
-    /// Open an address in this browser.
+    /// Opens an address in this browser.
     pub(super) fn launch_in(&mut self, name: &str, app: &App, address: &str) -> Reply {
         self.open_it(name, Some(app), Some(address))
     }
 
-    /// The app's own command, with what it opens already in it.
+    /// Starts an app with its own command, with what it opens already in it.
     pub(super) fn launch_own(&mut self, name: &str, app: &App, command: &str) -> Reply {
         let before = self.window_list();
         let started = Instant::now();
@@ -217,6 +259,8 @@ impl Assistant {
         self.say_how(name, command, &seen, started)
     }
 
+    /// Opens an app, something in its usual program, or something in a certain
+    /// app. At least one of `app` and `target` is there.
     fn open_it(&mut self, name: &str, app: Option<&App>, target: Option<&str>) -> Reply {
         let before = self.window_list();
         let started = Instant::now();
@@ -281,7 +325,8 @@ impl Assistant {
         self.say_how(name, &command, &seen, started)
     }
 
-    /// Start a program of its own and see what comes of it.
+    /// Starts a program of its own and returns what came of it. `before` are the
+    /// windows that were open, and `patience` is how long to wait for a new one.
     fn start(
         &mut self,
         id: &str,
@@ -300,7 +345,8 @@ impl Assistant {
         self.wait_for(before, app, Some(&notes), patience)
     }
 
-    /// The words that give a program a place of its own, where that works.
+    /// Returns the words that give a program a place of its own, or an empty text
+    /// where that doesn't work. This is tried once and then remembered.
     fn scope(&mut self, id: &str) -> String {
         const AS_IT_IS: &str = " --expand-environment=no";
         let works = *self.scopes.get_or_insert_with(|| {
@@ -321,7 +367,7 @@ impl Assistant {
         works.map_or(String::new(), |option| in_its_own_scope(id, option))
     }
 
-    /// The open windows, or `None` where the desktop doesn't tell.
+    /// Returns the open windows, or None where the desktop doesn't tell.
     fn window_list(&self) -> Option<Vec<Window>> {
         if !self.parts.desktop.has_preferences() {
             return None;
@@ -331,6 +377,9 @@ impl Assistant {
             .then(|| windows::read_windows(&outcome.stdout))
     }
 
+    /// Waits until a window comes, the program fails or the time is over, and
+    /// returns which of these it was. A new window is brought to the front,
+    /// unless it goes to another desktop.
     fn wait_for(
         &self,
         before: Option<&[Window]>,
@@ -366,6 +415,9 @@ impl Assistant {
                     .find(|old| old.id == w.id)
                     .is_none_or(|old| app.is_none() && old.title != w.title)
             });
+            // An app that was open already may show what was asked for in its
+            // old window. That only counts once the start is over, or after a
+            // quarter of the time, so that a new window goes first.
             let was_open = app.and_then(|app| now.iter().find(|w| w.app == app.name));
             // An app with one window for everything hands over to that one.
             let handed_over =
@@ -384,6 +436,7 @@ impl Assistant {
         }
     }
 
+    /// Returns whether a program of this app runs for this user.
     fn is_running(&self, app: &App) -> bool {
         let mut letters = app.program.chars();
         let Some(first) = letters.next() else {
@@ -395,7 +448,8 @@ impl Assistant {
             .success()
     }
 
-    /// What the desktop opens a file, folder or address with.
+    /// Returns the app that the desktop opens a file, folder or address with, or
+    /// None when it has none.
     pub(super) fn usual_app_for(&self, target: &str) -> Option<App> {
         let kind = match target.split_once(':') {
             _ if Path::new(target).is_dir() => "inode/directory".to_string(),
@@ -427,6 +481,8 @@ impl Assistant {
             .or_else(|| self.app_for_kind(like?))
     }
 
+    /// Returns the app for a kind of file, such as "text/plain". The first line
+    /// of what `gio mime` prints ends with its name.
     fn app_for_kind(&self, kind: &str) -> Option<App> {
         let answer = self.look_up(&format!("LC_ALL=C gio mime {}", quote(kind)));
         let id = answer
@@ -440,7 +496,7 @@ impl Assistant {
         (self.parts.apps)().into_iter().find(|app| app.id == id)
     }
 
-    /// Say what really came of it, and note it down.
+    /// Returns an answer that says what really came of it, and notes it down.
     fn say_how(&mut self, name: &str, command: &str, seen: &Seen, started: Instant) -> Reply {
         let place = std::mem::take(&mut self.opens_in);
         let took = started.elapsed().as_millis();
@@ -499,13 +555,18 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Internal Helpers: Saying How It Went
+// ============================================================================
+
+/// Turns a command that failed into what was seen.
 fn failed(outcome: &Outcome) -> Seen {
     Seen::Failed(
         outcome.exit_code.unwrap_or(-1),
         outcome.stderr.trim().to_string(),
     )
 }
-/// Every word of the name was said.
+/// Returns whether every word of the name was said, small words aside.
 fn names_it(asked: &str, name: &str) -> bool {
     let words = |text: &str| -> Vec<String> {
         text.to_lowercase()
@@ -517,3 +578,5 @@ fn names_it(asked: &str, name: &str) -> bool {
     let asked = words(asked);
     words(name).iter().all(|word| asked.contains(word))
 }
+
+// END OF FILE

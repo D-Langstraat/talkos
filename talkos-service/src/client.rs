@@ -1,4 +1,24 @@
-//! Talking to the assistant from a terminal or a window.
+// ============================================================================
+// File: talkos-service/src/client.rs
+// Module: Client (line to the service)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Talking to the assistant from a terminal or a window.
+//
+// The assistant lives in the service, talkosd. The programs that people see
+// are only clients: they send one line of JSON over a Unix socket and read
+// lines of JSON back (protocol.rs). This file hides that behind functions.
+//
+//   - Without a service: `open` falls back to an assistant inside this process
+//     (`Client::Own`), so TalkOS works there too.
+//   - One line, one answer: a line that waits for an answer can not carry
+//     anything else. So stopping, answering a question and typing each use a
+//     connection of their own.
+//   - After a restart of the service a client connects again by itself. Three
+//     errors tell the caller what became of the words: `Updated`,
+//     `PrivateOver` and `NeverHeard`.
+// ============================================================================
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -21,6 +41,10 @@ use crate::protocol::{FromService, OnPlayer, OnTimer, ToService};
 use talkos_core::core::desktop::players::OnAir;
 use talkos_core::core::timers::Timer;
 
+// ============================================================================
+// Public API: The Client and What It Tells
+// ============================================================================
+
 /// A line to the assistant: the running service, or one of our own when the
 /// service isn't there.
 pub enum Client {
@@ -30,6 +54,8 @@ pub enum Client {
         socket: PathBuf,
         cwd: Option<PathBuf>,
         /// The chat was a private one, the last time that was known.
+        /// Needed after a restart of the service, to tell that a private chat
+        /// is gone.
         private: bool,
     },
     Own(Box<(Assistant, Session)>),
@@ -55,7 +81,9 @@ pub struct Now {
 }
 
 impl Now {
-    /// The same for this process, when it does the work itself.
+    /// The same for this process, when it does the work itself. Only the
+    /// running command and its question are known here, and the rest stays
+    /// empty.
     pub fn here() -> Self {
         Self {
             job: runner::live().map(|live| Going {
@@ -78,12 +106,18 @@ impl Now {
     }
 }
 
+// ============================================================================
+// Public API: Errors the Caller Can Tell Apart
+// ============================================================================
+
 /// The service was updated while this program was still running, so the two no
 /// longer speak the same language.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Updated;
 
 impl Updated {
+    /// Whether `error` means this. An answer that can not be read counts as
+    /// well, because that is what another version sounds like.
     pub fn is(error: &std::io::Error) -> bool {
         error
             .get_ref()
@@ -92,6 +126,7 @@ impl Updated {
 }
 
 impl std::fmt::Display for Updated {
+    /// Writes the text that a person may see.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("I was just updated, and this is still the version from before")
     }
@@ -105,6 +140,7 @@ impl std::error::Error for Updated {}
 pub struct PrivateOver;
 
 impl PrivateOver {
+    /// Whether `error` means this.
     pub fn is(error: &std::io::Error) -> bool {
         error
             .get_ref()
@@ -113,6 +149,7 @@ impl PrivateOver {
 }
 
 impl std::fmt::Display for PrivateOver {
+    /// Writes the text that a person may see.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(
             "I was restarted, so the private chat is gone. I didn't send what you just typed, \
@@ -124,17 +161,21 @@ impl std::fmt::Display for PrivateOver {
 impl std::error::Error for PrivateOver {}
 
 /// It never reached the service, so asking once more does nothing twice.
+///
+/// It holds the error that was the reason.
 #[derive(Debug)]
 pub struct NeverHeard(std::io::Error);
 
 impl NeverHeard {
+    /// Whether `error` means this.
     pub fn is(error: &std::io::Error) -> bool {
         error
             .get_ref()
             .is_some_and(|inner| inner.is::<NeverHeard>())
     }
 
-    /// Those two say more than this one, and stay what they are.
+    /// Wraps `error` into this one. `Updated` and `PrivateOver` say more than
+    /// this one does, and stay what they are.
     fn of(error: std::io::Error) -> std::io::Error {
         match Updated::is(&error) || PrivateOver::is(&error) {
             true => error,
@@ -144,6 +185,7 @@ impl NeverHeard {
 }
 
 impl std::fmt::Display for NeverHeard {
+    /// Writes the text of the error inside.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(f)
     }
@@ -151,6 +193,7 @@ impl std::fmt::Display for NeverHeard {
 
 impl std::error::Error for NeverHeard {}
 
+/// What the service says when a client connects.
 #[derive(Debug)]
 pub struct Welcome {
     pub greeting: String,
@@ -165,8 +208,15 @@ pub struct Welcome {
     pub more: bool,
 }
 
+// ============================================================================
+// Initialization: Connecting
+// ============================================================================
+
 /// Start the service of this person, when it isn't running. Everything works
 /// without it, except for what happens by itself.
+///
+/// Returns true if it was started. A program with a socket or a data folder of
+/// its own, like a test, never starts the real service.
 fn wake() -> bool {
     let one_of_its_own = ["TALKOS_SOCKET", "TALKOS_DATA_DIR"]
         .iter()
@@ -184,10 +234,15 @@ fn wake() -> bool {
 
 impl Client {
     /// Connect to the service at `socket`, and show what it says.
+    ///
+    /// The error is `PermissionDenied` when the service does not want to hear
+    /// from this program.
     pub fn connect(socket: &Path, cwd: Option<PathBuf>) -> std::io::Result<(Self, Welcome)> {
         Self::greet(socket, cwd, false)
     }
 
+    /// Connects once, without waiting, and says hello. With `in_passing` the
+    /// hello asks for no greeting, because nobody would see it.
     fn greet(
         socket: &Path,
         cwd: Option<PathBuf>,
@@ -195,6 +250,8 @@ impl Client {
     ) -> std::io::Result<(Self, Welcome)> {
         let stream = UnixStream::connect(socket)?;
         let mut client = Client::Service {
+            // `try_clone` gives a second handle for the same connection, one
+            // to read from and one to write to.
             reader: BufReader::new(stream.try_clone()?),
             writer: stream,
             socket: socket.to_path_buf(),
@@ -234,12 +291,17 @@ impl Client {
 
     /// Connect to the service, waiting a moment for it to come up, and fall
     /// back to an assistant inside this process.
+    ///
+    /// The error is a text for the person.
     pub fn open(socket: &Path, cwd: Option<PathBuf>) -> Result<(Self, Welcome), String> {
         Self::open_as(socket, cwd, false)
     }
 
     /// Finds the service again after it went away. The work is never done in
     /// this process instead: the other one may only be slow to start.
+    ///
+    /// It tries for about half a minute, and gives up at once if the service
+    /// was updated or says no.
     pub fn come_back(socket: &Path, cwd: Option<PathBuf>) -> std::io::Result<(Self, Welcome)> {
         let mut last = std::io::Error::other("not connected");
         for attempt in 0..300 {
@@ -263,10 +325,15 @@ impl Client {
     }
 
     /// For one thing only. The hello is empty, because nobody sees it.
+    ///
+    /// For the rest it is like `open`.
     pub fn open_in_passing(socket: &Path, cwd: Option<PathBuf>) -> Result<Self, String> {
         Self::open_as(socket, cwd, true).map(|(client, _)| client)
     }
 
+    /// Does the work for `open` and `open_in_passing`: first the service that
+    /// is there, then one that is started for this, then an assistant of our
+    /// own.
     fn open_as(
         socket: &Path,
         cwd: Option<PathBuf>,
@@ -285,6 +352,8 @@ impl Client {
                 }
                 Err(_) => {}
             }
+            // No socket means that nothing is listening, so there is nothing
+            // to wait for.
             if !socket.exists() {
                 break;
             }
@@ -319,6 +388,10 @@ impl Client {
         Ok((Client::Own(Box::new((assistant, session))), welcome))
     }
 
+    // ============================================================================
+    // Public API: Over a Line of Its Own
+    // ============================================================================
+
     /// A line only for [`Client::typing`]. It says no hello, which would wait
     /// for the assistant.
     pub fn for_typing(socket: &Path) -> std::io::Result<Self> {
@@ -343,6 +416,8 @@ impl Client {
     }
 
     /// Commands that ran before and fit these words, the newest first.
+    ///
+    /// `counts_to_24` says how the times beside them are written.
     pub fn earlier(&mut self, text: &str, counts_to_24: bool) -> std::io::Result<Matches> {
         self.send(&ToService::Earlier(text.to_string(), counts_to_24))?;
         match self.receive()? {
@@ -401,6 +476,8 @@ impl Client {
 
     /// Stop what is running. Goes over a line of its own, because the usual
     /// one is waiting for the answer.
+    ///
+    /// What runs in this process is stopped too.
     pub fn stop(socket: &Path) {
         runner::stop();
         if let Ok(mut stream) = UnixStream::connect(socket) {
@@ -443,6 +520,10 @@ impl Client {
     }
 
     /// Bring a running command what it asked for. Over a line of its own too.
+    ///
+    /// `id` is the number of the question, and `text` is wiped from memory
+    /// after it was sent. If this process itself asked, nothing is sent at
+    /// all.
     pub fn answer(socket: &Path, id: u64, text: &Secret) {
         if answers::answer(id, text) {
             return;
@@ -459,6 +540,13 @@ impl Client {
         }
     }
 
+    // ============================================================================
+    // Public API: Saying Something
+    // ============================================================================
+
+    /// Says something to the assistant and waits for the answer. `on_progress`
+    /// is called for each piece of news on the way. Returns the answer, and
+    /// how things are after it.
     pub fn say(
         &mut self,
         text: &str,
@@ -487,6 +575,8 @@ impl Client {
     }
 
     /// Something was let go over the window or the taco.
+    ///
+    /// `files` are their paths.
     pub fn is_here(
         &mut self,
         files: Vec<String>,
@@ -501,6 +591,8 @@ impl Client {
     }
 
     /// Something said with pictures beside it.
+    ///
+    /// `pictures` are their paths.
     pub fn say_with(
         &mut self,
         pictures: Vec<String>,
@@ -532,6 +624,8 @@ impl Client {
     }
 
     /// Picked in the menu, which is the same as saying it, outside the chat.
+    ///
+    /// `say` are the words that belong to what was picked.
     pub fn pick(&mut self, say: &str) -> std::io::Result<(Reply, Status)> {
         if let Client::Own(own) = self {
             let (assistant, session) = own.as_mut();
@@ -542,6 +636,8 @@ impl Client {
     }
 
     /// Typed into the line of the menu.
+    ///
+    /// `here` says what the menu was showing.
     pub fn ask_there(&mut self, here: Here, text: &str) -> std::io::Result<(Reply, Status)> {
         if let Client::Own(own) = self {
             let (assistant, session) = own.as_mut();
@@ -552,6 +648,8 @@ impl Client {
     }
 
     /// What was typed into the hidden box that a reply asked for.
+    ///
+    /// It is wiped from memory after it was sent.
     pub fn secret(
         &mut self,
         secret: Secret,
@@ -565,6 +663,13 @@ impl Client {
         self.wait_for_answer(ToService::Secret(secret), on_progress)
     }
 
+    // ============================================================================
+    // Internal Helpers
+    // ============================================================================
+
+    /// Sends a message and reads until the answer to it is there. Progress
+    /// goes to `on_progress`, and a status on the way is kept and returned
+    /// with the answer.
     fn wait_for_answer(
         &mut self,
         message: ToService,
@@ -587,6 +692,8 @@ impl Client {
                     }
                 }
                 FromService::Reply(reply) => return Ok((*reply, now)),
+                // None of these is an answer to what was sent here, so they
+                // are passed over.
                 FromService::Hello { .. }
                 | FromService::Matches(_)
                 | FromService::Menu(_)
@@ -597,6 +704,7 @@ impl Client {
         }
     }
 
+    /// Returns the same client with a note whether its chat is a private one.
     fn in_private(mut self, is: bool) -> Self {
         if let Client::Service { private, .. } = &mut self {
             *private = is;
@@ -604,7 +712,12 @@ impl Client {
         self
     }
 
-    /// Wait a few seconds for a service that is on its way back.
+    /// Waits a few seconds for a service that is on its way back, and connects
+    /// to it.
+    ///
+    /// The error is `Updated` if another version came back, and `PrivateOver`
+    /// if a private chat was lost with the old one. In that case the new
+    /// connection is kept, so that the next message goes through.
     fn reconnect(&mut self) -> std::io::Result<()> {
         let Client::Service {
             socket,
@@ -615,6 +728,8 @@ impl Client {
         else {
             return Ok(());
         };
+        // Copies, because `self` is written to below while these are still
+        // needed.
         let (socket, cwd, was_private) = (socket.clone(), cwd.clone(), *private);
         let mut last = std::io::Error::other("not connected");
         for _ in 0..50 {
@@ -638,6 +753,8 @@ impl Client {
         Err(last)
     }
 
+    /// Sends one message as one line of JSON. Without a connection, for an
+    /// assistant of our own, it does nothing.
     fn send(&mut self, message: &ToService) -> std::io::Result<()> {
         let Client::Service { writer, .. } = self else {
             return Ok(());
@@ -645,12 +762,17 @@ impl Client {
         let mut line = serde_json::to_string(message)?;
         line.push('\n');
         let sent = writer.write_all(line.as_bytes());
+        // The line holds the password in plain text, so it does not stay in
+        // memory.
         if matches!(message, ToService::Secret(_) | ToService::Answer { .. }) {
             wipe(&mut line);
         }
         sent
     }
 
+    /// Waits for one line and reads it as a message. A closed connection gives
+    /// `UnexpectedEof`, and a line that is no message gives an error of its
+    /// own.
     fn receive(&mut self) -> std::io::Result<FromService> {
         let Client::Service { reader, .. } = self else {
             return Err(std::io::Error::other("not connected"));
@@ -662,3 +784,5 @@ impl Client {
         Ok(serde_json::from_str(&line)?)
     }
 }
+
+// END OF FILE

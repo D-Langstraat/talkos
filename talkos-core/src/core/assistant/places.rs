@@ -1,22 +1,41 @@
-//! Places that have a window of their own: the trash, recent and starred files,
-//! the network and the usual folders.
-//!
-//! The verb decides. "Open the trash" opens it, also when it is empty, and
-//! only a question about it gets an answer.
+// ============================================================================
+// File: talkos-core/src/core/assistant/places.rs
+// Module: Places (trash, recent files, network, folders)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Hears wishes about places that have a window of their own: the trash,
+// recent and starred files, the network and the usual folders.
+//
+//   - The verb decides: "open the trash" opens it, also when it is empty, and
+//     only a question about it gets an answer in the chat.
+//   - How it fits: the engine calls understand(). It opens a place with
+//     open_place() from here. Showing and emptying the trash is other code.
+//   - Careful by design: one word that is not known here, and the sentence is
+//     left to others. "Open garbage collection in java" is no trash can.
+//   - Limit: only English sentences are understood.
+// ============================================================================
 
 use super::browser::without_politeness;
 use super::engine::Assistant;
 use super::reply::Reply;
 
+// ============================================================================
+// Public API
+// ============================================================================
+
+/// A place that the file manager can show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Place {
     Trash,
     Recent,
     Starred,
     Network,
+    /// One of the usual folders, by the name that names.rs has for it.
     Folder(&'static str),
 }
 
+/// What the user wants with such a place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Wish {
     Open(Place),
@@ -27,6 +46,8 @@ pub(super) enum Wish {
 }
 
 /// Longer names first where one is in the other.
+///
+/// The first one that is found wins.
 const NAMES: &[(&str, Place)] = &[
     ("trash can", Place::Trash),
     ("trash bin", Place::Trash),
@@ -65,6 +86,8 @@ const NAMES: &[(&str, Place)] = &[
     ("computers on the network", Place::Network),
 ];
 
+/// Verbs that ask for a window. A few come in pairs with a small word: "bring
+/// up", "go to".
 const OPENS: &[&str] = &[
     "open", "opens", "launch", "bring", "pull", "go", "take", "start", "load", "pop", "view",
     "show", "see", "look", "give", "display", "reopen",
@@ -119,6 +142,7 @@ const SMALL: &[&str] = &[
     "id",
     "i'd",
 ];
+/// Words of a question. With one of these, nothing is opened.
 const ASKS: &[&str] = &[
     "what",
     "what's",
@@ -140,10 +164,14 @@ const ASKS: &[&str] = &[
     "count",
     "many",
 ];
+/// Verbs for emptying the trash. They count only as the first word that is
+/// left.
 const EMPTIES: &[&str] = &["empty", "clear", "clean", "purge", "flush"];
+/// What somebody did to a file that is gone now.
 const WENT: &[&str] = &[
     "deleted", "delete", "threw", "throw", "thrown", "trashed", "erased", "removed", "binned",
 ];
+/// Words that show that it was not on purpose, or that the file is wanted back.
 const REGRETS: &[&str] = &[
     "back",
     "accident",
@@ -159,6 +187,9 @@ const REGRETS: &[&str] = &[
     "unintentionally",
 ];
 
+/// Finds out what the user wants with the trash or another place.
+///
+/// `text` is what was typed. None means that it is about something else.
 pub(super) fn understand(text: &str) -> Option<Wish> {
     let low = text.trim().to_lowercase().replace('\u{2019}', "'");
     let low = without_politeness(low.trim_end_matches(['.', '!', '?', ' ']));
@@ -181,6 +212,8 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         "stuff",
         "document",
     ]);
+    // A dot looks like the name of a file, and then it is known which one went.
+    // That is a job for other code.
     if mine && unnamed && has(REGRETS) && !low.contains('.') {
         return Some(Wish::LostAFile);
     }
@@ -188,6 +221,8 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         return Some(Wish::WhatIsInTheTrash);
     }
 
+    // "The files I used recently" becomes "files used recently", which is a
+    // name in the list. Politeness and commas are already gone.
     let told = low
         .replace(" i used ", " used ")
         .replace(" i opened ", " opened ");
@@ -204,6 +239,8 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         if EMPTIES.contains(&first) && only(&[EMPTIES, &["out"]]) {
             return Some(Wish::EmptyTheTrash);
         }
+        // "What is in the trash" has "in" before the place. "Put it in the
+        // trash" is an order for a file and not a question.
         let inside = at > 1 && words[..at].contains(&"in") && !words.contains(&"put");
         let asks = has(ASKS) && !(rest.len() == 1 && rest[0] == "is");
         if asks && (inside || has(EMPTIES) || has(&["contents", "content", "full"])) {
@@ -227,6 +264,12 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     opens.then_some(Wish::Open(place))
 }
 
+// ============================================================================
+// Internal Helpers
+// ============================================================================
+
+/// Finds the first known place in `words`. Returns it with the position where
+/// its name starts and the position behind its end, or None.
 fn place_in(words: &[&str]) -> Option<(Place, usize, usize)> {
     for (name, place) in NAMES {
         let name: Vec<&str> = name.split(' ').collect();
@@ -239,14 +282,24 @@ fn place_in(words: &[&str]) -> Option<(Place, usize, usize)> {
     let at = words
         .windows(2)
         .position(|two| matches!(two[1], "folder" | "directory" | "window"))?;
+    // A word of three letters or less is too short to tell which folder it
+    // means.
     let folder = super::names::folder_named(words[at]).filter(|_| words[at].len() > 3)?;
     Some((Place::Folder(folder), at, at + 2))
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 impl Assistant {
+    /// Opens the window of `place` and returns the reply. None when it is a
+    /// folder that this computer does not have.
     pub(super) fn open_place(&mut self, place: Place) -> Option<Reply> {
         let (name, target) = match place {
             Place::Folder(folder) => return self.open_named_folder(folder),
+            // Addresses like "trash:///" are understood by the file manager of
+            // Ubuntu.
             Place::Trash => ("the trash", "trash:///"),
             Place::Recent => ("your recent files", "recent:///"),
             Place::Starred => ("your starred files", "starred:///"),
@@ -256,10 +309,16 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Proves that the verb decides between opening, asking and emptying, and
+    /// that sentences about other things are left alone.
     #[test]
     fn the_verb_decides() {
         for (said, wish) in [
@@ -284,3 +343,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

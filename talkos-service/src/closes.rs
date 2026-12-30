@@ -1,9 +1,20 @@
-//! What a password opened is closed when the screen is locked, when the
-//! computer goes to sleep, and when somebody else sits down at it.
-//!
-//! The part of the system that knows about all of it says so. It is only
-//! listened to while something is open. When it can't be heard, nothing stays
-//! open.
+// ============================================================================
+// File: talkos-service/src/closes.rs
+// Module: Closing What a Password Opened
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// What a password opened is closed when the screen is locked, when the
+// computer goes to sleep, and when somebody else sits down at it.
+//
+//   - How it knows: logind, the part of the system that knows about all of
+//     this, says so on the system bus. `gdbus monitor` prints what it says,
+//     and a thread here reads that line by line.
+//   - When it listens: only while something is open.
+//   - When in doubt, close: if it can not be heard, nothing stays open.
+//   - The open sessions themselves are kept in talkos_core's `one_job`. The
+//     service hands it `looks_out` when it starts.
+// ============================================================================
 
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
@@ -12,11 +23,17 @@ use std::time::Duration;
 
 use talkos_core::core::exec::one_job;
 
+/// The `gdbus` that is running for us, or None while nothing is open.
 static LISTENS: Mutex<Option<Child>> = Mutex::new(None);
+/// How often it is checked whether anything is still open.
 const LOOKS_AGAIN: Duration = Duration::from_secs(20);
 
 /// Whether this line tells of a moment after which nobody may sit here.
+///
+/// `line` is one line as `gdbus monitor` prints it.
 fn is_time(line: &str) -> bool {
+    // The spaces go first, because they are not the same in every kind of
+    // line.
     let line = line.replace(' ', "");
     [
         "'LockedHint':<true>",
@@ -30,19 +47,27 @@ fn is_time(line: &str) -> bool {
     .any(|says| line.contains(says))
 }
 
-/// Other programs of this account can't look into a process that isn't
-/// theirs. Where that is switched off, nothing is left open.
+/// Whether Linux keeps the programs of this account from looking into each
+/// other's memory.
+///
+/// The number is a setting of the kernel, and 0 means that they may. Then, or
+/// when it can not be read, the answer is false and nothing is left open.
 fn nobody_looks_in() -> bool {
     std::fs::read_to_string("/proc/sys/kernel/yama/ptrace_scope")
         .is_ok_and(|scope| scope.trim().parse::<u8>().is_ok_and(|scope| scope > 0))
 }
 
-/// Listen from now on, for as long as something is open.
+/// Starts to listen, for as long as something is open.
+///
+/// Returns true if it listens now, also when it did before. False means that
+/// the caller must not leave anything open. It can take up to three seconds,
+/// because it waits until `gdbus` says that it is connected.
 pub fn looks_out() -> bool {
     if !nobody_looks_in() {
         return false;
     }
     let mut listens = LISTENS.lock().unwrap_or_else(PoisonError::into_inner);
+    // `try_wait` gives Ok(None) for a program that is still running.
     let there = listens.as_mut().map(Child::try_wait);
     if matches!(there, Some(Ok(None))) {
         return true;
@@ -83,6 +108,8 @@ pub fn looks_out() -> bool {
     true
 }
 
+/// Runs in a thread of its own and stops `gdbus` once nothing is open any
+/// more. That also ends the thread that reads its lines.
 fn until_nothing_is_open() {
     loop {
         std::thread::sleep(LOOKS_AGAIN);
@@ -97,10 +124,16 @@ fn until_nothing_is_open() {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::is_time;
 
+    /// Locking and going to sleep count, and unlocking, waking up and the
+    /// first line of `gdbus` do not.
     #[test]
     fn it_ends_when_nobody_may_sit_here() {
         for line in [
@@ -119,3 +152,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

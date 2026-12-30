@@ -1,8 +1,20 @@
-//! Numbers the way this person writes them: 13,000 here is 13.000 somewhere
-//! else. It goes by the region that is set on this computer.
+// ============================================================================
+// File: talkos-core/src/core/numbers.rs
+// Module: Number Format
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Writes and reads numbers the way this user writes them: 13,000 here is
+// 13.000 somewhere else.
+//
+//   - It goes by the region that is set on this computer. The program `locale`
+//     is asked for it once.
+//   - Used by: the calculator, to read what was typed and to show the result.
+// ============================================================================
 
 use std::sync::OnceLock;
 
+/// The two marks that numbers are written with here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Marks {
     /// Between the thousands.
@@ -30,6 +42,8 @@ impl Marks {
         }
     }
 
+    /// Returns the marks of this computer. The first call asks `locale`, and
+    /// the answer is kept. Without that program it is as in English.
     pub fn here() -> &'static Self {
         static HERE: OnceLock<Marks> = OnceLock::new();
         HERE.get_or_init(|| {
@@ -43,7 +57,12 @@ impl Marks {
     }
 
     /// Up to six places behind the point, and none that say nothing.
+    ///
+    /// `value` is written with the marks for thousands and decimals: 1234.5 is
+    /// "1,234.5".
     pub fn write(&self, value: f64) -> String {
+        // `abs` takes the minus sign off, so that only digits are grouped
+        // below. It comes back at the end.
         let plain = format!("{}", ((value * 1e6).round() / 1e6).abs());
         let (whole, places) = plain.split_once('.').unwrap_or((&plain, ""));
         let mut out = String::new();
@@ -65,6 +84,9 @@ impl Marks {
     }
 
     /// "1000+12000" to be read: "1,000 + 12,000".
+    ///
+    /// The signs for "times" and "divided by" become the ones that people write
+    /// by hand. What is no number and no sign is copied.
     pub fn write_sum(&self, sum: &str) -> String {
         let mut out = String::new();
         let sum = sum.replace("*0.01*", "% of ");
@@ -111,8 +133,10 @@ impl Marks {
         out
     }
 
-    /// "13,000" for a calculator: 13000. Anything that isn't only a number
-    /// stays as it is.
+    /// Turns "13,000" into "13000", as a calculator reads it.
+    ///
+    /// Returns `None` for anything that is not only a number. A mark for thousands
+    /// needs groups of three digits behind it, so "1,2,3" is no number here.
     pub fn plain(&self, text: &str) -> Option<String> {
         let bare = text.trim();
         let digits = bare.strip_prefix('-').unwrap_or(bare);
@@ -136,6 +160,8 @@ impl Marks {
     }
 
     /// The numbers in what someone typed, as a calculator reads them.
+    ///
+    /// Everything else in the text stays as it is.
     pub fn as_typed(&self, text: &str) -> String {
         let words = text.split(' ');
         words
@@ -149,6 +175,8 @@ impl Marks {
 mod tests {
     use super::*;
 
+    /// Numbers and sums are written and read right for two regions, and what
+    /// only looks like a number is not taken for one.
     #[test]
     fn numbers_look_the_way_they_do_there() {
         let here = Marks::read(",\n.\n");
@@ -187,3 +215,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

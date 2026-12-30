@@ -1,16 +1,34 @@
-//! How a vector lies in the database.
-//!
-//! One made of words has a few dozen numbers and thousands of zeros. Written
-//! out it takes 16 KB for a line of talk, and all of that is read for every
-//! question. So the zeros are left out where that is shorter.
+// ============================================================================
+// File: talkos-core/src/core/semantic_search/packed.rs
+// Module: Packed Vectors (storage)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// How a vector lies in the database.
+//
+// One made of words has a few dozen numbers and thousands of zeros. Written out
+// it takes 16 KB for a line of talk, and all of that is read for every question.
+// So the zeros are left out where that is shorter.
+//
+// There are two forms, and which one it is can be seen from the bytes:
+//   - whole: every number, four bytes each
+//   - short: a mark, how long the vector is, and then the place (two bytes) and
+//     the number (four bytes) of each that is not zero
+//
+// All numbers are little-endian, so a database can move to another computer.
+// ============================================================================
 
-/// What such a blob begins with. Then comes how long the vector is, and then
-/// each place that isn't zero with its number.
+/// What a blob in the short form begins with.
 const MARK: &[u8; 4] = b"tsv1";
+// The size in bytes of the mark together with the length.
 const HEAD: usize = 8;
+// The size in bytes of one place with its number.
 const EACH: usize = 6;
 
+/// Returns the bytes for a vector, in the shorter of the two forms.
 pub fn pack(vector: &[f32]) -> Vec<u8> {
+    // A closure, because the numbers are gone through twice: once to count them
+    // and once to write them.
     let there = || (0u16..).zip(vector).filter(|(_, number)| **number != 0.0);
     let short = HEAD + EACH * there().count();
     let fits = vector.len() <= usize::from(u16::MAX);
@@ -27,22 +45,29 @@ pub fn pack(vector: &[f32]) -> Vec<u8> {
     bytes
 }
 
-/// A vector as it lies there, read without writing it out.
+/// A vector as it lies in the database, read without writing it out.
 #[derive(Clone, Copy)]
 pub enum Packed<'a> {
+    /// Every number, as its four bytes.
     Whole(&'a [[u8; 4]]),
+    /// How long the vector is, and then each place that is not zero with its
+    /// number.
     Short(usize, &'a [[u8; EACH]]),
 }
 
+/// Returns the place in one entry of the short form: its first two bytes.
 fn place([low, high, ..]: &[u8; EACH]) -> usize {
     usize::from(u16::from_le_bytes([*low, *high]))
 }
 
+/// Returns the number in one entry of the short form: its last four bytes.
 fn number([_, _, a, b, c, d]: &[u8; EACH]) -> f32 {
     f32::from_le_bytes([*a, *b, *c, *d])
 }
 
 impl<'a> Packed<'a> {
+    /// Looks at the bytes and says which form they have. Nothing is copied.
+    /// What is not clearly the short form counts as whole.
     pub fn of(bytes: &'a [u8]) -> Self {
         if let Some((head, rest)) = bytes.split_first_chunk::<HEAD>() {
             let [a, b, c, d, len @ ..] = head;
@@ -54,6 +79,7 @@ impl<'a> Packed<'a> {
         Self::Whole(bytes.as_chunks::<4>().0)
     }
 
+    /// Returns how many numbers the vector has, zeros included.
     pub fn len(&self) -> usize {
         match self {
             Self::Whole(all) => all.len(),
@@ -61,22 +87,27 @@ impl<'a> Packed<'a> {
         }
     }
 
+    /// Returns the number at one place. A place beyond the end gives zero.
     pub fn at(&self, wanted: usize) -> f32 {
         match self {
             Self::Whole(all) => all.get(wanted).map_or(0.0, |n| f32::from_le_bytes(*n)),
-            // They are in order.
+            // The places are in ascending order, so half of them can be ruled
+            // out with each look.
             Self::Short(_, each) => each
                 .binary_search_by_key(&wanted, place)
                 .map_or(0.0, |found| number(&each[found])),
         }
     }
 
+    /// Returns the vector written out in full.
     pub fn unpack(&self) -> Vec<f32> {
         match self {
             Self::Whole(all) => all.iter().map(|n| f32::from_le_bytes(*n)).collect(),
             Self::Short(len, each) => {
                 let mut all = vec![0.0; *len];
                 for one in *each {
+                    // A place beyond the end can only come from damaged bytes.
+                    // It is ignored.
                     if let Some(there) = all.get_mut(place(one)) {
                         *there = number(one);
                     }
@@ -91,6 +122,8 @@ impl<'a> Packed<'a> {
 mod tests {
     use super::*;
 
+    /// A vector is the same after packing, in the form that is shorter, and
+    /// damaged bytes do not cause a panic.
     #[test]
     fn comes_back_the_way_it_was() {
         let mut few = vec![0.0; 4096];
@@ -116,3 +149,5 @@ mod tests {
         );
     }
 }
+
+// END OF FILE

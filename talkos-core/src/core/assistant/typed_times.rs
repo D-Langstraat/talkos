@@ -1,11 +1,27 @@
-//! Times and days the way people type them: "755 am", "7.55", "0755", "7a",
-//! "seven thirty", "week day", "mon-fri". Whatever reads a time gets it in one
-//! form, so each way has to be known only here.
+// ============================================================================
+// File: talkos-core/src/core/assistant/typed_times.rs
+// Module: Typed Times (one form for times and days)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Times and days the way people type them: "755 am", "7.55", "0755", "7a",
+// "seven thirty", "week day", "mon-fri". Whatever reads a time gets it in one
+// form, so each way has to be known only here.
+//
+//   - How it fits in: schedule.rs calls `in_one_form` before it looks for a
+//     time in a sentence.
+//   - Only English is read.
+//   - The hard part is what is no time: "room 101", "I sat to read", "250
+//     dollars". A number or a short word is only changed when the words
+//     around it make it clear.
+// ============================================================================
 
+/// The hours in words. The place in the list plus one is the hour.
 const HOURS: [&str; 12] = [
     "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven",
     "twelve",
 ];
+/// Minutes in words, as in "seven thirty".
 const TENS: &[(&str, u32)] = &[
     ("fifteen", 15),
     ("twenty", 20),
@@ -14,6 +30,7 @@ const TENS: &[(&str, u32)] = &[
     ("forty-five", 45),
     ("fifty", 50),
 ];
+/// Each day with its short forms.
 const DAYS: &[(&str, &[&str])] = &[
     ("monday", &["mon"]),
     ("tuesday", &["tue", "tues"]),
@@ -24,13 +41,20 @@ const DAYS: &[(&str, &[&str])] = &[
     ("sunday", &["sun"]),
 ];
 
+// ============================================================================
+// Internal Helpers
+// ============================================================================
+
+/// Returns the word in lower case without the marks around it.
 fn plain(word: &str) -> String {
     word.trim_matches(|c: char| ",.!?".contains(c))
         .to_lowercase()
 }
 
-/// The whole name of a day. "Sat" and "sun" are words too, so a short one only
-/// counts beside something that makes it a day.
+/// Returns the whole name of the day that `word` means, or None.
+///
+/// "Sat" and "sun" are words too. They are found here as well, so the caller
+/// has to check that something beside a short one makes it a day.
 fn day(word: &str) -> Option<&'static str> {
     let word = word.trim_end_matches('.');
     DAYS.iter()
@@ -40,11 +64,12 @@ fn day(word: &str) -> Option<&'static str> {
         .map(|(whole, _)| *whole)
 }
 
+/// Whether the word is a short form of a day, such as "mon".
 fn is_short(word: &str) -> bool {
     DAYS.iter().any(|(_, short)| short.contains(&word))
 }
 
-/// "am" and "pm" in any of their forms.
+/// Returns "am" or "pm" for any of their forms, such as "a.m." or "p".
 fn half(word: &str) -> Option<&'static str> {
     match word.replace('.', "").as_str() {
         "am" | "a" => Some("am"),
@@ -55,6 +80,9 @@ fn half(word: &str) -> Option<&'static str> {
 
 /// "755", "0755", "7.55", "7h55", "7:55" as hour and minute. A whole number
 /// only when it has three or four digits.
+///
+/// The third value is true when the hour was typed with a zero in front, as in
+/// "07:55". `None` when it is no time of a day.
 fn hour_and_minute(word: &str) -> Option<(u32, u32, bool)> {
     let (hour, minute) = match word.split_once([':', '.', 'h']) {
         Some((h, m)) if m.len() == 2 && (1..=2).contains(&h.len()) => (h, m),
@@ -67,6 +95,8 @@ fn hour_and_minute(word: &str) -> Option<(u32, u32, bool)> {
     (hour < 24 && minute < 60).then_some((hour, minute, zero))
 }
 
+/// Returns the time as text, such as "7:05". An hour that was typed with a zero
+/// in front keeps it.
 fn written((hour, minute, zero): (u32, u32, bool)) -> String {
     match zero {
         true => format!("{hour:02}:{minute:02}"),
@@ -74,18 +104,29 @@ fn written((hour, minute, zero): (u32, u32, bool)) -> String {
     }
 }
 
+/// Returns the hour that a word such as "seven" names, from 1 to 12, or None.
 fn hour_in_words(word: &str) -> Option<u32> {
     let at = HOURS.iter().position(|h| *h == word)?;
     u32::try_from(at + 1).ok()
 }
 
+// ============================================================================
+// Public API
+// ============================================================================
+
 /// The same sentence with its times as "7:55 am" and its days as "monday" and
 /// "weekday". What is no time stays as it was typed.
+///
+/// The words are read from left to right. `said` is the new sentence so far.
+/// Each round looks at the word at `i` and those after it, adds what they mean,
+/// and moves `i` past the words it used.
 pub(super) fn in_one_form(text: &str) -> String {
     let words = apart(text);
     let mut said: Vec<String> = Vec::new();
     let mut i = 0;
     while i < words.len() {
+        // `low(0)` is the word at `i` and `low(1)` the next one, plain. Past
+        // the end they are empty.
         let low = |n: usize| words.get(i + n).map(|w| plain(w)).unwrap_or_default();
         let before = said.last().map(|w| plain(w)).unwrap_or_default();
         let after_at = ["at", "for", "by", "until", "till", "from"].contains(&before.as_str());
@@ -167,6 +208,8 @@ pub(super) fn in_one_form(text: &str) -> String {
                 continue;
             }
             // "I sat to read" is no Saturday.
+            // In Rust `&&` binds tighter than `||`: either both sides fit a
+            // day, or a range or list goes on with another day.
             let sure = near(&before)
                 && (ends || near(&next) || is_a_time(&next, &low(2)) || next == "at")
                 || ["to", "through", "thru", "-", "and"].contains(&next.as_str())
@@ -179,6 +222,9 @@ pub(super) fn in_one_form(text: &str) -> String {
         }
 
         // The times.
+        // "am" may stand apart from the number. A lone "a" or "p" may not,
+        // because "a" is mostly just a word. Joined to the number, as in "7a",
+        // it is clear.
         let next_half = half(&low(1)).filter(|_| low(1).len() > 1);
         let joined = ["a.m", "p.m", "am", "pm", "a", "p"]
             .iter()
@@ -194,11 +240,15 @@ pub(super) fn in_one_form(text: &str) -> String {
             let digits = word.len() == 4 && word.starts_with('0');
             digits && word.bytes().all(|b| b.is_ascii_digit())
         };
+        // Adds the "at" that belongs before a time, unless one of its kind is
+        // there.
         let at_least = |said: &mut Vec<String>| {
             if !after_at {
                 said.push("at".into());
             }
         };
+        // A number with a unit behind it is an amount, such as "for 90
+        // minutes".
         let is_unit = [
             "minutes", "minute", "min", "mins", "seconds", "hours", "days", "people", "dollars",
             "percent",
@@ -268,6 +318,12 @@ pub(super) fn in_one_form(text: &str) -> String {
     said.join(" ")
 }
 
+// ============================================================================
+// Internal Helpers: Words Around a Time
+// ============================================================================
+
+/// Whether a time begins at `word`. `next` is the word after it. This is a
+/// loose look, only used to tell what the word before it means.
 fn is_a_time(word: &str, next: &str) -> bool {
     word == "at"
         || word == "@"
@@ -276,7 +332,8 @@ fn is_a_time(word: &str, next: &str) -> bool {
             && (half(next).is_some() || word.ends_with('m'))
 }
 
-/// The words, with "mon-fri" as three of them.
+/// Splits the text into words, with "mon-fri" as three of them and "@9" as
+/// two.
 fn apart(text: &str) -> Vec<String> {
     let mut words = Vec::new();
     for word in text.split_whitespace() {
@@ -297,10 +354,16 @@ fn apart(text: &str) -> Vec<String> {
     words
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::in_one_form;
 
+    /// Times and days come out in one form, and sentences without any stay the
+    /// same.
     #[test]
     fn times_and_days_in_one_form() {
         for (typed, form) in [
@@ -346,3 +409,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

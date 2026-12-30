@@ -1,6 +1,20 @@
-//! Orders with nobody named: "be tiny", "go sit at the bottom", "shrink".
-//! What someone tells to be or to sit is the one they talk to, so it is about
-//! his own window.
+// ============================================================================
+// File: talkos-core/src/core/assistant/to_him.rs
+// Module: Said to Paco Himself (orders with nobody named)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Reads orders with nobody named: "be tiny", "go sit at the bottom", "shrink
+// a bit". What someone tells to be or to sit is the one they talk to, so it is
+// about Paco's own window.
+//
+//   - How: such a sentence is turned into one that the rest of the assistant
+//     knows, like "make this window smaller".
+//   - How it fits in: place.rs asks `reword`, and everyday.rs asks
+//     `all_dark_or_light`.
+//   - Every word has to be known here. With one left over, the sentence is
+//     about something else.
+// ============================================================================
 
 /// Words that change nothing about what is meant.
 const AROUND: &[&str] = &[
@@ -9,6 +23,7 @@ const AROUND: &[&str] = &[
     "in", "of", "over", "onto", "against", "side", "edge", "part", "half", "screen", "there", "up",
     "just", "like", "real", "extra", "all",
 ];
+/// Words that tell someone to be some way.
 const BE: &[&str] = &["be", "become", "get", "turn", "grow", "stay"];
 const BIG: &[&str] = &[
     "big", "bigger", "huge", "giant", "gigantic", "enormous", "massive", "large", "larger", "tall",
@@ -24,11 +39,13 @@ const SITS: &[&str] = &[
     "sit", "stand", "hug", "hang", "stay", "stick", "park", "lean", "cling", "live", "rest",
     "camp", "snuggle",
 ];
+/// Words that only lead up to it, as in "go and sit".
 const GOES: &[&str] = &[
     "go", "come", "hop", "jump", "slide", "scoot", "crawl", "and", "move",
 ];
 
-/// The same as I know it.
+/// Returns the same wish as a sentence that place.rs knows, or None when it
+/// isn't about his window.
 pub(super) fn reword(text: &str) -> Option<&'static str> {
     let low = text.to_lowercase().replace('\u{2019}', "'");
     let words: Vec<&str> = low
@@ -94,8 +111,10 @@ pub(super) fn reword(text: &str) -> Option<&'static str> {
     (sides.next().is_none() && !on_top && only(&words[at + 1..], SIDES)).then_some(side)
 }
 
-/// "Go dark", "make it all light again": everything there is, one way or the
-/// other.
+/// Reads "go dark" and "make it all light again" as a wish for everything
+/// there is, and returns "dark mode" or "light mode". None for anything else.
+///
+/// "Make it dark" is not taken here, because "it" can be one app.
 pub(super) fn all_dark_or_light(text: &str) -> Option<&'static str> {
     let low = text.to_lowercase();
     let words: Vec<&str> = low
@@ -145,6 +164,9 @@ pub(super) fn all_dark_or_light(text: &str) -> Option<&'static str> {
 mod tests {
     use super::*;
 
+    /// Orders to be or to sit somewhere are about his window, and similar ones
+    /// about pages, files or other things are not. Going dark or light is only
+    /// taken when everything is meant.
     #[test]
     fn who_is_told_to_be_or_to_sit_is_the_one_they_talk_to() {
         for (text, want) in [
@@ -180,3 +202,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

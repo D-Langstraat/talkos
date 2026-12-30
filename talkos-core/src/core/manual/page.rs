@@ -1,5 +1,17 @@
-//! The help pages of the desktop, as text. They are written in Mallard, which
-//! is XML with a word for each thing: a button, a key, a step.
+// ============================================================================
+// File: talkos-core/src/core/manual/page.rs
+// Module: Help Pages (Mallard)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Turns a help page of the desktop into plain text.
+//
+//   - The format is Mallard, which is XML with a word for each thing: a
+//     button, a key, a step.
+//   - How: it goes from tag to tag and keeps a list of those that are open.
+//     That is less than a real XML reader does, and enough for these pages.
+//   - `one_line` and `plain` are used by the other readers in this folder.
+// ============================================================================
 
 use super::Part;
 
@@ -12,7 +24,11 @@ const BLOCKS: &[&str] = &[
     "p", "title", "item", "note", "code", "screen", "desc", "td", "tr",
 ];
 
-/// The title, and the parts under their own titles.
+/// Reads a help page and returns its title, and the parts under their own
+/// titles.
+///
+/// The one line about the page stands first in the text. Returns `None` for a
+/// page without a title.
 pub fn read(text: &str) -> Option<(String, Vec<Part>)> {
     let mut parts: Vec<Part> = Vec::new();
     let mut open: Vec<String> = Vec::new();
@@ -21,6 +37,8 @@ pub fn read(text: &str) -> Option<(String, Vec<Part>)> {
     let mut title = String::new();
     let mut now = Part::default();
     let mut said = String::new();
+    // One entry for each list that is open: the number of the last step, or
+    // `None` for a list without numbers.
     let mut steps: Vec<Option<usize>> = Vec::new();
     let mut keys = 0;
     let mut rest = text;
@@ -54,6 +72,8 @@ pub fn read(text: &str) -> Option<(String, Vec<Part>)> {
             continue;
         }
         if closes {
+            // Closes everything up to the tag with this name, so that one that
+            // was never closed can not stay open.
             while open.pop().is_some_and(|o| o != name) {}
             match name.as_str() {
                 "title" if !open.iter().any(|o| SKIPPED.contains(&o.as_str())) => {
@@ -94,6 +114,7 @@ pub fn read(text: &str) -> Option<(String, Vec<Part>)> {
                 };
                 said.push_str(&sign);
             }
+            // Keys that are pressed together are joined with a plus sign.
             "key" if open.last().is_some_and(|o| o == "keyseq") => {
                 if keys > 0 {
                     said.push('+');
@@ -125,6 +146,8 @@ pub fn read(text: &str) -> Option<(String, Vec<Part>)> {
     Some((title, parts))
 }
 
+/// Closes the part that was being read, and adds it to `parts`. `said` is text
+/// that is not in it yet. Both are empty after it.
 fn finish(now: &mut Part, said: &mut String, parts: &mut Vec<Part>) {
     let words = one_line(&std::mem::take(said));
     add(&mut now.text, &words);
@@ -134,6 +157,7 @@ fn finish(now: &mut Part, said: &mut String, parts: &mut Vec<Part>) {
     }
 }
 
+/// Adds a line to a text. An empty one, or a dash alone, is left out.
 fn add(text: &mut String, line: &str) {
     if line.is_empty() || line == "-" {
         return;
@@ -144,10 +168,13 @@ fn add(text: &mut String, line: &str) {
     text.push_str(line);
 }
 
+/// Returns the text on one line, with single spaces.
 pub(super) fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Returns the text with the signs that XML has to write in another way, like
+/// "&lt;" for "<".
 pub(super) fn plain(text: &str) -> String {
     if !text.contains('&') {
         return text.to_string();
@@ -159,6 +186,7 @@ pub(super) fn plain(text: &str) -> String {
         ("&apos;", "'"),
         ("&nbsp;", " "),
         ("&#160;", " "),
+        // This one is last, so that "&amp;lt;" becomes "&lt;" and not "<".
         ("&amp;", "&"),
     ]
     .iter()
@@ -169,6 +197,8 @@ pub(super) fn plain(text: &str) -> String {
 mod tests {
     use super::*;
 
+    /// Title, keys, steps, sections and notes come out as text, and what is not
+    /// for readers is gone.
     #[test]
     fn a_help_page_reads_like_a_page() {
         let page = r##"<?xml version="1.0"?>
@@ -200,3 +230,5 @@ mod tests {
         assert_eq!(parts.len(), 2);
     }
 }
+
+// END OF FILE

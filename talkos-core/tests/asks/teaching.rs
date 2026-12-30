@@ -1,8 +1,15 @@
-//! People who teach him words of theirs and go on about it, and people who
-//! want something explained.
-//!
-//! REAL_MODEL=http://127.0.0.1:11434 cargo test --test assistant teaching --
-//! --ignored --nocapture
+// ============================================================================
+// File: talkos-core/tests/asks/teaching.rs
+// Module: Teaching (test)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// People who teach him words of theirs and go on about it. What was taught
+// comes back without a model.
+//
+//   - To run only these:
+//     cargo test --test assistant teaching
+// ============================================================================
 
 use super::at_the_tools::call;
 use super::*;

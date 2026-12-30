@@ -1,15 +1,27 @@
-//! Which of the files on offer they mean.
-//!
-//! "Which one?" gets a number from some people and from others "the letter",
-//! "the folder" or "the one in Documents". What tells the files apart is what
-//! sort of thing each one is, its name and the folder it is in.
+// ============================================================================
+// File: talkos-core/src/core/assistant/which_one.rs
+// Module: Which One (picking a file by words)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Which of the files on offer they mean.
+//
+//   - "Which one?" gets a number from some people and from others "the
+//     letter", "the folder" or "the one in Documents". What tells the files
+//     apart is what sort of thing each one is, its name and the folder it is
+//     in.
+//   - How it fits in: the engine reads numbers and labels itself. What is
+//     left over comes to `among`.
+//   - Two that fit are as good as none: nothing is guessed.
+// ============================================================================
 
 use super::reply::Choice;
 use super::understand::kind_of;
 use crate::core::paths;
 use std::path::{Path, PathBuf};
 
-/// The file or folder that a choice is about.
+/// Returns the file or folder that a choice is about. `None` when its label is
+/// no path.
 fn place(choice: &Choice) -> Option<PathBuf> {
     let label = choice.label.trim();
     (label.starts_with("~/") || label.starts_with('/')).then(|| paths::expand_home(label))
@@ -18,6 +30,8 @@ fn place(choice: &Choice) -> Option<PathBuf> {
 /// Something written, whatever its ending.
 const PAPERS: &[&str] = &["letter", "note", "paper", "text", "document", "doc", "list"];
 
+/// Whether one of the words in the file's name is this one. `word` is in small
+/// letters.
 fn is_called(path: &Path, word: &str) -> bool {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     name.to_lowercase()
@@ -25,6 +39,7 @@ fn is_called(path: &Path, word: &str) -> bool {
         .any(|part| part == word)
 }
 
+/// Whether the folder that it lies in has this word in its name.
 fn is_in(path: &Path, word: &str) -> bool {
     let above = path.parent().and_then(Path::file_name);
     above.is_some_and(|name| {
@@ -35,7 +50,10 @@ fn is_in(path: &Path, word: &str) -> bool {
     })
 }
 
-/// The only choice that all of these words fit.
+/// Returns what the only choice that all of these words fit would say.
+///
+/// `text` is the answer to "which one?". `None` when it does not point at
+/// something, or when no choice or more than one fits.
 pub(super) fn among(text: &str, choices: &[Choice]) -> Option<String> {
     let low = text.trim().trim_end_matches(['.', '!', '?']).to_lowercase();
     let all: Vec<&str> = low
@@ -67,6 +85,8 @@ pub(super) fn among(text: &str, choices: &[Choice]) -> Option<String> {
         words.iter().all(|word| {
             let folder = path.is_dir();
             match *word {
+                // "The one in the Documents folder" names a place with this
+                // word, so a file may fit it too.
                 "folder" | "directory" => folder || by_place && words.len() > 1,
                 "file" => !folder,
                 _ if is_called(path, word) || by_place && is_in(path, word) => true,
@@ -86,6 +106,8 @@ pub(super) fn among(text: &str, choices: &[Choice]) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// One file or folder is picked by its kind, its name or its place, and an
+    /// unclear answer picks none.
     #[test]
     fn the_one_they_mean_is_picked() {
         let home = tempfile::tempdir().unwrap();
@@ -124,3 +146,5 @@ mod tests {
         );
     }
 }
+
+// END OF FILE

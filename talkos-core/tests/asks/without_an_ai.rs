@@ -1,12 +1,25 @@
-//! Nobody is there who understands a sentence. Then only exact orders count,
-//! and nothing that changes something happens before a yes.
+// ============================================================================
+// File: talkos-core/tests/asks/without_an_ai.rs
+// Module: Without an AI (test)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Nobody is there who understands a sentence. Then only exact orders count,
+// and nothing that changes something happens before a yes.
+//
+//   - The tests at the end are the next steps up: a model that can only talk,
+//     and one that has tools.
+// ============================================================================
 
 use super::*;
 use serde_json::json;
 
+/// The setting for dark mode.
 const DARK: &str = "org.gnome.desktop.interface color-scheme";
 const MOVES: &str = "org.gnome.desktop.interface enable-animations";
 
+/// Dark mode is asked about first. A no leaves it as it was, and a yes turns it
+/// on.
 #[test]
 fn a_change_in_exact_words_waits_for_a_yes() {
     let mut s = setup(&[]);
@@ -21,6 +34,7 @@ fn a_change_in_exact_words_waits_for_a_yes() {
     assert_eq!(s.now(MOVES), "false");
 }
 
+/// Something that only shows a list needs no yes.
 #[test]
 fn a_look_in_exact_words_is_shown() {
     let mut s = setup(&[]);
@@ -30,6 +44,8 @@ fn a_look_in_exact_words_is_shown() {
     assert!(format!("{reply:?}").contains("milk"), "{reply:?}");
 }
 
+/// With one word that does not belong to the order nothing happens, and the
+/// buttons offer only what really is an order.
 #[test]
 fn a_word_left_over_makes_it_no_order() {
     let mut s = setup(&[]);
@@ -48,6 +64,7 @@ fn a_word_left_over_makes_it_no_order() {
     }
 }
 
+/// It gets the question once, its answer is shown, and no command runs.
 #[test]
 fn a_model_that_only_talks_talks_and_does_nothing() {
     let mut s = setup(&["Because of the angle of the light."]);
@@ -58,6 +75,8 @@ fn a_model_that_only_talks_talks_and_does_nothing() {
     assert_eq!(s.questions_to_the_model(), 1);
 }
 
+/// A model without tools can have done nothing. If it claims that, it is asked
+/// again, and if it says so again, Paco says that nothing was done.
 #[test]
 fn what_it_says_it_did_is_not_said() {
     let claim = "I've deleted the old folder for you.";
@@ -70,6 +89,8 @@ fn what_it_says_it_did_is_not_said() {
     assert!(reply.text.contains("Nothing was done"), "{reply:?}");
 }
 
+/// A model with tools understands a sentence that is no order, and does what
+/// is meant.
 #[test]
 fn the_ai_gets_the_line_as_it_was_typed() {
     let mut s = setup(&[
@@ -83,3 +104,5 @@ fn the_ai_gets_the_line_as_it_was_typed() {
     assert_eq!(reply.text, "It's dark now.", "{reply:?}");
     assert_eq!(s.now(DARK), "'prefer-dark'");
 }
+
+// END OF FILE

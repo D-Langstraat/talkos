@@ -1,14 +1,22 @@
-//! What went wrong, written down when it shows.
-//!
-//! Four plain signs, and no guess at anybody's mood: they say that he got it
-//! wrong, they take back what he picked himself, they stop him at something
-//! that he picked himself, or they have to say the same thing for the third
-//! time. "This printer drives me mad" is about a printer.
-//!
-//! He puts it right first. Asking what they meant is part of that and happens
-//! where corrections are read; nothing here asks a second time. What comes out
-//! of it is learned there too. This only keeps the record, so that they can
-//! look at it and so that the same mistake shows when it is made twice.
+// ============================================================================
+// File: talkos-core/src/core/assistant/frustrated.rs
+// Module: What Went Wrong (assistant)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Writes down when Paco got something wrong, as soon as it shows. The record
+// is kept so that the user can look at it, and so that the same mistake shows
+// when it is made twice.
+//
+//   - Four plain signs, and no guess at anybody's mood: they say that he got
+//     it wrong, they take back what he picked himself, they stop him at
+//     something that he picked himself, or they have to say the same thing for
+//     the third time. "This printer drives me mad" is about a printer.
+//   - Not here: he puts it right first. Asking what they meant is part of
+//     that and happens where corrections are read (meant.rs), and what comes
+//     out of it is learned there too. Nothing here asks a second time.
+//   - Private: a private chat leaves no record, and secrets are blanked.
+// ============================================================================
 
 use super::engine::Assistant;
 use super::manner::telling_words;
@@ -23,13 +31,18 @@ use crate::core::keys::wipe;
 use crate::core::text::shorten;
 use crate::t;
 
+/// The name of the page in the menu.
 pub(super) const PAGE: &str = "what-went-wrong";
+/// What the button beside one record says for the person. Its number follows.
 const FORGET: &str = "forget frustration ";
+/// What the button for all records says.
 pub(super) const FORGET_ALL: &str = "clear the frustration log";
+/// So many records stand on the page at most.
 const ON_THE_PAGE: usize = 100;
-/// So often the same wish came to nothing before it counts.
+/// So many times in a row the same wish came to nothing before saying it again
+/// counts as a sign.
 const SAID_IN_VAIN: usize = 2;
-/// Behind one of these stands why, when they say it.
+/// Behind one of these words stands the reason, when they say it.
 const BECAUSE: &[&str] = &[" because ", " since ", " cause ", " 'cause ", " cuz "];
 
 /// Asked for by its name, or by the button of the menu.
@@ -43,25 +56,35 @@ pub(super) const ASKS: &[&str] = &[
     "what's in my frustration log",
 ];
 
-/// The deed that may have gone wrong, kept until the next line has come.
+/// The last thing he did, which may have gone wrong. It is kept until the next
+/// line has come and shows whether it was wanted.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Shaky {
     /// It was a question, and nothing is done yet.
     asks: bool,
+    /// What they said.
     pub asked: String,
+    /// What he answered.
     pub did: String,
-    /// The order that he made of it.
+    /// The order that he made of it. Empty when he took it as it was, or when he
+    /// didn't follow.
     pub took_for: String,
     /// He picked something in it himself, or didn't follow at all.
     pub his_pick: bool,
-    /// So many lines in a row came to nothing.
+    /// So many lines in a row about the same thing came to nothing.
     pub in_vain: usize,
 }
 
-/// Their own words for why it bothered them. Nothing when they didn't say.
+// ============================================================================
+// Internal Helpers: Reading the Signs
+// ============================================================================
+
+/// Returns their own words for why it bothered them, or None when they didn't
+/// say.
 fn why_in(text: &str) -> Option<&str> {
     let low = text.to_lowercase();
-    // The same places in both, or it is left alone.
+    // The place is found in the lower case copy and used in the original, so
+    // both need the same number of bytes, or it is left alone.
     if low.len() != text.len() {
         return None;
     }
@@ -73,7 +96,8 @@ fn why_in(text: &str) -> Option<&str> {
     (why.split_whitespace().count() > 1).then_some(why)
 }
 
-/// What the next line says about the deed before it.
+/// Returns which sign of trouble the next line gives about the deed before it,
+/// or None when it gives none.
 fn sign_in(text: &str, before: &Shaky) -> Option<Sign> {
     // A no to "Shall I?" is an answer.
     if before.asks && matches!(confirmation(text), Some(Confirmation::No)) {
@@ -98,8 +122,13 @@ fn sign_in(text: &str, before: &Shaky) -> Option<Sign> {
     (before.in_vain >= SAID_IN_VAIN && akin).then_some(Sign::SaidAgain)
 }
 
+// ============================================================================
+// Integration Points: The Assistant
+// ============================================================================
+
 impl Assistant {
-    /// Called with every line of theirs, before it is answered.
+    /// Looks for a sign in what they just said. Called with every line of theirs,
+    /// before it is answered.
     pub(super) fn see_if_it_went_wrong(&mut self, text: &str) {
         // A button of the menu is no word about the last answer.
         let before = self.shaky.clone().filter(|_| !self.by_menu);
@@ -111,7 +140,8 @@ impl Assistant {
         }
     }
 
-    /// The last deed was just undone.
+    /// Notes that the last deed was just undone. Counts only if Paco had picked
+    /// something in it himself.
     pub(super) fn it_was_taken_back(&mut self, text: &str) {
         let before = self.shaky.take().filter(|before| before.his_pick);
         if let Some(before) = before {
@@ -119,7 +149,7 @@ impl Assistant {
         }
     }
 
-    /// They pressed Stop while he was at it.
+    /// Notes that they pressed Stop while he was at something he had picked.
     pub(super) fn it_was_stopped(&mut self) {
         let now = self.shaky.take().filter(|now| now.his_pick);
         if let Some(now) = now {
@@ -127,9 +157,13 @@ impl Assistant {
         }
     }
 
-    /// What he just did, for the next line to say something about.
+    /// Keeps what he just did, for the next line to say something about.
+    ///
+    /// `text` is what they said, `whole` the order that he made of it.
     pub(super) fn keep_for_the_next_line(&mut self, text: &str, whole: &str, reply: &Reply) {
         let words = telling_words(text);
+        // A miss only adds to the row when it shares a word with the one
+        // before.
         let again = self.shaky.take().filter(|before| {
             let before = telling_words(&before.asked);
             before.iter().any(|word| words.contains(word))
@@ -151,8 +185,9 @@ impl Assistant {
         });
     }
 
-    /// Another chat starts, or a private one is over. Nothing said before
-    /// goes on from there.
+    /// Forgets the last deed, because another chat starts or a private one is
+    /// over. Nothing said before goes on from there. The texts are wiped in
+    /// memory, not only dropped.
     pub(super) fn forget_what_was_shaky(&mut self) {
         self.went_wrong = None;
         if let Some(mut before) = self.shaky.take() {
@@ -162,6 +197,8 @@ impl Assistant {
         }
     }
 
+    /// Writes a record of it: what they asked, what he did and what they said
+    /// to that. With "because" in it, their reason is kept too.
     fn note_it_went_wrong(&mut self, before: &Shaky, sign: Sign, said: &str) {
         // A private chat leaves nothing behind.
         if self.is_private() {
@@ -188,6 +225,8 @@ impl Assistant {
         }
     }
 
+    /// Carries out the buttons of the page: forget one record or all of them.
+    /// None when `text` is no such button.
     pub(super) fn about_frustrations(&mut self, text: &str) -> Option<Reply> {
         let text = text.trim();
         if text == FORGET_ALL {
@@ -203,7 +242,8 @@ impl Assistant {
         })
     }
 
-    /// "What frustrated me lately?"
+    /// Answers "What frustrated me lately?" with the newest records and a button
+    /// to the page.
     pub(super) fn what_frustrated_them(&self) -> Reply {
         const AT_ONCE: usize = 5;
         let some = self.frustrations.all(0, AT_ONCE);
@@ -218,12 +258,16 @@ impl Assistant {
             .choice(t!("went_wrong.show_all"), PAGE)
     }
 
+    /// Returns the row of the menu that leads to the page, with the number of
+    /// records.
     pub(super) fn row_for_what_went_wrong(&self) -> Row {
         let many = t!("went_wrong.times", count = self.frustrations.count());
         menu::row(t!("went_wrong.title"), Kind::Opens, &[(&many, PAGE)], None)
             .more(t!("went_wrong.more"))
     }
 
+    /// Returns the page with the newest records and the button to forget them
+    /// all. It is empty when there are none.
     pub(super) fn page_of_what_went_wrong(&self) -> Vec<Section> {
         let some = self.frustrations.all(0, ON_THE_PAGE);
         if some.is_empty() {
@@ -238,12 +282,17 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Internal Helpers: Showing a Record
+// ============================================================================
+
+/// Returns the local day of a time in milliseconds, in words.
 fn day(ms: i64) -> String {
     let at = chrono::DateTime::from_timestamp_millis(ms).unwrap_or_default();
     date_in_words(at.with_timezone(&chrono::Local).date_naive())
 }
 
-/// How it ended, in a few words.
+/// Returns how it ended, in a few words.
 fn ended(one: &Frustration) -> String {
     match one.state {
         State::Learned => t!("went_wrong.learned", should = one.should),
@@ -252,12 +301,14 @@ fn ended(one: &Frustration) -> String {
     }
 }
 
-/// What he said, to stand between quotes with a full stop behind: its own
-/// one goes.
+/// Returns what he said, at most `most` letters of it. It will stand between
+/// quotes with a full stop behind, so its own full stop goes.
 fn he_said(did: &str, most: usize) -> String {
     shorten(did, most).trim_end_matches('.').to_string()
 }
 
+/// Returns one record as a line of text: the day, the wish, the answer and how
+/// it ended.
 fn in_a_line(one: &Frustration) -> String {
     t!(
         "went_wrong.line",
@@ -268,6 +319,7 @@ fn in_a_line(one: &Frustration) -> String {
     )
 }
 
+/// Returns one record as a row of the page, with a button to forget it.
 fn as_a_row(one: &Frustration) -> Row {
     let label = format!("\"{}\"", shorten(&one.asked, 80));
     let forget = format!("{FORGET}{}", one.id);
@@ -289,10 +341,15 @@ fn as_a_row(one: &Frustration) -> Row {
     row
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A deed where Paco picked an app that nobody meant.
     fn picked() -> Shaky {
         Shaky {
             asks: false,
@@ -304,6 +361,8 @@ mod tests {
         }
     }
 
+    /// Proves that each plain sign is seen, and that anger about something else
+    /// is not.
     #[test]
     fn plain_signs_count_and_loud_words_about_something_else_dont() {
         for text in [
@@ -336,6 +395,7 @@ mod tests {
         assert_eq!(sign_in(again, &picked()), None);
     }
 
+    /// Proves that a reason is only kept when they said one.
     #[test]
     fn why_is_only_what_they_said() {
         assert_eq!(
@@ -345,3 +405,5 @@ mod tests {
         assert_eq!(why_in("no no no"), None);
     }
 }
+
+// END OF FILE

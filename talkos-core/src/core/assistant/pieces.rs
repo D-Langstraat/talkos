@@ -1,5 +1,20 @@
-//! "Add the task bar at the bottom", "hide the top bar", "a clean screen":
-//! the desktop, piece by piece, in anyone's own words.
+// ============================================================================
+// File: talkos-core/src/core/assistant/pieces.rs
+// Module: Pieces (of the desktop)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// "Add the task bar at the bottom", "hide the top bar", "a clean screen":
+// the desktop, piece by piece, in anyone's own words.
+//
+//   - The pieces are the dock, the top bar, the clock, the icons and the
+//     wallpaper.
+//   - How it fits in: this file reads the words and gives the answer.
+//     core/desktop/pieces.rs knows the settings and makes the change.
+//   - Every change can be undone. The commands for that come back with it.
+//   - Limit: a sentence with a word that is not in the lists is about
+//     something else and is left alone.
+// ============================================================================
 
 use super::clock;
 use super::dock;
@@ -10,6 +25,7 @@ use crate::core::desktop::preferences::{Ask, To};
 use crate::core::theme::{Clock, Theme};
 use crate::t;
 
+/// What someone wants to know or change about the pieces.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Wish {
     /// "What can I change on the desktop?"
@@ -20,17 +36,22 @@ pub(super) enum Wish {
     WhichSide,
     /// The one that the bare screen of version 0.2 took away.
     OldWallpaper,
+    /// A plain black background.
     NoWallpaper,
     /// "Show the time": the clock, when there is none to be seen.
     TimeOrClock,
-    /// The clock to a corner, of which only a part was said: "the bottom".
+    /// The clock to a corner, of which only a part was said: "the bottom" or
+    /// "the left". First top or bottom, then left or right.
     ClockTo(Option<&'static str>, Option<&'static str>),
     /// The icons on the dock, and how long it is.
     OnTheDock(dock::Wish),
+    /// One piece, or all of them, shown, hidden or moved.
     Change(Change),
 }
 
-/// A setting that is a piece of the desktop, when a model picked it.
+/// Returns the change to a piece of the desktop that a setting stands for, or
+/// None if it is any other setting. `ask` is what a model picked, or what
+/// somebody asked for by the name of the setting.
 pub(super) fn of_setting(ask: &Ask) -> Option<Change> {
     let shown = match &ask.to {
         To::On => Some(true),
@@ -59,7 +80,13 @@ pub(super) fn of_setting(ask: &Ask) -> Option<Change> {
     }
 }
 
-/// Names of a piece that are more than one word, as one.
+// ============================================================================
+// Public API: Reading the Request
+// ============================================================================
+
+/// Names of a piece that are more than one word, and the one word for each.
+/// They are replaced from top to bottom, so a longer name has to stand before
+/// a shorter one that is part of it. "Hide" and "show" have such names too.
 const NAMES: &[(&str, &str)] = &[
     ("bar with the apps on it", "dock"),
     ("bar with the apps", "dock"),
@@ -117,6 +144,13 @@ const NAMES: &[(&str, &str)] = &[
     ("give me", "show"),
 ];
 
+/// Reads what is wanted with the pieces of the desktop, or returns None if the
+/// text is about something else.
+///
+/// The order of the steps matters. Whole sentences come first, then the names
+/// become one word each, then come the dock, the wallpaper and the clock with
+/// rules of their own, and what is left at the end is any piece with a verb or
+/// a place.
 pub(super) fn understand(text: &str) -> Option<Wish> {
     // "Change to desktop 2" is a place, and not the usual desktop.
     if super::place::only_goes_there(text).is_some() {
@@ -384,8 +418,13 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     })
 }
 
-/// "Turn the clock off" is "hide the clock", wherever the "off" stands, and
-/// "turning it on" shows it. Says whether something is to go.
+// ============================================================================
+// Internal Helpers: Reading the Words
+// ============================================================================
+
+/// Puts the verbs into one form: "turn the clock off" becomes "hide the
+/// clock", wherever the "off" stands, and "turning it on" becomes "show".
+/// Changes the words in place and returns whether something is to go.
 fn on_and_off(words: &mut Vec<&str>) -> bool {
     for word in words.iter_mut() {
         *word = match *word {
@@ -420,6 +459,7 @@ fn on_and_off(words: &mut Vec<&str>) -> bool {
         "thanks",
         "completely",
     ];
+    // The last word that belongs to the order. "Away" only counts there.
     let end = words.iter().rposition(|w| !TAIL.contains(w)).unwrap_or(0);
     let turns = words.iter().any(|w| TURNS.contains(w));
     let takes = words.iter().any(|w| TAKES.contains(w));
@@ -446,9 +486,11 @@ fn on_and_off(words: &mut Vec<&str>) -> bool {
         .any(|w| ["hide", "remove", "delete", "disable", "lose", "no"].contains(w))
 }
 
-/// "Keep the task bar across from you", "the dock goes opposite the smart
-/// terminal". The other way round is about the window: "sit across from the
-/// dock".
+/// Whether the dock should stay across from the window, like "keep the task
+/// bar across from you" or "the dock goes opposite the smart terminal".
+///
+/// The other way round is about the window: "sit across from the dock". So
+/// the dock has to be named before the word for across, or right after it.
 fn goes_across(words: &[&str]) -> bool {
     const ACROSS: &[&str] = &["opposite", "across", "facing", "follow", "follows"];
     const AROUND: &[&str] = &[
@@ -517,7 +559,8 @@ fn goes_across(words: &[&str]) -> bool {
             .all(|w| ACROSS.contains(w) || AROUND.contains(w))
 }
 
-/// "Hide the time": nothing else is in it, so it can't be a time to set.
+/// Whether the words are only about the time, like "hide the time". Nothing
+/// else is in it, so it can't be a time to set.
 fn only_the_time(words: &[&str]) -> bool {
     const AROUND: &[&str] = &[
         "hide",
@@ -574,7 +617,8 @@ fn only_the_time(words: &[&str]) -> bool {
             .all(|w| AROUND.contains(w) || ["time", "date"].contains(w))
 }
 
-/// The piece that a request moved, without showing or hiding it.
+/// Returns the piece that a request moved, "clock" or "dock", or None if it
+/// only showed or hid something.
 pub(super) fn moved(text: &str) -> Option<&'static str> {
     match understand(text)? {
         Wish::ClockTo(..) | Wish::Change(Change::ClockAt(_) | Change::ClockHome) => Some("clock"),
@@ -583,7 +627,8 @@ pub(super) fn moved(text: &str) -> Option<&'static str> {
     }
 }
 
-/// The wallpaper on and off: off is plain black.
+/// Reads whether the wallpaper should go or come back. None if there is any
+/// other word in it. Without a wallpaper the background is plain black.
 fn about_the_wallpaper(words: &[&str]) -> Option<Wish> {
     const NAMES: &[&str] = &["wallpaper", "background", "backdrop"];
     const AROUND: &[&str] = &[
@@ -609,7 +654,8 @@ fn about_the_wallpaper(words: &[&str]) -> Option<Wish> {
     }
 }
 
-/// Questions about the whole of it, and "the old desktop".
+/// Reads a question about what can be changed on the desktop, or a wish for
+/// "the old desktop". None if it is about a thing on it, or something else.
 fn about_all_of_it(low: &str) -> Option<Wish> {
     let words: Vec<&str> = low.split(' ').collect();
     let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
@@ -661,10 +707,12 @@ fn about_all_of_it(low: &str) -> Option<Wish> {
     .then_some(Wish::Before)
 }
 
+/// The corners that the clock can be in.
 const CORNERS: &[&str] = &["top-left", "top-right", "bottom-left", "bottom-right"];
 
-/// Beside a place on the screen, "the time" is the clock: "move time to bottom
-/// right". Without one it's a question, or a time to set.
+/// Replaces "time" by "clock" where the clock is meant: beside a place on the
+/// screen, as in "move time to bottom right". Without a place it's a question
+/// or a time to set, and the words stay.
 fn the_time_is_the_clock(words: &mut Vec<&str>) {
     let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
     if !has(&["time", "date"]) || has(&["clock", "timer", "zone"]) {
@@ -685,11 +733,15 @@ fn the_time_is_the_clock(words: &mut Vec<&str>) {
                 *word = "clock";
             }
         }
+        // "Time and date" are two words for one clock. Side by side, only one
+        // is left.
         words.dedup();
     }
 }
 
-/// "Move the time to the bottom right", "put the clock back in the middle".
+/// Reads where the clock should go, or that it should be hidden, like "move
+/// the time to the bottom right" or "put the clock back in the middle". None
+/// if it is not about the clock or has any other word in it.
 fn about_the_clock(words: &[&str]) -> Option<Wish> {
     const PLACES: &[&str] = &[
         "left", "right", "top", "bottom", "upper", "lower", "middle", "center", "centre",
@@ -766,12 +818,19 @@ fn about_the_clock(words: &[&str]) -> Option<Wish> {
     }
 }
 
+// ============================================================================
+// Integration Points: Changing the Desktop
+// ============================================================================
+
 impl Assistant {
-    /// Once after an update from 0.2, so that the screen stays as it was.
+    /// Turns the one switch of version 0.2 into pieces, once after an update
+    /// from there, so that the screen stays as it was.
     pub fn carry_over_desktop(&self) {
         pieces::carry_over(&|command| self.look_up(command));
     }
 
+    /// Does what was wanted with a piece and returns the answer. On a desktop
+    /// that TalkOS doesn't know, it says so.
     pub(super) fn pieces(&mut self, wish: Wish) -> Reply {
         if !self.parts.desktop.has_preferences() {
             return Reply::sorry(t!(
@@ -784,6 +843,8 @@ impl Assistant {
             Wish::OnTheDock(wish) => self.on_the_dock(wish),
             Wish::ClockTo(down, across) => {
                 let now = pieces::now(&|c| self.look_up(c));
+                // What they didn't say stays as it is now. A clock that isn't
+                // in a corner yet starts from the top right.
                 let (row, side) = match now.corner.split_once(' ') {
                     Some((row, side)) if now.clock => (row.to_string(), side.to_string()),
                     _ => ("top".into(), "right".into()),
@@ -832,8 +893,12 @@ impl Assistant {
         }
     }
 
-    /// How a piece is, now that the last change to it was taken back.
+    /// Says how a piece is, now that the last change to it was taken back.
+    ///
+    /// `about` is its name in the undo list and `asked` the request that was
+    /// taken back. None if it isn't one of the four single pieces.
     pub(super) fn piece_again(&self, about: &str, asked: &str) -> Option<String> {
+        // The first four are the single pieces. The others stand for all of it.
         if !ALL_ABOUT[..4].contains(&about) {
             return None;
         }
@@ -865,12 +930,14 @@ impl Assistant {
         })
     }
 
-    /// Whether a clock is to be seen anywhere.
+    /// Whether a clock is to be seen anywhere, in a corner or in the top bar.
     pub(super) fn clock_is_there(&self) -> bool {
         let now = pieces::now(&|c| self.look_up(c));
         now.clock || now.top_bar && !now.clock_moved
     }
 
+    /// Changes one piece, or all at once, and returns the answer with a way
+    /// back. If it was so already or can't be done here, the answer says that.
     fn change_piece(&mut self, wish: &Change) -> Reply {
         let before = pieces::now(&|c| self.look_up(c));
         // "The clock" is the one in the corner first, then the one on the bar.
@@ -925,6 +992,8 @@ impl Assistant {
         let mut says = says(wish, &before);
         let whole = says.len();
         // Until the next login the extension of the version before runs.
+        // These changes are made by the desktop part of TalkOS, and not by
+        // Ubuntu.
         let through_us = matches!(
             wish,
             Change::TopBar(_)
@@ -960,6 +1029,8 @@ impl Assistant {
         }
     }
 
+    /// Whether the desktop part that runs now already knows how to move the
+    /// clock. After an update, the old one runs until the next login.
     fn extension_is_new(&self) -> bool {
         self.look_up(
             "gdbus introspect --session --dest org.talkos.Desktop \
@@ -968,7 +1039,8 @@ impl Assistant {
         .success()
     }
 
-    /// Every piece, how it is now, and a press that changes it.
+    /// Returns a list of every piece and how it is now, with a button for each
+    /// that changes it.
     fn what_can_change(&mut self) -> Reply {
         let now = pieces::now(&|c| self.look_up(c));
         let mut reply = Reply::say(t!("pieces.its_one_desktop_and_each_piece"));
@@ -1029,7 +1101,12 @@ impl Assistant {
     }
 }
 
-/// What the changes here are called in the list of what can be undone.
+// ============================================================================
+// Internal Helpers: What the Answers Say
+// ============================================================================
+
+/// What the changes here are called in the list of what can be undone. The
+/// code uses the places in this list, so new ones only go to the end.
 const ALL_ABOUT: &[&str] = &[
     "the dock",
     "the top bar",
@@ -1041,6 +1118,7 @@ const ALL_ABOUT: &[&str] = &[
     "the usual desktop",
 ];
 
+/// Returns the name of a change for the list of what can be undone.
 fn about(wish: &Change) -> &'static str {
     match wish {
         Change::Dock(_)
@@ -1055,6 +1133,7 @@ fn about(wish: &Change) -> &'static str {
     }
 }
 
+/// Returns a side as it stands in a sentence.
 fn at(side: Side) -> &'static str {
     match side {
         Side::Left => "on the left",
@@ -1064,7 +1143,8 @@ fn at(side: Side) -> &'static str {
     }
 }
 
-/// The desktop itself shows the rest.
+/// Returns the short answer for a change, one word or two. The desktop itself
+/// shows the rest.
 fn in_a_word(wish: &Change) -> &'static str {
     match wish {
         Change::Dock(false)
@@ -1083,6 +1163,8 @@ fn in_a_word(wish: &Change) -> &'static str {
     }
 }
 
+/// Returns the answer for a change that was made. `before` is how things were
+/// until then.
 fn says(wish: &Change, before: &Now) -> String {
     let side = before.dock.map_or(Side::Left, |(_, side)| side);
     match wish {
@@ -1117,6 +1199,8 @@ fn says(wish: &Change, before: &Now) -> String {
     }
 }
 
+/// Returns the answer for a change that wasn't needed, because it is so
+/// already. `now` is how things are.
 fn already(wish: &Change, now: &Now) -> String {
     match wish {
         Change::Dock(true) => {
@@ -1148,10 +1232,16 @@ fn already(wish: &Change, now: &Now) -> String {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The same piece is found under all of its names, and the changes and
+    /// places are right.
     #[test]
     fn a_piece_goes_by_many_names() {
         let change = |c| Some(Wish::Change(c));
@@ -1241,7 +1331,7 @@ mod tests {
         }
     }
 
-    /// Every ordinary way to have a piece gone or back, for every piece.
+    /// Every ordinary way to have a piece gone or back is read, for every piece.
     #[test]
     fn every_piece_goes_and_comes_in_every_wording() {
         let change = |c| Some(Wish::Change(c));
@@ -1351,6 +1441,8 @@ mod tests {
         );
     }
 
+    /// "The time" is the clock when it is shown or hidden, and a time to set or
+    /// to have is left alone.
     #[test]
     fn the_time_can_be_the_clock() {
         for text in [
@@ -1398,6 +1490,7 @@ mod tests {
         }
     }
 
+    /// The wallpaper can be hidden and brought back in many wordings.
     #[test]
     fn the_wallpaper_goes_and_comes() {
         for text in [
@@ -1427,6 +1520,7 @@ mod tests {
         }
     }
 
+    /// A sentence that only mentions a piece is about something else.
     #[test]
     fn what_only_mentions_a_piece_is_left_alone() {
         for text in [
@@ -1450,3 +1544,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

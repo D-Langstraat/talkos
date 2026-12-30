@@ -1,12 +1,26 @@
-//! After a change that anybody can see, a word is enough: the change itself says
-//! the rest. The whole sentence is there for whoever likes it better.
+// ============================================================================
+// File: talkos-core/src/core/assistant/few_words.rs
+// Module: Few Words (assistant)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// How much Paco says after a change. When anybody can see the change, a word
+// is enough: the change itself says the rest. The whole sentence is there for
+// whoever likes it better.
+//
+//   - Reads "you talk too much" and "talk more", and keeps the choice in the
+//     settings.
+//   - Each reply can carry a short word beside its sentence. Which of the two
+//     is shown is decided at the very end, just before the answer goes out.
+// ============================================================================
 
 use super::engine::Assistant;
 use super::reply::Reply;
 use crate::core::settings::AfterAChange;
 use crate::t;
 
-/// "You talk too much", "tell me more after a change".
+/// Reads whether a word or a sentence is wanted after a change: "you talk too
+/// much", "tell me more after a change". None when it is about something else.
 pub(super) fn understand(text: &str) -> Option<AfterAChange> {
     let low = text.to_lowercase().replace('\u{2019}', "'");
     let low = low.trim_matches(|c: char| !c.is_alphanumeric());
@@ -24,6 +38,8 @@ pub(super) fn understand(text: &str) -> Option<AfterAChange> {
     let talks = has(&[
         "talk", "talks", "talking", "say", "saying", "chat", "words", "word",
     ]);
+    // `&&` binds tighter than `||`: "chatty" is enough alone, while "too much"
+    // needs a word for talking beside it.
     let too_much = has(&["chatty", "wordy", "talkative", "verbose", "longwinded"])
         || talks && part(&["too much", "too many", "so much", "so many"]);
     let less =
@@ -52,8 +68,8 @@ pub(super) fn understand(text: &str) -> Option<AfterAChange> {
 }
 
 impl Reply {
-    /// What is enough to say when the change is in plain sight. What isn't,
-    /// like a color that nobody can read, comes along in `but`.
+    /// Sets what is enough to say when the change is in plain sight, like "Done".
+    /// What isn't, like a color that nobody can read, comes along in `but`.
     pub(super) fn in_a_word(mut self, word: &str, but: &str) -> Self {
         // It went wrong, and that takes a sentence.
         if self.ok {
@@ -64,6 +80,7 @@ impl Reply {
 }
 
 impl Assistant {
+    /// Keeps the choice in the settings and returns the answer.
     pub(super) fn set_after_a_change(&mut self, how: AfterAChange) -> Reply {
         let mut settings = self.settings.clone();
         settings.paco.after_a_change = how;
@@ -77,23 +94,31 @@ impl Assistant {
         })
     }
 
-    /// The last thing before an answer goes out.
+    /// Puts the short word in place of the sentence, if that is wanted and the
+    /// reply has one. This is the last thing before an answer goes out.
     pub(super) fn in_few_words(&self, reply: &mut Reply) {
         let Some(word) = reply.word.take() else {
             return;
         };
         if self.settings.paco.after_a_change == AfterAChange::AWord {
             reply.text = word;
-            // They see it. Nobody has to hear it too.
+            // They see it, so nobody has to hear it too: when nothing was set to
+            // be read aloud, an empty text goes there.
             reply.aloud.get_or_insert_default();
         }
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Proves that both wishes are read, and that "talk louder" and the like
+    /// are not mistaken for them.
     #[test]
     fn how_much_he_says_can_be_asked_for() {
         use AfterAChange::{ASentence, AWord};
@@ -115,3 +140,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

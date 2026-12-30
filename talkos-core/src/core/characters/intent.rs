@@ -4,24 +4,22 @@
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
-// Defines type-safe completion intents for character success acknowledgments.
-// Replaces fragile string matching with compiler-enforced precision.
+// Names what kind of work was just finished, for example a search or a fix,
+// so that a character can say a fitting word about it (see
+// `Character::success_flavor` in characters/mod.rs).
 //
-// Usage:
-//   let intent = CompletionIntent::Search;
-//   if let Some(msg) = character.success_flavor(Some(intent)) {
-//       println!("{}", msg);
-//   }
+//   - Why an enum: the compiler checks every kind. Comparing free text would
+//     break without a warning when somebody writes a word another way.
+//   - Limit: nothing in TalkOS passes an intent yet. The types and the
+//     answers are written, but no finished task calls them.
 // ============================================================================
 
-/// Represents the intent or outcome of a completed operation.
+/// The kind of work that was completed.
 ///
-/// This enum allows characters to provide context-appropriate acknowledgments
-/// without fragile string matching. The calling code determines what actually
-/// happened and passes the appropriate intent.
+/// The code that did the work knows what happened and picks the value. The
+/// character then picks its words by it, without looking at any text.
 ///
-/// Note: Implemented and ready for use. Will be called when success_flavor is
-/// integrated into the shell's completion flow.
+/// No caller uses it yet, so `dead_code` is allowed below.
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompletionIntent {
@@ -54,10 +52,11 @@ pub enum CompletionIntent {
 }
 
 impl CompletionIntent {
-    /// Helper to convert from common action verbs.
-    /// Useful for shell integration when intent isn't known at compile time.
+    /// Turns a common English verb into an intent, in upper or lower case.
     ///
-    /// Returns None if the verb doesn't map to a known intent.
+    /// `verb` is one word, such as "find". Returns None if the verb is not in the
+    /// list below. It is meant for places that only know the kind of work at run
+    /// time. Nothing calls it yet.
     pub fn from_verb(verb: &str) -> Option<Self> {
         match verb.to_lowercase().as_str() {
             "search" | "find" | "query" => Some(Self::Search),
@@ -73,6 +72,4 @@ impl CompletionIntent {
     }
 }
 
-// ============================================================================
 // END OF FILE
-// ============================================================================

@@ -1,10 +1,22 @@
-//! What surrounds a failure: the files it names with their real rights, and
-//! the commands that ran shortly before it.
-//!
-//! A model knows that /etc belongs to the system, and concludes that nobody
-//! may even look there. The folder itself knows better. And what ran two
-//! minutes earlier is often the reason: that is on the timeline, with the
-//! time, so nobody has to guess.
+// ============================================================================
+// File: talkos-core/src/core/assistant/around.rs
+// Module: Around a Failure (facts for "why?")
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Collects what surrounds a command that failed: the files it names with
+// their real rights, and the commands that ran shortly before it.
+//
+//   - Why the files: a model knows that /etc belongs to the system, and
+//     concludes that nobody may even look there. The folder itself knows
+//     better.
+//   - Why the commands: what ran two minutes earlier is often the reason. It
+//     is on the timeline, with the time, so nobody has to guess.
+//   - How it fits in: the engine adds these facts to the evidence for a
+//     model, and uses more_than_that() for an answer without one.
+//   - Limit: a possible cause is only a guess from names that both commands
+//     share, and the answer says "may be why".
+// ============================================================================
 
 use super::engine::Assistant;
 use super::explain::Evidence;
@@ -20,7 +32,14 @@ const SHORTLY: i64 = 15 * MINUTE;
 /// How far back something is looked for that names the same thing.
 const FAR: i64 = 24 * 60 * MINUTE;
 
+// ============================================================================
+// Internal Helpers: Files and Rights
+// ============================================================================
+
 /// The files a failed command names, in what it printed or in itself.
+///
+/// At most two, as full paths. They are read from the lines that say something
+/// like "no such file", so a failure without such a line gives an empty list.
 fn files_in(record: &Record) -> Vec<PathBuf> {
     let printed = format!("{}\n{}", record.stderr_tail, record.stdout_tail);
     let refused = [
@@ -36,6 +55,8 @@ fn files_in(record: &Record) -> Vec<PathBuf> {
             continue;
         };
         let before = line.get(..at).unwrap_or(line).trim_end_matches([':', ' ']);
+        // The name stands in quotes before the message ("cannot access 'x': No
+        // such file"), or after the last colon ("cat: x: No such file").
         let quoted = before
             .rsplit_once(['\'', '\u{2019}'])
             .and_then(|(rest, _)| rest.rsplit_once(['\'', '\u{2018}']))
@@ -54,6 +75,9 @@ fn files_in(record: &Record) -> Vec<PathBuf> {
 }
 
 /// What this account may do with a file or folder, from its owner and mode.
+///
+/// Returns whether it can be read, whether it can be changed, and who owns it
+/// ("you" for this account). None when it is not there or can not be looked at.
 #[cfg(unix)]
 fn may(path: &Path) -> Option<(bool, bool, String)> {
     use std::os::unix::fs::MetadataExt;
@@ -66,12 +90,16 @@ fn may(path: &Path) -> Option<(bool, bool, String)> {
         .flat_map(str::split_whitespace)
         .filter_map(|n| n.parse().ok())
         .collect();
+    // A mode has three groups of three bits: for the owner, the group and
+    // everyone else. Shifting by 6, 3 or 0 brings the right group to the end,
+    // where 4 means read and 2 means write.
     let shift = match () {
         () if there.uid() == me => 6,
         () if groups.contains(&there.gid()) => 3,
         () => 0,
     };
     let mode = there.mode() >> shift;
+    // Account 0 is root, who may read and write in any case.
     let (reads, writes) = (mode & 4 != 0 || me == 0, mode & 2 != 0 || me == 0);
     let owner = if there.uid() == me {
         "you".to_string()
@@ -81,6 +109,8 @@ fn may(path: &Path) -> Option<(bool, bool, String)> {
     Some((reads, writes, owner))
 }
 
+/// Returns the name of an account from its number, or "account 1234" when the
+/// list of accounts does not have it.
 #[cfg(unix)]
 fn name_of(id: u32) -> String {
     let known = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
@@ -101,6 +131,10 @@ fn folder_that_is_there(path: &Path) -> Option<&Path> {
 
 /// A file as it really is, in a sentence or two: whether it is there, whose it
 /// is, and what that means for reading and changing it.
+///
+/// When it is not there, it tells about the nearest folder that is, and whether
+/// the file could be made without sudo. None when even that can not be looked
+/// at.
 #[cfg(unix)]
 pub(super) fn as_it_is(path: &Path) -> Option<String> {
     let shown = path.display();
@@ -160,6 +194,7 @@ pub(super) fn as_it_is(path: &Path) -> Option<String> {
     Some(text)
 }
 
+/// Whether `path` is the home folder of the account called `owner`.
 fn is_home_of(path: &Path, owner: &str) -> bool {
     let accounts = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
     accounts.lines().any(|line| {
@@ -168,7 +203,8 @@ fn is_home_of(path: &Path, owner: &str) -> bool {
     })
 }
 
-/// What looks like it: the same beginning or the same ending.
+/// Returns up to three names in the same folder that look like the one that is
+/// missing: the same beginning, the same word in it, or a slip of the finger.
 fn what_looks_like_it(path: &Path) -> Vec<String> {
     let Some(name) = path.file_name().map(|n| n.to_string_lossy().to_lowercase()) else {
         return Vec::new();
@@ -196,7 +232,15 @@ fn what_looks_like_it(path: &Path) -> Vec<String> {
     found
 }
 
+// ============================================================================
+// Internal Helpers: A Possible Cause
+// ============================================================================
+
 /// Names that a failure is about: files, programs, services and packages.
+///
+/// In small letters, each once. Words that are in every message, like "error"
+/// or "directory", are left out, because they would connect anything with
+/// anything.
 fn names_in(record: &Record) -> Vec<String> {
     const EVERYWHERE: &[&str] = &[
         "sudo",
@@ -282,6 +326,9 @@ fn names_in(record: &Record) -> Vec<String> {
 
 /// Whether a command takes something away, moves it or closes it off. Those
 /// are the ones after which something else stops working.
+///
+/// A command that is not listed here counts when the safety check calls it
+/// destructive.
 fn takes_something_away(command: &str) -> bool {
     let words: Vec<&str> = command
         .split_whitespace()
@@ -313,6 +360,9 @@ fn takes_something_away(command: &str) -> bool {
 }
 
 /// The newest command before a failure that took away something it names.
+///
+/// `before` is in order of time. A command that failed itself took nothing
+/// away, so it is skipped. None when no command fits.
 fn possible_cause<'a>(before: &'a [Record], failed: &Record) -> Option<&'a Record> {
     let names = names_in(failed);
     before
@@ -321,6 +371,8 @@ fn possible_cause<'a>(before: &'a [Record], failed: &Record) -> Option<&'a Recor
         .filter(|record| record.time_utc_ms <= failed.time_utc_ms && !record.failed())
         .filter(|record| record.command != failed.command && takes_something_away(&record.command))
         .find(|record| {
+            // Only the names in the command itself count. The
+            // ..(*record).clone() fills the other fields from the old record.
             let theirs = names_in(&Record {
                 stdout_tail: String::new(),
                 stderr_tail: String::new(),
@@ -330,7 +382,8 @@ fn possible_cause<'a>(before: &'a [Record], failed: &Record) -> Option<&'a Recor
         })
 }
 
-/// "2 minutes before"
+/// Returns the time between two moments in words, like "2 minutes before". Both
+/// are in milliseconds.
 fn how_long_before(earlier: i64, later: i64) -> String {
     let minutes = (later - earlier) / MINUTE;
     match minutes {
@@ -345,6 +398,9 @@ fn how_long_before(earlier: i64, later: i64) -> String {
 /// The time of the last line that reports trouble, or else of the last line.
 /// Logs write it as "2026-12-24T05:41:02", "2026-12-24 05:41:02" or
 /// "Dec 24 05:41:02".
+///
+/// Returns it in milliseconds, or None when no line begins with a time. The
+/// form with the name of the month has no year, so this year is taken.
 pub(super) fn when_it_went_wrong(log: &str) -> Option<i64> {
     use chrono::{Datelike, Local, NaiveDateTime, TimeZone};
     let time_of = |line: &str| -> Option<i64> {
@@ -393,8 +449,15 @@ pub(super) fn when_it_went_wrong(log: &str) -> Option<i64> {
     last
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 impl Assistant {
     /// Everything on the timeline between two moments, oldest first.
+    ///
+    /// Both ends are in milliseconds. The commands from the user's terminals
+    /// are in `seen`, and the ones that TalkOS wrote down are in the journal.
     fn timeline(&self, from: i64, to: i64) -> Vec<Record> {
         let mut all = self.parts.journal.between(from, to);
         let there = from..=to;
@@ -430,6 +493,9 @@ impl Assistant {
     }
 
     /// What ran shortly before a moment, for a model that explains it.
+    ///
+    /// Up to 8 commands from the 15 minutes before `at` (milliseconds). `but`
+    /// is left out, which is the failure itself. None when nothing ran.
     pub(super) fn what_ran_before(&self, at: i64, but: Option<&Record>) -> Option<Evidence> {
         let before = self.timeline(at - SHORTLY, at);
         let mut lines: Vec<String> = before
@@ -464,6 +530,8 @@ impl Assistant {
     }
 
     /// The files it is about, as they really are.
+    ///
+    /// None when the failure names no file, or nothing can be told about them.
     pub(super) fn files_as_they_are(&self, record: &Record) -> Option<Evidence> {
         let facts: Vec<String> = files_in(record)
             .iter()
@@ -474,6 +542,8 @@ impl Assistant {
 
     /// The short reason was on the screen already, and someone asks why. What
     /// it means here, what is there instead, and what to do next.
+    ///
+    /// None when the failure names no file.
     pub(super) fn more_than_that(&self, record: &Record) -> Option<String> {
         let files = files_in(record);
         let path = files.first()?;
@@ -498,7 +568,12 @@ impl Assistant {
     }
 }
 
-/// "At 5:36 AM", "Yesterday, 5:36 AM", "On Dec 21, 5:36 AM".
+// ============================================================================
+// Internal Helpers: Words for a Time
+// ============================================================================
+
+/// Turns a time into one that a sentence can begin with: "At 5:36 AM",
+/// "Yesterday at 5:36 AM", "On Dec 21, 5:36 AM".
 fn sentence_time(when: &str) -> String {
     match when {
         when if when.starts_with("Yesterday") => when.replacen(", ", " at ", 1),
@@ -507,11 +582,17 @@ fn sentence_time(when: &str) -> String {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::core::exec::runner::Outcome;
 
+    /// Makes the record of a command that ran at that minute. It failed when
+    /// `says` holds an error, and else it went well.
     fn ran(command: &str, minute: i64, says: &str) -> Record {
         let outcome = Outcome {
             exit_code: Some(i32::from(!says.is_empty())),
@@ -524,6 +605,8 @@ mod tests {
         }
     }
 
+    /// Checks which earlier commands are named as a possible cause, and which
+    /// are not.
     #[test]
     fn what_took_it_away_may_be_why() {
         for (earlier, failed, says, is_why) in [
@@ -582,6 +665,8 @@ mod tests {
         assert_eq!(how_long_before(0, 2 * MINUTE), "2 minutes before");
     }
 
+    /// Checks what is said about a missing file and one that is there, and
+    /// which file a message names.
     #[test]
     fn rights_come_from_the_folder_and_not_from_its_name() {
         let dir = tempfile::tempdir().unwrap();
@@ -608,6 +693,8 @@ mod tests {
         assert_eq!(files_in(&failed), [PathBuf::from("/home/sam/my plans")]);
     }
 
+    /// Checks that the line with the error gives the time, in each form that
+    /// logs use.
     #[test]
     fn a_log_says_when_it_went_wrong() {
         use chrono::{Local, TimeZone};
@@ -628,3 +715,5 @@ mod tests {
         assert_eq!(when_it_went_wrong("no time here"), None);
     }
 }
+
+// END OF FILE

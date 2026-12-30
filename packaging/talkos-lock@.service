@@ -1,3 +1,20 @@
+# ============================================================================
+# File: packaging/talkos-lock@.service
+# Module: Closed Folders (system service, one per question)
+# ----------------------------------------------------------------------------
+# PURPOSE
+# --------
+# Writes the rules that keep TalkOS out of folders which somebody closed.
+#
+#   - The "@" makes it a pattern: talkos-lock.socket starts one of these for
+#     every connection, and what comes in over the socket is its input.
+#   - The rules are for AppArmor, and only root can load those. That is why
+#     this is a small program of its own and not a part of the TalkOS service.
+#   - The long list of limits takes away everything that it does not need: it
+#     has no network, no devices, reads home folders only, and ends after a
+#     minute at the latest.
+# ============================================================================
+
 [Unit]
 Description=Which folders TalkOS is kept out of
 CollectMode=inactive-or-failed
@@ -26,3 +43,5 @@ SystemCallArchitectures=native
 UMask=0077
 StateDirectory=talkos-lock
 StateDirectoryMode=0700
+
+# END OF FILE

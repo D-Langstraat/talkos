@@ -1,6 +1,22 @@
-//! The rules that [`super::lock`] has the kernel hold, for AppArmor. `@NAME`,
-//! `@OWN_HOME` and the like are filled in there.
+// ============================================================================
+// File: talkos-core/src/core/exec/lock_rules.rs
+// Module: Lock Rules (AppArmor profile)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// The text of the rules that lock.rs has the kernel hold, written for
+// AppArmor, the part of Ubuntu's kernel that limits single programs.
+//
+//   - There are three profiles: one for commands that a model wrote, one for
+//     Paco himself while he works in one program, and one for what he looks
+//     up with a command of his own.
+//   - Words with an "@", such as @NAME, @OWN_HOME and @FOLDERS, are filled in
+//     by lock.rs before the text is used.
+//   - The lines inside the text that begin with "#" are comments of the
+//     profile itself.
+// ============================================================================
 
+/// The rules as AppArmor reads them, with the "@" words still in them.
 pub(super) const RULES: &str = r#"# A command that a model wrote runs under this. Everything a person may do,
 # except the folders that are closed to it, and the ways around that.
 abi <abi/4.0>,
@@ -178,3 +194,5 @@ profile @LOOKS flags=(attach_disconnected,mediate_deleted) {
   @CLOSED
 }
 "#;
+
+// END OF FILE

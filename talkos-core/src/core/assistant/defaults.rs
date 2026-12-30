@@ -1,7 +1,20 @@
-//! What opens a kind of file, what starts by itself, and the microphone.
-//!
-//! "Make Firefox my default browser", "start Spotify when I log in", "mute my
-//! mic". These are the settings that people send each other screenshots for.
+// ============================================================================
+// File: talkos-core/src/core/assistant/defaults.rs
+// Module: Default Programs (assistant wishes)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Handles what opens a kind of file, what starts by itself, and the
+// microphone: "Make Firefox my default browser", "start Spotify when I log
+// in", "mute my mic". These are the settings that people send each other
+// screenshots for.
+//
+//   - How it fits in: `understand` reads the sentence, and `set_default`
+//     carries it out with the usual tools of the desktop: xdg-mime, the
+//     autostart folder and wpctl. Every change can be taken back.
+//   - Limits: only the kinds in KINDS are known. The mic here is the one of
+//     the computer. Whether Paco listens is a setting of its own.
+// ============================================================================
 
 use super::engine::Assistant;
 use super::reply::Reply;
@@ -11,6 +24,12 @@ use crate::core::lang;
 use crate::t;
 use serde::{Deserialize, Serialize};
 
+// ============================================================================
+// Public API: What Can Be Asked
+// ============================================================================
+
+/// What someone wants with default programs, with what starts by itself, or
+/// with the microphone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Wish {
     /// Which program opens this kind from now on. None asks which one.
@@ -36,11 +55,14 @@ struct Kind {
 }
 
 impl Kind {
+    /// Returns the name of the kind as it stands in an answer.
     fn shown(&self) -> &'static str {
         lang::named("kinds_of_files", self.what)
     }
 }
 
+/// All kinds that can be asked for. The first type of each stands for the whole
+/// kind when it is looked up what opens it now.
 const KINDS: &[Kind] = &[
     Kind {
         words: &["browser", "web browser", "links", "websites", "internet"],
@@ -130,12 +152,19 @@ const KINDS: &[Kind] = &[
     },
 ];
 
+// ============================================================================
+// Internal Helpers: Reading the Sentence
+// ============================================================================
+
+/// Returns the kind that is called exactly this, or None.
 fn kind_called(words: &str) -> Option<&'static Kind> {
     KINDS.iter().find(|kind| kind.words.contains(&words))
 }
 
-/// The kind that is named somewhere, and the words around it.
+/// Finds the kind that is named somewhere in `words`. Returns it with the place
+/// where its name begins and the place after its end, or None.
 fn kind_in(words: &[&str]) -> Option<(&'static Kind, usize, usize)> {
+    // Longer names are tried first, so that "pdf viewer" isn't taken for "pdf".
     (1..=3).rev().find_map(|length| {
         (0..(words.len() + 1).saturating_sub(length)).find_map(|at| {
             kind_called(&words[at..at + length].join(" ")).map(|kind| (kind, at, at + length))
@@ -143,6 +172,8 @@ fn kind_in(words: &[&str]) -> Option<(&'static Kind, usize, usize)> {
     })
 }
 
+/// Reads what someone wants with default programs, with what starts by itself
+/// or with the microphone. Returns None if `text` is about something else.
 pub(super) fn understand(text: &str) -> Option<Wish> {
     let low = text.trim().to_lowercase().replace('\u{2019}', "'");
     if super::at_sign_in::asks_what_starts(&low) {
@@ -167,7 +198,11 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     at_login(&words).or_else(|| opens(&words))
 }
 
-/// "Start Spotify when I log in", "stop Slack from starting by itself".
+/// Reads which program should start by itself, or no longer: "start Spotify when
+/// I log in", "stop Slack from starting by itself". None if it's no such order.
+///
+/// The words for the moment are taken out first. What is left without verbs and
+/// small words is the name.
 fn at_login(words: &[&str]) -> Option<Wish> {
     const WHEN: &[&str] = &[
         "when i log in",
@@ -271,7 +306,9 @@ fn at_login(words: &[&str]) -> Option<Wish> {
     (!name.is_empty() && name.len() <= 3).then(|| Wish::AtLogin(name.join(" "), !no))
 }
 
-/// "Make Firefox my default browser", "always open PDFs with Okular".
+/// Reads which program opens a kind of file: "make Firefox my default browser",
+/// "always open PDFs with Okular". None if it is a wish for this one time, or
+/// if no kind is named.
 fn opens(words: &[&str]) -> Option<Wish> {
     let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
     let default = has(&["default", "standard"]);
@@ -357,7 +394,13 @@ fn opens(words: &[&str]) -> Option<Wish> {
     }
 }
 
+// ============================================================================
+// Integration Points: The Assistant
+// ============================================================================
+
 impl Assistant {
+    /// Carries out one understood wish and returns the answer. If a name fits
+    /// more than one app, it asks which one is meant.
     pub(super) fn set_default(&mut self, wish: Wish) -> Reply {
         let kind = match &wish {
             Wish::Opens(kind, _) | Wish::WhichOpens(kind) => kind_called(kind),
@@ -396,6 +439,8 @@ impl Assistant {
         }
     }
 
+    /// Returns the name of the program that opens this kind now, or None if
+    /// nothing is set.
     fn opener(&self, kind: &Kind) -> Option<String> {
         let now = self.look_up(&format!("xdg-mime query default {}", kind.types[0]));
         let id = now.stdout.trim().trim_end_matches(".desktop").to_string();
@@ -407,6 +452,8 @@ impl Assistant {
         Some(app.map_or(id, |app| app.name.clone()))
     }
 
+    /// Asks which program should open this kind, with a button for each that
+    /// can. If there is only one or none, it says that.
     fn which_opener(&self, kind: &'static Kind) -> Reply {
         let mut fitting: Vec<App> = (self.parts.apps)()
             .into_iter()
@@ -436,6 +483,8 @@ impl Assistant {
         reply
     }
 
+    /// Makes `app` the program for this kind from now on, and writes down what
+    /// it was before.
     fn opens_with(&mut self, kind: &'static Kind, app: &App) -> Reply {
         let set = |id: &str| -> Vec<String> {
             let id = quote(&format!("{id}.desktop"));
@@ -475,6 +524,8 @@ impl Assistant {
         )
     }
 
+    /// Makes the app called `name` start at login, or no longer, as `on` says.
+    /// Returns the answer, or a question if the name fits more than one app.
     pub(super) fn start_at_login(&mut self, name: &str, on: bool) -> Reply {
         if !on {
             if let Some(reply) = self.drop_from_sign_in(name) {
@@ -531,6 +582,8 @@ impl Assistant {
                 false => t!("defaults.doesnt_start_by_itself", name = app.name),
             });
         }
+        // What has to run now, and what takes it back. An app from the system's
+        // folder is switched on by removing the file that hides it.
         let (now, back) = match (on, of_the_system) {
             (true, true) => (remove, hide),
             (true, false) => (add, remove),
@@ -553,7 +606,8 @@ impl Assistant {
         )
     }
 
-    /// The computer's own, for calls. Whether Paco listens is another matter.
+    /// Mutes the microphone of the computer or switches it on again, as `on` says.
+    /// That is for calls. Whether Paco listens is another matter.
     fn mute_the_mic(&mut self, on: bool) -> Reply {
         let set = |on: bool| {
             format!(
@@ -573,6 +627,8 @@ impl Assistant {
     }
 }
 
+/// Returns the name of a kind in small letters for the middle of a sentence.
+/// "PDF" stays as it is.
 fn lower(what: &str) -> String {
     match what.starts_with("PDF") {
         true => what.to_string(),
@@ -580,10 +636,16 @@ fn lower(what: &str) -> String {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The kind and the program are found in many sentences, and a wish for one
+    /// time is left alone.
     #[test]
     fn what_opens_what() {
         let app = |text: &str| match understand(text) {
@@ -642,6 +704,8 @@ mod tests {
         }
     }
 
+    /// The program that starts at login is found, and longer stories are left
+    /// alone.
     #[test]
     fn what_starts_by_itself() {
         for (text, name, on) in [
@@ -666,6 +730,7 @@ mod tests {
         }
     }
 
+    /// Muting is understood for the microphone and not for the sound.
     #[test]
     fn the_mic_is_muted() {
         assert_eq!(understand("mute my microphone"), Some(Wish::Mic(false)));
@@ -673,3 +738,5 @@ mod tests {
         assert_eq!(understand("mute the sound"), None);
     }
 }
+
+// END OF FILE

@@ -1,4 +1,20 @@
-//! "No more notifications from Firefox": one app is quiet, the rest isn't.
+// ============================================================================
+// File: talkos-core/src/core/assistant/app_notices.rs
+// Module: App Notifications (one app)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Turns the notifications of one app off or on: "no more notifications from
+// Firefox". That app is quiet, and the rest is not.
+//
+//   - How it fits in: the engine calls understand() and then app_notices().
+//     The change goes through the same way as every setting, so undo takes it
+//     back.
+//   - Where it is kept: in the settings of the GNOME desktop, which have one
+//     place for each app.
+//   - Limit: requests about all apps, a time or the lock screen are left to
+//     other readers. The words are English.
+// ============================================================================
 
 use super::engine::Assistant;
 use super::reply::Reply;
@@ -7,12 +23,18 @@ use crate::core::desktop::preferences;
 use crate::core::undo::Place;
 use crate::t;
 
+/// One app, and whether it may show notifications.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Wish {
     app: String,
     on: bool,
 }
 
+/// Reads the app and the direction from a message, or returns None when it is
+/// not about the notifications of one app.
+///
+/// Every word that belongs to such a request is known. What is left over has to
+/// be the name of the app.
 pub(super) fn understand(text: &str) -> Option<Wish> {
     const THEM: &[&str] = &["notifications", "notification", "alerts", "popups"];
     const OFF: &[&str] = &[
@@ -79,6 +101,7 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     if !off && !has(ON) {
         return None;
     }
+    // The words that are in none of the lists.
     let rest = words.iter().filter(|w| {
         ![THEM, OFF, ON, AROUND]
             .iter()
@@ -89,6 +112,7 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         return None;
     }
     // "I'm recording, no popups" names no app: whose they are stands beside it.
+    // The words of the name have to stand next to each other, in one piece.
     let first = words.iter().position(|w| *w == name[0])?;
     let is_name = |(word, there): (&&str, &&str)| word == there;
     if !words[first..].iter().zip(&name).all(is_name) {
@@ -101,6 +125,8 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     } else {
         next
     };
+    // The name has to stand beside the word for notifications or a word like
+    // "from". Otherwise the leftover words are about something else.
     let beside = first > 0 && is(first - 1, &["from", "of", "for", "by"])
         || is(next, THEM)
         || is(next, &["from", "sending", "send", "showing", "show"])
@@ -116,6 +142,9 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
 }
 
 /// Where the desktop keeps what it may show of one app.
+///
+/// The desktop names that place after the id of the app, in small letters and
+/// with a dash for every other sign.
 fn place(app: &App) -> Place {
     let id = app.id.trim_end_matches(".desktop").to_lowercase();
     let id: String = id
@@ -130,6 +159,11 @@ fn place(app: &App) -> Place {
 }
 
 impl Assistant {
+    /// Turns the notifications of one app on or off and says so.
+    ///
+    /// When several apps fit the name, it asks which one is meant. When none
+    /// fits, or the setting can not be changed, the answer offers the page of
+    /// the notification settings, or says that it did not work.
     pub(super) fn app_notices(&mut self, wish: &Wish) -> Reply {
         let page = |reply: Reply| {
             reply.choice(t!("app_notices.the_page"), "open the notification settings")
@@ -174,10 +208,16 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Checks that a request about one app is read, and one about all or none
+    /// is not.
     #[test]
     fn one_app_and_not_all_of_them() {
         let wish = |app: &str, on: bool| {
@@ -212,6 +252,7 @@ mod tests {
         }
     }
 
+    /// Checks the name of the place for an id with dots and capitals.
     #[test]
     fn the_place_is_named_like_the_desktop_does() {
         let app = App {
@@ -232,3 +273,5 @@ mod tests {
         );
     }
 }
+
+// END OF FILE

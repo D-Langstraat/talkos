@@ -1,13 +1,20 @@
-//! One yes is one job, and one job asks for the password once.
-//!
-//! `sudo` remembers who typed it for one terminal and one session, and each
-//! command here gets a terminal of its own. So the commands of a job that need
-//! `sudo` run one after the other in a session that they share, which is there
-//! from the first of them to the end of the job. The password itself is kept
-//! nowhere. When the job is over, `sudo` is told to forget it, so nothing that
-//! goes on afterwards can use it.
-//!
-//! Or it stays open for a while, when that is what they want: see [`Kept`].
+// ============================================================================
+// File: talkos-core/src/core/exec/one_job.rs
+// Module: One Job (one password for one yes)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// One yes is one job, and one job asks for the password once.
+//
+//   - Why this is needed: `sudo` remembers who typed it for one terminal and
+//     one session, and each command here gets a terminal of its own.
+//   - How: the commands of a job that need `sudo` run one after the other in
+//     a session that they share. It is there from the first of them to the
+//     end of the job. Its first process is the keeper (keeper.rs).
+//   - The password itself is kept nowhere. When the job is over, `sudo` is
+//     told to forget it, so nothing that goes on afterwards can use it.
+//   - Or it stays open for a while, when that is what they want: see `Kept`.
+// ============================================================================
 
 use super::answers::{From as Source, Screen, Terminal};
 use super::{keeper, lock, only_sudo};
@@ -24,9 +31,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
+// What belongs to the job of this thread. A thread does one job at a time, and
+// another thread knows nothing of it.
 thread_local! {
+    // How many jobs are inside each other. Only the outermost one counts.
     static DEEP: Cell<usize> = const { Cell::new(0) };
+    // The session that the commands of this job share.
     static SESSION: RefCell<Option<Arc<Session>>> = const { RefCell::new(None) };
+    // See `what_for`.
     static WHAT_FOR: RefCell<Option<String>> = const { RefCell::new(None) };
     /// The one that may stay open when the job is over.
     static OPEN: RefCell<Option<Arc<Session>>> = const { RefCell::new(None) };
@@ -42,11 +54,17 @@ thread_local! {
     pub(super) static PRETEND: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
 }
 
-/// Everything that runs in here belongs to one yes.
+// ============================================================================
+// Public API: A Job
+// ============================================================================
+
+/// Does `work` as one job and returns what it returns. Everything that runs in
+/// there belongs to one yes.
 pub fn as_one_job<T>(work: impl FnOnce() -> T) -> T {
-    /// Also when the work ends in a panic.
+    /// Ends the job, also when the work ends in a panic.
     struct Ends;
     impl Drop for Ends {
+        /// Closes the session when the outermost job is over.
         fn drop(&mut self) {
             DEEP.set(DEEP.get() - 1);
             if DEEP.get() == 0 {
@@ -59,7 +77,8 @@ pub fn as_one_job<T>(work: impl FnOnce() -> T) -> T {
     work()
 }
 
-/// What a password is asked for while this runs, in a few words.
+/// Does `work` and returns what it returns. While it runs, `what` says in a few
+/// words what a password is asked for.
 pub fn what_for<T>(what: &str, work: impl FnOnce() -> T) -> T {
     let before = WHAT_FOR.replace(Some(what.to_string()));
     let done = work();
@@ -67,9 +86,14 @@ pub fn what_for<T>(what: &str, work: impl FnOnce() -> T) -> T {
     done
 }
 
+/// Returns what a password is asked for right now, or None if nobody said it.
 pub(super) fn is_for() -> Option<String> {
     WHAT_FOR.with_borrow(Clone::clone)
 }
+
+// ============================================================================
+// Public API: Staying Open
+// ============================================================================
 
 /// Every session that stays open, so that one press closes them all.
 static STAYING: Mutex<Vec<Weak<Session>>> = Mutex::new(Vec::new());
@@ -78,7 +102,7 @@ static STAYING: Mutex<Vec<Weak<Session>>> = Mutex::new(Vec::new());
 static LOOKS_OUT: OnceLock<fn() -> bool> = OnceLock::new();
 /// Goes up each time that all were closed.
 static CLOSED: AtomicU64 = AtomicU64::new(0);
-/// For as long as they like.
+/// This many seconds stand for as long as they like.
 pub const UNTIL_LOCKED: u64 = u64::MAX;
 
 /// What a password opened, for one window and no one else.
@@ -92,15 +116,21 @@ pub const UNTIL_LOCKED: u64 = u64::MAX;
 pub struct Kept(Option<Arc<Session>>);
 
 impl Kept {
-    /// Do a job, with what is open from before. When a password was typed for
+    /// Does a job, with what is open from before. When a password was typed for
     /// it, that stays open for so many seconds, or not at all.
+    ///
+    /// Returns what `work` returned, and whether something was opened by it that
+    /// was not open before.
     pub fn through<T>(&mut self, seconds: Option<u64>, work: impl FnOnce() -> T) -> (T, bool) {
+        // A job inside another one belongs to that one, and so does its
+        // password.
         if DEEP.get() > 0 {
             return (work(), false);
         }
         let seconds = seconds.filter(|_| LOOKS_OUT.get().is_some());
         let before = self.0.take().filter(|open| open.seconds_left().is_some());
         let had_one = before.is_some();
+        // Compared again at the end, to see whether all were closed meanwhile.
         let closed = CLOSED.load(Ordering::SeqCst);
         OPEN.set(before);
         STAYS.set(seconds.is_some());
@@ -122,19 +152,22 @@ impl Kept {
     }
 }
 
-/// For a program that can tell when all has to be closed. The answer is
-/// whether it does from now on.
+/// Takes the function that has all of them closed when it is time. It is for a
+/// program that can tell when that is. The answer of the function is whether
+/// it does so from now on.
 pub fn is_watched_by(looks_out: fn() -> bool) {
     let _ = LOOKS_OUT.set(looks_out);
 }
 
+/// Returns the sessions that are still open, and forgets those that are not.
 fn staying() -> Vec<Arc<Session>> {
     let mut all = STAYING.lock().unwrap_or_else(|e| e.into_inner());
     all.retain(|one| one.upgrade().is_some_and(|s| s.seconds_left().is_some()));
     all.iter().filter_map(Weak::upgrade).collect()
 }
 
-/// The next command is asked for a password again. What runs is finished.
+/// Closes every open session. The next command is asked for a password again.
+/// What runs is finished.
 pub fn close_all() {
     CLOSED.fetch_add(1, Ordering::SeqCst);
     for session in staying() {
@@ -142,21 +175,22 @@ pub fn close_all() {
     }
 }
 
-/// How long the last of them stays open, in seconds.
+/// Returns how long the last of them stays open, in seconds. None if none is.
 pub fn open_for() -> Option<u64> {
     staying().iter().filter_map(|s| s.seconds_left()).max()
 }
 
-/// Whether these lines would be asked for a password in this window, after a
-/// yes.
+/// Returns true if these lines would be asked for a password in this window,
+/// after a yes.
 pub fn asks_for_these(lines: &[String]) -> bool {
     let is_open =
         STAYS.get() && OPEN.with_borrow(|s| s.as_ref().is_some_and(|s| s.seconds_left().is_some()));
     !is_open || !lines.iter().all(|line| only_sudo::is_all_there_is(line))
 }
 
-/// Run what the person typed here, or what was shown to them here and got a
-/// yes. Only that may use what is open.
+/// Does `work` and returns what it returns. `it_is` says that it runs what the
+/// person typed here, or what was shown to them here and got a yes. Only that
+/// may use what is open.
 pub fn by_hand<T>(it_is: bool, work: impl FnOnce() -> T) -> T {
     let before = BY_HAND.replace(it_is);
     let done = work();
@@ -164,8 +198,12 @@ pub fn by_hand<T>(it_is: bool, work: impl FnOnce() -> T) -> T {
     done
 }
 
-/// The session that this command shares with the rest of its job. `None` for
-/// one that doesn't need it.
+// ============================================================================
+// Integration Points: A Session for the Runner
+// ============================================================================
+
+/// Returns the session that this command shares with the rest of its job. None
+/// for one that doesn't need it, and when no session could be made.
 pub(super) fn session_for(command: &str) -> Option<Arc<Session>> {
     let needs = command
         .split(|c: char| !c.is_alphanumeric() && c != '-')
@@ -177,6 +215,8 @@ pub(super) fn session_for(command: &str) -> Option<Arc<Session>> {
     if of_the_job.is_some() {
         return of_the_job;
     }
+    // This session may be from an earlier job. What follows decides whether
+    // this command may go into it.
     let open = OPEN.with_borrow(|s| s.clone().filter(|s| s.is_there()));
     // Anything else in the line would sit in the same terminal, and could ask
     // `sudo` for more.
@@ -199,6 +239,8 @@ pub(super) fn session_for(command: &str) -> Option<Arc<Session>> {
     of_the_job
 }
 
+/// Makes a new session. If that fails, it is noted in the log and the command
+/// runs without one.
 fn a_new_one() -> Option<Arc<Session>> {
     Session::open()
         .inspect_err(|e| log::warn!("a job without a session of its own: {e}"))
@@ -206,10 +248,17 @@ fn a_new_one() -> Option<Arc<Session>> {
         .map(Arc::new)
 }
 
+// ============================================================================
+// Internal Helpers: The Session
+// ============================================================================
+
+/// A terminal with a keeper in it, and the lines to talk with it.
 pub(super) struct Session {
     keeper: Mutex<Child>,
     pub terminal: Terminal,
+    /// Our end of the socket, for orders.
     orders: Mutex<UnixStream>,
+    /// The lines that the keeper says.
     news: Mutex<mpsc::Receiver<String>>,
     /// Where it shows what a program writes past its output.
     shows: Arc<Mutex<Option<Arc<Mutex<Screen>>>>>,
@@ -218,6 +267,8 @@ pub(super) struct Session {
 }
 
 impl Session {
+    /// Starts a keeper in a terminal of its own, and returns when it is ready
+    /// for orders.
     fn open() -> std::io::Result<Self> {
         let (terminal, theirs) = Terminal::open()?;
         let (orders, its) = UnixStream::pair()?;
@@ -243,12 +294,17 @@ impl Session {
         // SAFETY: only system calls that are allowed between fork and exec, on
         // a descriptor that is open at that point.
         unsafe {
+            // A session of its own, with that terminal as its terminal. This is
+            // what `sudo` goes by.
             keeper.pre_exec(move || {
                 if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY, 0) < 0 {
                     return Err(std::io::Error::last_os_error());
                 }
                 // What a command leaves running goes on after the session.
                 libc::signal(libc::SIGHUP, libc::SIG_IGN);
+                // The keeper looks for its socket at a fixed number. dup2 makes
+                // a copy there that stays open at exec. If it has that number
+                // already, only the mark that closes it has to go.
                 let there = match socket {
                     keeper::SOCKET => libc::fcntl(socket, libc::F_SETFD, 0),
                     _ => libc::dup2(socket, keeper::SOCKET),
@@ -268,10 +324,15 @@ impl Session {
             });
         }
         let started = keeper.spawn()?;
+        // Our copy of its end has to go. Otherwise nobody would notice when the
+        // keeper is gone.
         drop(keeper);
         drop(its);
         let news = orders.try_clone()?;
         let (tells, told) = mpsc::channel();
+        // One thread passes on what the keeper says, and one shows what
+        // programs write to the terminal. Both end by themselves with the
+        // session.
         std::thread::spawn(move || {
             for line in BufReader::new(news).lines().map_while(Result::ok) {
                 if tells.send(line).is_err() {
@@ -308,31 +369,39 @@ impl Session {
         }
     }
 
+    /// Returns the next line of the keeper. An error if none comes within ten
+    /// seconds.
     fn next_news(&self) -> std::io::Result<String> {
         let news = self.news.lock().unwrap_or_else(|e| e.into_inner());
         news.recv_timeout(Duration::from_secs(10))
             .map_err(|_| std::io::Error::other("the session says nothing"))
     }
 
+    /// Says on which screen the text of the terminal is shown from now on, or
+    /// that it is shown on none.
     pub fn show(&self, screen: Option<Arc<Mutex<Screen>>>) {
         *self.shows.lock().unwrap_or_else(|e| e.into_inner()) = screen;
     }
 
+    /// Returns true if the keeper still runs.
     fn is_there(&self) -> bool {
         let mut keeper = self.keeper.lock().unwrap_or_else(|e| e.into_inner());
         matches!(keeper.try_wait(), Ok(None))
     }
 
+    /// Locks and returns the time when this session is over.
     fn until(&self) -> MutexGuard<'_, Option<u64>> {
         self.until.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// It belongs to the job that goes on now.
+    /// Returns true if it belongs to the job that goes on now, and was never told
+    /// how long it stays.
     fn is_new(&self) -> bool {
         self.until().is_none()
     }
 
-    /// `None` for one that is over, or that was never to stay.
+    /// Returns how long it still stays open. None for one that is over, or that
+    /// was never to stay.
     fn seconds_left(&self) -> Option<u64> {
         let until = (*self.until())?;
         let left = until.saturating_sub(keeper::since_the_start().as_secs());
@@ -340,8 +409,10 @@ impl Session {
         (left > 1 && self.is_there()).then_some(left)
     }
 
-    /// Whether it does: not when nobody typed a password in it.
+    /// Has the session stay open for so many seconds, and returns whether it does.
+    /// It doesn't when nobody typed a password in it.
     fn stay_open(self: &Arc<Self>, seconds: u64) -> bool {
+        // These brackets let go of the lock before the answer is waited for.
         {
             let orders = self.orders.lock().unwrap_or_else(|e| e.into_inner());
             if keeper::ask_if_open(&orders).is_err() {
@@ -362,7 +433,10 @@ impl Session {
         LOOKS_OUT.get().is_some_and(|looks_out| looks_out())
     }
 
-    /// It ends by itself then, whatever becomes of this program.
+    /// Ends the session in so many seconds, or earlier if that was said before.
+    ///
+    /// The keeper counts the time itself. So it ends whatever becomes of this
+    /// program.
     fn let_go_after(&self, seconds: u64) {
         let at = keeper::since_the_start().as_secs().saturating_add(seconds);
         let mut until = self.until();
@@ -371,11 +445,14 @@ impl Session {
         let orders = self.orders.lock().unwrap_or_else(|e| e.into_inner());
         if let Err(e) = keeper::let_go_after(&orders, seconds) {
             log::warn!("a session doesn't hear that it's over: {e}");
+            // It can't be told, so the socket is closed. The keeper takes that
+            // as the end.
             let _ = orders.shutdown(std::net::Shutdown::Both);
         }
     }
 
-    /// Start one more command in it.
+    /// Starts one more command in it, and returns it once the keeper says that it
+    /// runs.
     pub fn start(self: &Arc<Self>, command: &str, cwd: &Path) -> std::io::Result<Started> {
         let (out, its_out) = std::io::pipe()?;
         let (err, its_err) = std::io::pipe()?;
@@ -399,6 +476,7 @@ impl Session {
 }
 
 impl Drop for Session {
+    /// Ends the session, and waits until the password is forgotten.
     fn drop(&mut self) {
         // The keeper hears that nobody is there any more, has the password
         // forgotten and goes. What a command left running on purpose stays.
@@ -409,8 +487,8 @@ impl Drop for Session {
     }
 }
 
-/// Until it has gone by itself. When it takes too long it is ended, and what
-/// `sudo` remembers is worth nothing without it.
+/// Waits until the keeper has gone by itself. When it takes too long it is
+/// ended, and what `sudo` remembers is worth nothing without it.
 fn wait_for(keeper: &mut Child) {
     let since = Instant::now();
     while matches!(keeper.try_wait(), Ok(None)) {
@@ -432,6 +510,9 @@ pub(super) struct Started {
 }
 
 impl Started {
+    /// Looks whether it has ended, without waiting. None means that it still
+    /// runs. Inside is its exit code, or None when it was ended by a signal or
+    /// the keeper is gone.
     pub fn ended(&self) -> Option<Option<i32>> {
         let news = self.session.news.lock().unwrap_or_else(|e| e.into_inner());
         match news.try_recv() {
@@ -441,8 +522,11 @@ impl Started {
         }
     }
 
-    /// Nothing helped: it goes, and the session with it.
+    /// Ends the command by force, and the session with it. It is for when nothing
+    /// else helped.
     pub fn kill(&self) {
+        // First the socket is closed, so the keeper has time to have the
+        // password forgotten.
         let orders = &self.session.orders;
         let orders = orders.lock().unwrap_or_else(|e| e.into_inner());
         let _ = orders.shutdown(std::net::Shutdown::Both);
@@ -464,10 +548,15 @@ impl Started {
     }
 }
 
-/// Ended, and only waiting to be noticed.
+/// Returns true if a process has ended and only waits to be noticed. "Z" is
+/// the kernel's mark for that.
 fn has_ended(pid: i32) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|state| state.contains(") Z "))
 }
+
+// ============================================================================
+// Testing
+// ============================================================================
 
 #[cfg(test)]
 mod tests {
@@ -477,11 +566,14 @@ mod tests {
     /// Says each time that it was told to forget.
     const SUDO: &str = "#!/bin/bash\n[ \"$1\" = -k ] && echo forgot >> \"$HOME/told\"\nexit 0\n";
 
+    /// Returns true if a process with this number runs.
     fn is_running(pid: &str) -> bool {
         std::fs::read_to_string(format!("/proc/{}/stat", pid.trim()))
             .is_ok_and(|state| !state.contains(") Z "))
     }
 
+    /// Makes a session with the pretend `sudo` of these tests in the folder
+    /// `home`.
     fn a_session(home: &Path) -> Arc<Session> {
         let sudo = home.join("sudo");
         std::fs::write(&sudo, SUDO).unwrap();
@@ -553,3 +645,5 @@ mod tests {
         assert!(is_running(&keeper.to_string()));
     }
 }
+
+// END OF FILE

@@ -1,19 +1,35 @@
-//! What a list of drives comes to. The fullest line of it is often a disc or
-//! an app's own image, and those are always full, because nothing can be
-//! written there. "Which is the fullest" is about the drives that can run out
-//! of room, and the others only get a word.
+// ============================================================================
+// File: talkos-core/src/core/assistant/how_full.rs
+// Module: How Full (assistant)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// What a list of drives, as printed by `df`, comes to. It is handed to the
+// model together with the list.
+//
+//   - Why: the fullest line of it is often a disc or an app's own image, and
+//     those are always full, because nothing can be written there. "Which is
+//     the fullest" is about the drives that can run out of room, and the
+//     others only get a word.
+// ============================================================================
 
-/// A line of `df` whose room can run out, or one that says nothing about it.
+/// One line of the list that names a place and how full it is.
 struct Row<'a> {
     device: &'a str,
+    /// The folder where the drive can be found.
     place: &'a str,
+    /// In percent.
     used: u32,
 }
 
 use crate::t;
 
+/// Reads the lines that have a percentage and a folder behind it. All others,
+/// like the line with the titles, are skipped.
 fn rows(printed: &str) -> Vec<Row<'_>> {
     let read = |line: &'_ str| -> Option<(String, usize)> {
+        // The columns of `df` differ with its options, so the one with the
+        // percentage is searched for instead of counted.
         let at = line.split_whitespace().position(|w| {
             w.strip_suffix('%')
                 .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
@@ -35,7 +51,8 @@ fn rows(printed: &str) -> Vec<Row<'_>> {
         .collect()
 }
 
-/// A disc and an image can only be read, so they are full from the start.
+/// Returns whether it can only be read, like a disc or the image of an app.
+/// Those are full from the start.
 fn only_read(row: &Row) -> bool {
     ["/dev/sr", "/dev/cdrom", "/dev/loop", "squashfs"]
         .iter()
@@ -43,7 +60,8 @@ fn only_read(row: &Row) -> bool {
         || row.place.starts_with("/snap/")
 }
 
-/// Those that are a part of the memory, and gone when it's switched off.
+/// Returns whether it is a part of the memory, and gone when the computer is
+/// switched off.
 fn in_memory(row: &Row) -> bool {
     ["tmpfs", "udev", "devtmpfs", "efivarfs", "overlay", "none"].contains(&row.device)
         || ["/run", "/dev", "/sys", "/proc"]
@@ -51,6 +69,8 @@ fn in_memory(row: &Row) -> bool {
             .any(|place| row.place.starts_with(place))
 }
 
+/// Returns the everyday words for a folder where a drive is: "/" is the drive
+/// that Ubuntu is on.
 fn in_plain_words(place: &str) -> String {
     match place {
         "/" => t!("how_full.of_ubuntu").to_string(),
@@ -65,7 +85,8 @@ fn in_plain_words(place: &str) -> String {
     }
 }
 
-/// For whoever answers a question about that list.
+/// Returns a sentence about the fullest drive for whoever answers a question
+/// about the list, or None when `printed` is no such list.
 pub(super) fn what_it_comes_to(printed: &str) -> Option<String> {
     let rows = rows(printed);
     let real = |row: &&Row| !only_read(row) && !in_memory(row);
@@ -85,6 +106,10 @@ pub(super) fn what_it_comes_to(printed: &str) -> Option<String> {
     Some(says)
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,6 +123,7 @@ tmpfs           1.6G  2.1M  1.6G   1% /run
 /dev/sr0        6.2G  6.2G     0 100% /media/ana/Ubuntu 26.04 LTS amd64
 /dev/loop3       75M   75M     0 100% /snap/core22/1033";
 
+    /// Proves that a disc is never the answer, and is only mentioned.
     #[test]
     fn a_disc_is_always_full_and_no_answer() {
         let says = what_it_comes_to(LIST).unwrap();
@@ -114,6 +140,7 @@ tmpfs           1.6G  2.1M  1.6G   1% /run
         );
     }
 
+    /// Proves that a percentage alone doesn't make a list of drives.
     #[test]
     fn other_output_says_nothing() {
         for printed in ["", "3 packets, 0% packet loss", "a\nb", "50% done"] {
@@ -121,3 +148,5 @@ tmpfs           1.6G  2.1M  1.6G   1% /run
         }
     }
 }
+
+// END OF FILE

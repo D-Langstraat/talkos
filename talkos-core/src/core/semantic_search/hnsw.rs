@@ -2,9 +2,15 @@
 // File: talkos-core/src/core/semantic_search/hnsw.rs
 // Module: HNSW Graph (Hierarchical Navigable Small World)
 // ----------------------------------------------------------------------------
-// PURPOSE (ST-0902)
+// PURPOSE
 // --------
-// Approximate nearest neighbor search over L2-normalized vectors.
+// Finds the stored vectors nearest to a question without comparing it with
+// every one of them (ST-0902). meaning.rs uses it for search by meaning.
+//
+// How it works: every vector is a node with links to some near ones. A few
+// nodes also live on higher layers, where the links reach further. A search
+// starts at the top, walks from node to node towards the question, and goes
+// down a layer when nothing nearer is linked.
 //
 // Why this is written here instead of pulled in as a crate:
 //   - TalkOS vectors come in two shapes: feature-hashed text vectors, which are
@@ -15,9 +21,9 @@
 //     the same graph and the same results. Node levels therefore come from a
 //     fixed hash of the node number, never from a random number generator.
 //
-// The graph only proposes candidates. Exact scoring happens afterwards, in the
-// search service, so an approximate miss can cost recall but never produces a
-// wrong score.
+// The graph only chooses which vectors are compared. Every similarity that it
+// returns is computed exactly, so a near vector can be missed now and then, but
+// a score is never wrong.
 // ============================================================================
 
 use std::cmp::{Ordering, Reverse};
@@ -36,7 +42,9 @@ const MAX_LEVEL: usize = 8;
 // Vectors
 // ============================================================================
 
-/// A stored vector. Assumed to be L2-normalized by the caller.
+/// A stored vector, in whichever of the two forms is smaller. Assumed to be
+/// L2-normalized (of length one) by the caller: then the dot product of two
+/// vectors is their cosine similarity.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StoredVector {
     Dense(Box<[f32]>),
@@ -70,6 +78,7 @@ impl StoredVector {
         }
     }
 
+    /// Returns the vector written out in full, `dims` numbers long.
     fn to_dense(&self, dims: usize) -> Vec<f32> {
         match self {
             StoredVector::Dense(v) => v.to_vec(),
@@ -123,6 +132,9 @@ impl StoredVector {
                     values: bv,
                 },
             ) => {
+                // Both lists of places are in ascending order, so one walk
+                // through both finds the places they share. Everywhere else one
+                // side is zero and adds nothing.
                 let (mut i, mut j, mut sum) = (0, 0, 0.0);
                 while i < ai.len() && j < bi.len() {
                     match ai[i].cmp(&bi[j]) {
@@ -141,6 +153,8 @@ impl StoredVector {
     }
 }
 
+/// Returns the dot product of two full vectors of the same length: the sum of
+/// the products, place by place.
 fn dot(a: &[f32], b: &[f32]) -> f32 {
     // Fixed-width lanes let the compiler vectorize this without unsafe code.
     let mut lanes = [0.0f32; 8];
@@ -168,6 +182,9 @@ struct Scored {
 
 impl Eq for Scored {}
 impl Ord for Scored {
+    /// Compares by similarity first. The two node numbers are swapped, so that
+    /// the lower one counts as the greater. `total_cmp` puts every float in a
+    /// fixed order, even NaN.
     fn cmp(&self, other: &Self) -> Ordering {
         self.sim
             .total_cmp(&other.sim)
@@ -175,11 +192,13 @@ impl Ord for Scored {
     }
 }
 impl PartialOrd for Scored {
+    /// Same order as `cmp`; there is always one.
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
+/// One vector in the graph, with the items that have it and its links.
 #[derive(Debug)]
 struct Node {
     vector: StoredVector,
@@ -192,6 +211,9 @@ struct Node {
 }
 
 /// Reusable "have I been here" marks, so a query does not allocate a set.
+///
+/// A node was seen if its mark equals the number of this round. The next round
+/// only counts up, and the old marks need no clearing.
 #[derive(Debug, Default)]
 struct Visited {
     marks: Vec<u32>,
@@ -199,11 +221,15 @@ struct Visited {
 }
 
 impl Visited {
+    /// Begins a new round for a graph of `len` nodes.
     fn start(&mut self, len: usize) {
         if self.marks.len() < len {
             self.marks.resize(len, 0);
         }
         self.round = self.round.wrapping_add(1);
+        // After four billion rounds the number starts again at zero, and an old
+        // mark could look like a new one. That is the only time all are
+        // cleared.
         if self.round == 0 {
             self.marks.fill(0);
             self.round = 1;
@@ -234,10 +260,15 @@ pub struct Hnsw {
 }
 
 impl Hnsw {
+    /// Makes an empty index for vectors that are `dims` wide, with the usual
+    /// settings.
     pub fn new(dims: usize) -> Self {
         Self::with_params(dims, DEFAULT_M, DEFAULT_EF_CONSTRUCTION)
     }
 
+    /// Makes an empty index. `m` is the number of links per node,
+    /// `ef_construction` the number of candidates looked at for each new one.
+    /// More of either finds more and takes longer.
     pub fn with_params(dims: usize, m: usize, ef_construction: usize) -> Self {
         Self {
             dims,
@@ -256,10 +287,12 @@ impl Hnsw {
         self.items as usize
     }
 
+    /// Returns true if nothing was inserted yet.
     pub fn is_empty(&self) -> bool {
         self.nodes.is_empty()
     }
 
+    /// Returns how wide the vectors have to be.
     pub fn dims(&self) -> usize {
         self.dims
     }
@@ -295,6 +328,8 @@ impl Hnsw {
         self.items = item.checked_add(1).ok_or("index is full")?;
 
         let stored = StoredVector::from_dense(vector);
+        // The fingerprint only narrows it down: two different vectors can have
+        // the same one, so they are compared in full.
         let same = self.by_fingerprint.entry(stored.fingerprint()).or_default();
         if let Some(&node) = same
             .iter()
@@ -317,6 +352,8 @@ impl Hnsw {
             self.entry = Some(id);
             return Ok(item);
         };
+        // A node has one list of links for each layer it lives on, so the
+        // length says how high it reaches.
         let top = self.nodes[entry as usize].links.len() - 1;
 
         // Walk down from the top to the first layer this node lives on.
@@ -335,6 +372,8 @@ impl Hnsw {
             entries = found.iter().map(|s| s.node).collect();
         }
 
+        // Searches start at the highest node, so a node that reaches higher
+        // than all others takes that place.
         if level > top {
             self.entry = Some(id);
         }
@@ -342,6 +381,10 @@ impl Hnsw {
     }
 
     /// The `k` most similar items, best first. `ef` trades speed for recall.
+    ///
+    /// Returns pairs of item number and similarity. The list is empty when the
+    /// index is empty or the question is not as wide as the vectors. A greater
+    /// `ef` looks at more nodes.
     pub fn search(&mut self, query: &[f32], k: usize, ef: usize) -> Vec<(u32, f32)> {
         let Some(mut entry) = self.entry else {
             return Vec::new();
@@ -365,6 +408,9 @@ impl Hnsw {
     }
 
     /// Follow the single best link until nothing nearby is closer.
+    ///
+    /// Returns the node where it stops. It begins at `start` and uses only the
+    /// links on `layer`.
     fn greedy(&self, query: &[f32], start: u32, layer: usize) -> u32 {
         let mut best = Scored {
             sim: self.similarity(start, query),
@@ -386,6 +432,11 @@ impl Hnsw {
     }
 
     /// Best-first search of one layer. Returns up to `ef` nodes, best first.
+    ///
+    /// It begins at all of `entries`. `frontier` holds the nodes whose links
+    /// are still to be followed, the best on top. `best` holds the results so
+    /// far, and `Reverse` puts the worst of them on top, where it is quick to
+    /// look at and to drop.
     fn search_layer(
         &mut self,
         query: &[f32],
@@ -393,6 +444,9 @@ impl Hnsw {
         ef: usize,
         layer: usize,
     ) -> Vec<Scored> {
+        // The marks are taken out of `self` while they are used, because the
+        // borrow checker does not allow changing them and reading the nodes at
+        // once. They are put back at the end.
         let mut visited = std::mem::take(&mut self.visited);
         visited.start(self.nodes.len());
 
@@ -414,6 +468,8 @@ impl Hnsw {
 
         while let Some(current) = frontier.pop() {
             let worst = best.peek().map(|r| r.0);
+            // The best node left is worse than the worst result, so nothing
+            // that it links to is likely to help.
             if best.len() >= ef && worst.is_some_and(|w| current < w) {
                 break;
             }
@@ -444,6 +500,10 @@ impl Hnsw {
     /// Pick up to `max` neighbors that are close to the new node but not
     /// redundant with each other. Without this, tight clusters (many near
     /// identical log lines, say) become islands the search cannot leave.
+    ///
+    /// `sorted` must have the best first. A candidate is redundant when it is
+    /// closer to one that was already chosen than to the new node. If there is
+    /// still room at the end, the best of the redundant ones fill it.
     fn select_diverse(&self, sorted: &[Scored], max: usize) -> Vec<u32> {
         let mut chosen: Vec<Scored> = Vec::with_capacity(max);
         let mut skipped: Vec<u32> = Vec::new();
@@ -494,12 +554,19 @@ impl Hnsw {
     }
 }
 
-/// Highest layer for a node: geometric with ratio 1/m, taken from a fixed hash.
+/// Returns the highest layer for a node.
+///
+/// Each layer has about 1/m of the nodes of the one below. The choice looks
+/// random but comes from a fixed hash of `id`, so it is always the same.
 fn level_for(id: u32, m: usize) -> usize {
+    // These steps mix the bits of the number (the SplitMix64 method), so that
+    // neighboring ids give very different results.
     let mut z = u64::from(id).wrapping_add(0x9E37_79B9_7F4A_7C15);
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     z ^= z >> 31;
+    // The upper 53 bits become a number above 0 and up to 1. That is as many
+    // bits as an f64 holds exactly, and the +1 keeps ln() away from zero.
     let unit = ((z >> 11) as f64 + 1.0) / (1u64 << 53) as f64;
     ((-unit.ln() / (m as f64).ln()) as usize).min(MAX_LEVEL)
 }
@@ -515,6 +582,7 @@ mod tests {
     /// Small fixed generator so tests never depend on a crate or the clock.
     struct Lcg(u64);
     impl Lcg {
+        /// Returns the next pseudo random number.
         fn next(&mut self) -> u64 {
             self.0 = self
                 .0
@@ -522,17 +590,20 @@ mod tests {
                 .wrapping_add(1_442_695_040_888_963_407);
             self.0 >> 33
         }
+        /// Returns the next number from 0 up to, but not including, 1.
         fn unit(&mut self) -> f32 {
             (self.next() % 10_000) as f32 / 10_000.0
         }
     }
 
+    /// Returns the vector scaled to a length of one.
     fn normalize(mut v: Vec<f32>) -> Vec<f32> {
         let n = v.iter().map(|x| x * x).sum::<f32>().sqrt();
         v.iter_mut().for_each(|x| *x /= n);
         v
     }
 
+    /// Returns a random vector of length one, `dims` wide and full of numbers.
     fn dense(rng: &mut Lcg, dims: usize) -> Vec<f32> {
         normalize((0..dims).map(|_| rng.unit() - 0.5).collect())
     }
@@ -553,6 +624,7 @@ mod tests {
         normalize(v)
     }
 
+    /// Returns the true `k` nearest to `q`, found by comparing with everything.
     fn brute(data: &[Vec<f32>], q: &[f32], k: usize) -> Vec<u32> {
         let mut s: Vec<Scored> = data
             .iter()
@@ -566,6 +638,8 @@ mod tests {
         s.into_iter().take(k).map(|s| s.node).collect()
     }
 
+    /// Returns the share of the true ten nearest that the graph finds, from 0
+    /// to 1, over all queries.
     fn recall(data: &[Vec<f32>], queries: &[Vec<f32>], ef: usize) -> f64 {
         let mut index = Hnsw::new(data[0].len());
         for v in data {
@@ -580,12 +654,15 @@ mod tests {
         hits as f64 / (queries.len() * 10) as f64
     }
 
+    /// A search in an empty index gives an empty list.
     #[test]
     fn empty_index_returns_nothing() {
         let mut index = Hnsw::new(4);
         assert!(index.search(&[1.0, 0.0, 0.0, 0.0], 5, 10).is_empty());
     }
 
+    /// A vector that is too short or holds NaN is refused and leaves nothing
+    /// behind.
     #[test]
     fn rejects_bad_vectors() {
         let mut index = Hnsw::new(4);
@@ -594,6 +671,7 @@ mod tests {
         assert!(index.is_empty());
     }
 
+    /// The dot product is the same in all combinations of the two forms.
     #[test]
     fn sparse_and_dense_dots_agree() {
         let mut rng = Lcg(3);
@@ -607,6 +685,8 @@ mod tests {
         assert!((da.dot_stored(&sb) - expected).abs() < 1e-5);
     }
 
+    /// A search for a stored vector finds that one first, with a similarity of
+    /// one.
     #[test]
     fn finds_an_exact_match_first() {
         let mut rng = Lcg(11);
@@ -622,6 +702,7 @@ mod tests {
         }
     }
 
+    /// On dense vectors at least nine of ten true neighbors are found.
     #[test]
     fn recall_on_dense_vectors() {
         let mut rng = Lcg(42);
@@ -631,6 +712,7 @@ mod tests {
         assert!(r >= 0.90, "recall was {r}");
     }
 
+    /// The same on vectors that look like hashed text, with almost all zeros.
     #[test]
     fn recall_on_hashed_text_vectors() {
         let mut rng = Lcg(7);
@@ -640,6 +722,8 @@ mod tests {
         assert!(r >= 0.90, "recall was {r}");
     }
 
+    /// 300 copies of one vector neither hide the others nor get lost
+    /// themselves.
     #[test]
     fn duplicates_do_not_trap_the_search() {
         let mut rng = Lcg(5);
@@ -660,6 +744,8 @@ mod tests {
         assert!(copies.iter().all(|(item, _)| *item < 300));
     }
 
+    /// The same with 300 vectors that are almost equal, which do not share a
+    /// node.
     #[test]
     fn near_duplicates_do_not_trap_the_search() {
         let mut rng = Lcg(6);
@@ -684,6 +770,7 @@ mod tests {
         assert!(found >= 290, "found {found} of 300");
     }
 
+    /// The same vectors in the same order give the same answers.
     #[test]
     fn same_input_gives_same_graph() {
         let mut rng = Lcg(9);
@@ -701,3 +788,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

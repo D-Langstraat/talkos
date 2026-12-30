@@ -1,6 +1,17 @@
-//! TalkOS on a desktop of its own, with the web beside it and everything else
-//! on a usual one, or as a window among the others. The desktop does it, and
-//! here is how to ask for it.
+// ============================================================================
+// File: talkos-core/src/core/assistant/own_desktop.rs
+// Module: Own Desktop
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// TalkOS on a desktop of its own, with the web beside it and everything else
+// on a usual one, or as a window among the others.
+//
+//   - The desktop does it, and here is how to ask for it: a switch in the
+//     settings (org.talkos.desktop) that the desktop part of TalkOS reads.
+//   - Limit: with an older desktop part the switch isn't there. Then the
+//     answer says that the new part is needed.
+// ============================================================================
 
 use super::again::CHATTER;
 use super::engine::Assistant;
@@ -8,14 +19,20 @@ use super::reply::Reply;
 use crate::core::exec::plan::quote;
 use crate::t;
 
+/// What a button says to put TalkOS on its own desktop.
 pub(super) const TAKE: &str = "take your own desktop";
+/// What a button says to make it a window again.
 pub(super) const WINDOW: &str = "go back to being a window";
+/// The switch: "own", "window", or empty before anybody decided.
 const KEY: &str = "org.talkos.desktop own-desktop";
+/// The names of the three desktops.
 const NAMES: &str = "org.talkos.desktop own-names";
-/// The name of his is the same in every language, until they give it another.
+/// The name of Paco's desktop. It is the same in every language, until the
+/// user gives it another.
 const HIS: &str = "TalkOS";
 
-/// Whether it should have one, when that is what they say.
+/// Returns whether TalkOS should have its own desktop (true) or be a window
+/// (false), or None when the text asks for neither.
 pub(super) fn understand(text: &str) -> Option<bool> {
     let low = text.to_lowercase().replace('\u{2019}', "'");
     let all: Vec<&str> = low
@@ -35,7 +52,8 @@ pub(super) fn understand(text: &str) -> Option<bool> {
     if words.len() > 18 || words.first().is_some_and(|w| asks.contains(w)) {
         return None;
     }
-    // His name says hello as often as it names him, so it only counts here.
+    // His name says hello as often as it names him, so `words` is without it.
+    // It counts here, and so this looks at all of the words.
     const HIM: &[&str] = &[
         "you", "your", "yours", "yourself", "you're", "paco", "paco's", "talkos", "terminal",
     ];
@@ -103,18 +121,24 @@ pub(super) fn understand(text: &str) -> Option<bool> {
 }
 
 impl Assistant {
+    /// Whether TalkOS has its own desktop now, or None if the desktop part
+    /// doesn't know the switch.
     pub(super) fn has_its_own_desktop(&self) -> Option<bool> {
         let now = self.look_up(&format!("gsettings get {KEY}"));
         let now = now.success().then_some(now.stdout)?;
         Some(now.trim().trim_matches('\'') == "own")
     }
 
+    /// Returns the command that gives it a desktop of its own, or makes it a
+    /// window.
     pub(super) fn way_command(own: bool) -> String {
         format!("gsettings set {KEY} {}", if own { "own" } else { "window" })
     }
 
-    /// The three names in their language, as long as nobody chose others.
+    /// Gives the three desktops names in the user's language, as long as nobody
+    /// chose others.
     fn name_the_three(&self) {
+        // The signs that would end the name too early are taken out of it.
         let quoted = |name: &str| format!("'{}'", name.replace(['"', '\\', '\''], ""));
         let list = |names: [&str; 3]| format!("[{}]", names.map(quoted).join(", "));
         let ours = list([t!("own_desktop.web"), HIS, t!("own_desktop.usual")]);
@@ -128,6 +152,8 @@ impl Assistant {
         }
     }
 
+    /// Switches between its own desktop and a window, and returns the answer
+    /// with the way back. If it is so already, only that is said.
     pub(super) fn own_desktop(&mut self, own: bool) -> Reply {
         let Some(now) = self.has_its_own_desktop() else {
             return Reply::sorry(t!("desktops.needs_the_new_part"));
@@ -151,8 +177,9 @@ impl Assistant {
         self.remember_change(says, t!("own_desktop.about").into(), Vec::new(), vec![back])
     }
 
-    /// Where it starts out: who is new gets the three desktops, and who has it
-    /// some other way already keeps that. Only decided once.
+    /// Decides where TalkOS starts out: who is new gets the three desktops, and
+    /// who has it some other way already keeps that. Only decided once, while
+    /// the switch is still empty.
     pub fn finds_its_place(&self) {
         let now = self.look_up(&format!("gsettings get {KEY}"));
         if now.success() && now.stdout.trim() == "''" {
@@ -162,10 +189,16 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Both wishes are read in many wordings, and other talk about desktops is
+    /// left alone.
     #[test]
     fn one_of_its_own_or_a_window() {
         for (said, own) in [
@@ -196,3 +229,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

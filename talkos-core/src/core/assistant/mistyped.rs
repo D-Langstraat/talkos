@@ -1,12 +1,24 @@
-//! A command with a slip of the finger in it.
-//!
-//! Other tools with a command line read the line as a whole, run it, and let
-//! the error say what was wrong. So does this: a line that is written like a
-//! command is one, also when its program isn't here, and it gets the same
-//! remedy as if Bash had said so. No model has to look at it. What people
-//! mistype most, beside names, is well known from thefuck, an open source
-//! tool that repairs the last command; the kinds of mistakes here follow what
-//! its users met.
+// ============================================================================
+// File: talkos-core/src/core/assistant/mistyped.rs
+// Module: Mistyped Commands
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// A command with a slip of the finger in it.
+//
+// Other tools with a command line read the line as a whole, run it, and let
+// the error say what was wrong. So does this: a line that is written like a
+// command is one, also when its program isn't here, and it gets the same
+// remedy as if Bash had said so. No model has to look at it.
+//
+//   - How it fits in: `unknown_program` helps to tell a command from talk.
+//     The others find out what was meant, after a command failed.
+//   - What people mistype most, beside names, is well known from thefuck, an
+//     open source tool that repairs the last command. The kinds of mistakes
+//     here follow what its users met.
+//   - Nothing is run or corrected here. The functions only say what was
+//     probably meant.
+// ============================================================================
 
 use super::slips;
 use crate::core::exec::lexer;
@@ -14,7 +26,7 @@ use crate::core::text::{edit_distance, is_typo_of};
 use std::collections::BTreeSet;
 use std::path::Path;
 
-/// What many programs take as their first word.
+/// Words that many programs take as their first word.
 const ASKED_OF_MANY: &[&str] = &[
     "add",
     "autoremove",
@@ -84,7 +96,15 @@ const BETWEEN: &[&str] = &[
     "from", "into", "called", "named", "that", "this", "please", "all", "i", "you",
 ];
 
-/// The first program of a line that is written like a command and isn't here.
+// ============================================================================
+// Public API: Is It a Command
+// ============================================================================
+
+/// Returns the first program in a line that is written like a command and isn't
+/// here, or None if all are here or the line is a request in words.
+///
+/// `programs` are the names of all programs on this computer. The line has to
+/// show at least one sign of a command, such as an option, a path or a pipe.
 pub(super) fn unknown_program(text: &str, programs: &BTreeSet<String>) -> Option<String> {
     let line = text.trim();
     let words: Vec<&str> = line.split_whitespace().collect();
@@ -98,6 +118,7 @@ pub(super) fn unknown_program(text: &str, programs: &BTreeSet<String>) -> Option
                 && !word.split('/').all(|part| part.len() < 4 && !part.contains('.'))
             || ["|", ">", ">>", "&&", "||"].contains(word)
     };
+    // The first word doesn't count, because it is the program itself.
     let written = words.iter().skip(1).any(looks);
     let small = line.starts_with(|c: char| c.is_ascii_lowercase());
     let sentence = words
@@ -128,6 +149,10 @@ pub(super) fn unknown_program(text: &str, programs: &BTreeSet<String>) -> Option
         return None;
     }
     // "delete /tmp/notes" and "opne ~/Music" are requests in words.
+    // If the name is an everyday word, or a letter away from one, it is taken
+    // for talk. A near word doesn't count when it is a program here that people
+    // use, or any program here if the line has an option. A dot or a dash in
+    // the name always makes it a command.
     let has_option = words.iter().skip(1).any(|w| w.starts_with('-'));
     let usual = |word: &str| has_option || super::understand::PROGRAMS.contains(&word);
     let close = |word: &str| edit_distance(name, word) <= 1;
@@ -137,12 +162,18 @@ pub(super) fn unknown_program(text: &str, programs: &BTreeSet<String>) -> Option
     (!said || name.contains(['.', '-'])).then(|| name.to_string())
 }
 
+/// Whether Bash itself has this command.
 fn is_built_in(name: &str) -> bool {
     super::understand::BUILT_IN.contains(&name)
 }
 
-/// The program that was most likely meant, and the name written right:
-/// "grep" for "grpe", "apt install" for "apt-install" or "aptinstall".
+// ============================================================================
+// Public API: What Was Meant
+// ============================================================================
+
+/// Returns the program that was most likely meant, written right: "grep" for
+/// "grpe", "apt install" for "apt-install" or "aptinstall". None if nothing
+/// is near enough.
 pub(super) fn meant(name: &str, programs: &BTreeSet<String>) -> Option<String> {
     let known = |n: &str| programs.contains(n) || is_built_in(n);
     // A space or a dash too few or too many.
@@ -157,6 +188,7 @@ pub(super) fn meant(name: &str, programs: &BTreeSet<String>) -> Option<String> {
         return Some(format!("{program} {rest}"));
     }
     let usual = |n: &str| super::understand::PROGRAMS.contains(&n);
+    // The same letters in another order.
     let swapped = |n: &str| {
         let sorted = |text: &str| {
             let mut letters: Vec<char> = text.chars().collect();
@@ -177,6 +209,10 @@ pub(super) fn meant(name: &str, programs: &BTreeSet<String>) -> Option<String> {
         .chain(built_in)
         .filter(|n| near(n))
         .min_by_key(|n| {
+            // The smallest of these wins, compared from top to bottom: the
+            // fewest slips, a usual program, only swapped letters, the same
+            // first letter, the nearest length. The name comes last, so the
+            // result is always the same.
             (
                 edit_distance(name, n),
                 !usual(n),
@@ -189,8 +225,11 @@ pub(super) fn meant(name: &str, programs: &BTreeSet<String>) -> Option<String> {
         .map(str::to_string)
 }
 
-/// "apt isntall vlc" and "git stauts": the word of the command that the
-/// program didn't know, and the one that was meant.
+/// Finds the word that a program didn't know, as in "apt isntall vlc" or "git
+/// stauts".
+///
+/// `output` is what the program printed. Returns that word and the one that
+/// was meant, or None if the program complained about something else.
 pub(super) fn wrong_word(command: &str, output: &str) -> Option<(String, String)> {
     let low = output.to_lowercase();
     let complains = [
@@ -219,6 +258,7 @@ pub(super) fn wrong_word(command: &str, output: &str) -> Option<(String, String)
     let said: Vec<&str> = output
         .split(|c: char| c.is_whitespace() || "'\"`,;:()?".contains(c))
         .collect();
+    // The wrong word stands in the command and again in the complaint.
     let wrong = *words
         .iter()
         .skip(1)
@@ -249,8 +289,11 @@ pub(super) fn wrong_word(command: &str, output: &str) -> Option<(String, String)
     Some((wrong.to_string(), right))
 }
 
-/// "cd Dokuments" and "cat nots/plan.txt": the path as it is there, when only
-/// one name in it is a letter off.
+/// Returns a path as it really is, when exactly one name in it is a letter or
+/// two off: "cd Dokuments", "cat nots/plan.txt".
+///
+/// `cwd` is the current folder. A path that begins with "~/" keeps that. The
+/// result is None when there is nothing to repair or it isn't certain.
 pub(super) fn path_as_it_is(path: &str, cwd: &Path, home: &Path) -> Option<String> {
     let (mut real, mut shown) = match path.strip_prefix("~/") {
         Some(_) => (home.to_path_buf(), "~".to_string()),
@@ -287,10 +330,15 @@ pub(super) fn path_as_it_is(path: &str, cwd: &Path, home: &Path) -> Option<Strin
     (slips == 1).then_some(shown)
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Returns the programs of a made-up computer.
     fn programs() -> BTreeSet<String> {
         [
             "apt",
@@ -329,6 +377,8 @@ mod tests {
         .into()
     }
 
+    /// Lines like a command give the missing program, and requests in words do
+    /// not.
     #[test]
     fn a_line_written_like_a_command_is_one() {
         for (line, name) in [
@@ -361,6 +411,7 @@ mod tests {
         }
     }
 
+    /// Swapped, missing and glued letters lead to the right program.
     #[test]
     fn knows_which_program_was_meant() {
         for (typed, right) in [
@@ -381,6 +432,8 @@ mod tests {
         assert_eq!(meant("frobnicate", &programs()), None);
     }
 
+    /// The wrong word is found in the complaint, and a complaint about a file
+    /// is left alone.
     #[test]
     fn finds_the_word_a_program_did_not_know() {
         for (command, output, found) in [
@@ -417,6 +470,7 @@ mod tests {
         }
     }
 
+    /// One slip is repaired, also in capital letters. Two slips are not.
     #[test]
     fn reads_a_path_with_one_slip_in_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -436,3 +490,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

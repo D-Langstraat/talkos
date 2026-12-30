@@ -1,19 +1,35 @@
-//! The pieces of the desktop: the dock, the top bar, the clock in a corner and
-//! the icons.
-//!
-//! There is one desktop, and everyone puts it together their own way. So each
-//! piece is a setting of its own, and changing one never touches another.
-//! "Hide everything" is only a short way to ask for several at once.
+// ============================================================================
+// File: talkos-core/src/core/desktop/pieces.rs
+// Module: Pieces of the Desktop
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Shows, hides and moves the pieces of the desktop: the dock, the top bar,
+// the clock in a corner and the icons.
+//
+//   - There is one desktop, and everyone puts it together their own way. So
+//     each piece is a setting of its own, and changing one never touches
+//     another. "Hide everything" is only a short way to ask for several.
+//   - How: a wish becomes a list of steps, and each step is one setting of
+//     GNOME, of its dock or of our own extension.
+//   - Every change comes back with the command that undoes it.
+//   - All commands go through a function that the caller hands in, so the
+//     tests need no desktop.
+// ============================================================================
 
 use crate::core::exec::plan::quote;
 use crate::core::exec::runner::Outcome;
 
+/// The settings of our own extension for GNOME.
 const OURS: &str = "org.talkos.desktop";
+/// The settings of the dock. Ubuntu's dock uses the same ones.
 const DOCK: &str = "org.gnome.shell.extensions.dash-to-dock";
+/// The settings of GNOME's shell itself.
 const SHELL: &str = "org.gnome.shell";
 /// Ubuntu's own extension for icons on the desktop.
 pub const SHOWS_ICONS: &str = "ding@rastersoft.com";
 
+/// A side of the screen where the dock can be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
     Left,
@@ -23,6 +39,7 @@ pub enum Side {
 }
 
 impl Side {
+    /// Returns the word for the side.
     pub fn name(self) -> &'static str {
         match self {
             Side::Left => "left",
@@ -63,10 +80,14 @@ pub enum Wish {
     Ours,
 }
 
+/// One thing to do for a wish.
 enum Step {
+    /// Schema, key and new value.
     Set(&'static str, &'static str, String),
     /// As the system has it.
     Unset(&'static str, &'static str),
+    /// The icons on the desktop, shown or hidden. An extension draws them, so
+    /// this is not one setting.
     Icons(bool),
 }
 
@@ -87,6 +108,7 @@ pub struct Now {
     /// The top bar's own clock was taken along or away.
     pub clock_moved: bool,
     pub corner: String,
+    /// None when the extension that shows them is not there.
     pub icons: Option<bool>,
     pub dark: bool,
 }
@@ -102,11 +124,19 @@ pub struct Done {
 /// Something that runs a command quietly and gives what came of it.
 pub type Run<'a> = &'a dyn Fn(&str) -> Outcome;
 
+// ============================================================================
+// Public API: How It Is Now
+// ============================================================================
+
+/// Returns the value of a setting as gsettings writes it, or None if there is
+/// no such setting.
 fn read(run: Run<'_>, schema: &str, key: &str) -> Option<String> {
     let outcome = run(&format!("gsettings get {schema} {key}"));
     outcome.success().then(|| outcome.stdout.trim().to_string())
 }
 
+/// Returns whether the icons on the desktop are shown, or None if the extension
+/// for them isn't there.
 fn icons_are_on(run: Run<'_>) -> Option<bool> {
     let on = read(run, SHELL, "enabled-extensions")?;
     let off = read(run, SHELL, "disabled-extensions").unwrap_or_default();
@@ -120,6 +150,8 @@ fn icons_are_on(run: Run<'_>) -> Option<bool> {
     there.then(|| !off.contains(SHOWS_ICONS) && (on.contains(SHOWS_ICONS) || ubuntu.success()))
 }
 
+/// Reads how the desktop is put together now. What can't be read counts as the
+/// usual.
 pub fn now(run: Run<'_>) -> Now {
     let dock = read(run, DOCK, "manualhide").map(|hidden| {
         let side = match read(run, DOCK, "dock-position").as_deref() {
@@ -146,6 +178,11 @@ pub fn now(run: Run<'_>) -> Now {
     }
 }
 
+// ============================================================================
+// Internal Helpers
+// ============================================================================
+
+/// Returns the steps for a wish, in the order in which they are done.
 fn steps(wish: &Wish) -> Vec<Step> {
     let set = |schema, key, value: &str| Step::Set(schema, key, value.to_string());
     match wish {
@@ -233,10 +270,18 @@ fn steps(wish: &Wish) -> Vec<Step> {
     }
 }
 
-/// Carry out a wish. What this desktop doesn't have is passed over.
+// ============================================================================
+// Public API: Changing It
+// ============================================================================
+
+/// Carries out a wish, and returns how to undo it and what failed. What this
+/// desktop doesn't have is passed over.
 pub fn change(wish: &Wish, run: Run<'_>) -> Done {
     let mut done = Done::default();
     let mut steps = steps(wish);
+    // GNOME's own two settings go back only if we changed them for "hide
+    // everything". This has to be asked before the steps, because one of them
+    // clears that mark.
     if *wish == Wish::ShowAll && read(run, OURS, "skip-overview").as_deref() == Some("true") {
         steps.push(Step::Unset(SHELL, "start-in-overview"));
         steps.push(Step::Unset(
@@ -247,6 +292,10 @@ pub fn change(wish: &Wish, run: Run<'_>) -> Done {
     // The dock as Ubuntu has it, unless someone chose another place for it.
     if *wish == Wish::ShowAll {
         for (key, value) in [("dock-position", "'LEFT'"), ("extend-height", "true")] {
+            // dconf only knows values that somebody set, so an empty answer means that
+            // nobody did. TalkOS ships defaults of its own for both keys (see
+            // packaging/20_talkos.gschema.override), so the values that Ubuntu has
+            // must be written here.
             let kept = run(&format!(
                 "dconf read /org/gnome/shell/extensions/dash-to-dock/{key}"
             ));
@@ -292,7 +341,7 @@ pub fn change(wish: &Wish, run: Run<'_>) -> Done {
             }
         };
         let outcome = run(&command);
-        // It may have been that way already.
+        // A reset may have changed nothing. Then there is nothing to undo.
         if let Step::Unset(schema, key) = &step {
             let now = read(run, schema, key);
             if now.is_some_and(|now| back.ends_with(&format!("{key} {}", quote(&now)))) {
@@ -300,6 +349,8 @@ pub fn change(wish: &Wish, run: Run<'_>) -> Done {
             }
         }
         if outcome.success() {
+            // Each one goes to the front, because the last change has to be
+            // undone first.
             done.undo.insert(0, back);
         } else {
             done.failed.push(outcome.stderr.trim().to_string());
@@ -308,9 +359,13 @@ pub fn change(wish: &Wish, run: Run<'_>) -> Done {
     done
 }
 
-/// Switch a GNOME extension on or off. GNOME goes by two lists, and an
-/// extension on the second stays off whatever the first says. The lists also
-/// work before GNOME has seen the extension.
+/// Returns the command that switches a GNOME extension on or off.
+///
+/// GNOME goes by two lists, and an extension on the second stays off whatever
+/// the first says. The lists also work before GNOME has seen the extension.
+///
+/// The shell function in it gets the name of a list, and "in" or "out". It
+/// takes the extension out of the list, and for "in" it adds it at the end.
 pub fn extension_command(name: &str, on: bool) -> String {
     format!(
         "set_list() {{ \
@@ -328,6 +383,10 @@ pub fn extension_command(name: &str, on: bool) -> String {
     )
 }
 
+// ============================================================================
+// Internal Helpers: Older Versions
+// ============================================================================
+
 /// What the bare screen of version 0.2 did to the wallpaper, as schema, key and
 /// value.
 const PLAIN: &[(&str, &str, &str)] = &[
@@ -344,6 +403,8 @@ const PLAIN: &[(&str, &str, &str)] = &[
 /// Values from before TalkOS, by "schema key".
 pub type Before = std::collections::BTreeMap<String, String>;
 
+/// Returns what older versions kept about the desktop from before TalkOS. Empty
+/// when there is no such file.
 pub fn before() -> Before {
     std::fs::read_to_string(crate::core::stores::at("desktop-before.json"))
         .ok()
@@ -351,8 +412,9 @@ pub fn before() -> Before {
         .unwrap_or_default()
 }
 
-/// The commands that bring back a wallpaper that version 0.2 took away, where
-/// it is still as that left it.
+/// Returns the commands that bring back a wallpaper that version 0.2 took
+/// away, where it is still as that left it. Each pair is the command and the
+/// one that undoes it.
 pub fn old_wallpaper(before: &Before, run: Run<'_>) -> Vec<(String, String)> {
     PLAIN
         .iter()
@@ -365,7 +427,11 @@ pub fn old_wallpaper(before: &Before, run: Run<'_>) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Everything the way it was without TalkOS.
+// ============================================================================
+// Integration Points: Removing and Updating TalkOS
+// ============================================================================
+
+/// Puts everything back to the way it was without TalkOS.
 pub fn put_all_back(run: Run<'_>) {
     let ours = |key: &str| read(run, OURS, key).unwrap_or_default() == "true";
     if ours("icons-hidden") {
@@ -423,6 +489,10 @@ pub fn carry_over(run: Run<'_>) {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -433,6 +503,8 @@ mod tests {
     struct Fake(RefCell<BTreeMap<String, String>>);
 
     impl Fake {
+        /// Makes a desktop with these settings, as pairs of "schema key" and
+        /// value.
         fn new(values: &[(&str, &str)]) -> Self {
             Self(RefCell::new(
                 values
@@ -442,6 +514,7 @@ mod tests {
             ))
         }
 
+        /// Makes the desktop as Ubuntu has it after TalkOS was installed.
         fn ubuntu() -> Self {
             Self::new(&[
                 (
@@ -467,6 +540,8 @@ mod tests {
             ])
         }
 
+        /// Answers a gsettings command from the map. Every other command fails,
+        /// and so does setting something that isn't there.
         fn run(&self, command: &str) -> Outcome {
             let words: Vec<&str> = command.split(' ').collect();
             let answer = |text: Option<String>| Outcome {
@@ -493,6 +568,7 @@ mod tests {
         }
     }
 
+    /// Checks that one piece can change and change back without the others.
     #[test]
     fn one_piece_never_touches_another() {
         let fake = Fake::ubuntu();
@@ -517,6 +593,7 @@ mod tests {
         );
     }
 
+    /// Checks that the undo commands bring back exactly what was there.
     #[test]
     fn hiding_all_goes_back_to_exactly_what_was() {
         let fake = Fake::ubuntu();
@@ -534,6 +611,7 @@ mod tests {
         assert_eq!(*fake.0.borrow(), before);
     }
 
+    /// Checks that a hidden dock is shown when it is moved, and nothing else.
     #[test]
     fn a_hidden_dock_that_is_moved_comes_into_sight() {
         let fake = Fake::ubuntu();
@@ -546,6 +624,7 @@ mod tests {
         assert!(!now(&run).top_bar);
     }
 
+    /// Checks that the old single switch is taken over, and only once.
     #[test]
     fn an_update_leaves_the_screen_as_it_was() {
         let fake = Fake::ubuntu();
@@ -562,3 +641,5 @@ mod tests {
         assert!(now(&run).top_bar);
     }
 }
+
+// END OF FILE

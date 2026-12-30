@@ -1,13 +1,24 @@
-//! Where TalkOS keeps things on disk.
-//!
-//! State lives in the user's data directory and settings in their config
-//! directory, never in the folder TalkOS happened to be started from. Each
-//! location has an environment override so tests, containers and side-by-side
-//! installs stay apart.
+// ============================================================================
+// File: talkos-core/src/core/paths.rs
+// Module: Paths
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Says where TalkOS keeps things on disk.
+//
+//   - State lives in the user's data folder and settings in their config
+//     folder, never in the folder TalkOS happened to be started from.
+//   - The data folder, the config folder and the socket each have a variable
+//     that changes them. So tests, containers and installs side by side stay
+//     apart.
+// ============================================================================
 
 use std::env;
 use std::path::{Path, PathBuf};
 
+/// Returns the folder that the variable `var` names. If it is not set or empty,
+/// this is a folder "talkos" inside `fallback`, or inside `.talkos` in the home
+/// folder.
 fn dir(var: &str, fallback: Option<PathBuf>) -> PathBuf {
     match env::var_os(var) {
         Some(path) if !path.is_empty() => PathBuf::from(path),
@@ -59,6 +70,8 @@ pub fn expand_home(path: &str) -> PathBuf {
 }
 
 /// Show a path the way people write it, with `~` for the home folder.
+///
+/// This is for showing only. `expand_home` turns it back into a real path.
 pub fn friendly(path: &Path) -> String {
     match path.strip_prefix(home_dir()) {
         Ok(rest) if rest.as_os_str().is_empty() => "~".to_string(),
@@ -68,6 +81,10 @@ pub fn friendly(path: &Path) -> String {
 }
 
 /// Create a directory only its owner can read.
+///
+/// The folders above it are made too if they are missing. A folder that is
+/// already there gets the same rights: 0o700 means that only the owner can
+/// enter, read and write.
 pub fn create_private_dir(path: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(path)?;
     #[cfg(unix)]
@@ -82,6 +99,8 @@ pub fn create_private_dir(path: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    /// A tilde stands for the home folder only when it is alone or before a
+    /// slash.
     #[test]
     fn tilde_expands_only_as_a_whole_first_component() {
         assert_eq!(expand_home("~"), home_dir());
@@ -90,6 +109,7 @@ mod tests {
         assert_eq!(expand_home("/etc"), PathBuf::from("/etc"));
     }
 
+    /// A path that is made friendly can be turned back into the same path.
     #[test]
     fn friendly_paths_round_trip() {
         let path = home_dir().join("Documents/plan.md");
@@ -98,3 +118,5 @@ mod tests {
         assert_eq!(friendly(&home_dir()), "~");
     }
 }
+
+// END OF FILE

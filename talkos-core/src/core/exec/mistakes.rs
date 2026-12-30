@@ -1,13 +1,23 @@
-//! Well-known mistakes in Bash commands, spotted before they run.
-//!
-//! These are the ones that people and language models both make: the command
-//! looks right, and does nothing or does harm. Each comes with the way that
-//! works, so whoever wrote the command can put it right.
+// ============================================================================
+// File: talkos-core/src/core/exec/mistakes.rs
+// Module: Known Mistakes
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Spots well-known mistakes in Bash commands before they run.
+//
+//   - These are the ones that people and language models both make: the
+//     command looks right, and does nothing or does harm.
+//   - Each comes with the way that works, so whoever wrote the command can
+//     put it right.
+//   - Nothing is changed here. The answer is text for the person or the model.
+//   - Limit: it is a list of known patterns and no proof that a command works.
+// ============================================================================
 
 use super::lexer::{self, Command, Script};
 use crate::t;
 
-/// Programs that wait for someone at the keyboard.
+/// Programs that wait for someone at the keyboard, and what to use instead.
 const NEEDS_KEYS: &[(&str, &str)] = &[
     ("nano", "sed or a redirect"),
     ("vim", "sed or a redirect"),
@@ -19,8 +29,14 @@ const NEEDS_KEYS: &[(&str, &str)] = &[
     ("watch", "the command by itself"),
 ];
 
-/// A command that works, and one that does more of what was probably wanted:
-/// why, and that other one. It is only offered.
+// ============================================================================
+// Public API
+// ============================================================================
+
+/// Returns why another command would do more of what was probably wanted, and
+/// that other command. None if there is nothing better.
+///
+/// The first one works as well, so the other is only offered.
 pub fn better_form(command: &str) -> Option<(String, String)> {
     let script = lexer::parse(command).ok()?;
     let [one] = script.commands.as_slice() else {
@@ -53,7 +69,7 @@ pub fn better_form(command: &str) -> Option<(String, String)> {
     }
 }
 
-/// What is wrong with a command and what works instead, or `None`.
+/// Returns what is wrong with a command and what works instead, or None.
 pub fn known_mistake(command: &str) -> Option<String> {
     let script = lexer::parse(command).ok()?;
     script.commands.iter().find_map(|one| {
@@ -64,7 +80,8 @@ pub fn known_mistake(command: &str) -> Option<String> {
     })
 }
 
-/// The same, plus what can't work when nobody is at the keyboard.
+/// Returns the same, plus what can't work or shouldn't be done when nobody is
+/// at the keyboard. That is how a model's commands run.
 pub fn known_mistake_unattended(command: &str) -> Option<String> {
     known_mistake(command).or_else(|| {
         let script = lexer::parse(command).ok()?;
@@ -95,10 +112,17 @@ pub fn known_mistake_unattended(command: &str) -> Option<String> {
     })
 }
 
-/// `chmod o+w`: a model mixes up plus and minus, and then anyone may write.
+// ============================================================================
+// Internal Helpers: One Check for Each Mistake
+// ============================================================================
+
+/// Finds a `chmod` such as `o+w`: a model mixes up plus and minus, and then
+/// anyone may write. Returns what to say, or None.
 fn opens_to_everyone(one: &Command) -> Option<String> {
     let words = plain(one);
     let at = words.iter().position(|w| *w == "chmod")?;
+    // The first word that is no option. "-w" begins with a minus and is a mode
+    // all the same, so only the letters of real options are passed over.
     let mode = words[at + 1..].iter().find(|w| {
         !w.starts_with("--")
             && w.trim_start_matches('-')
@@ -109,6 +133,8 @@ fn opens_to_everyone(one: &Command) -> Option<String> {
         mode.chars()
             .last()
             .and_then(|c| c.to_digit(8))
+            // The last digit is for everyone else, and the 2 in it is the right
+            // to write.
             .is_some_and(|others| others & 2 != 0)
     } else {
         mode.split(',').any(|part| {
@@ -120,8 +146,8 @@ fn opens_to_everyone(one: &Command) -> Option<String> {
     open.then(|| t!("mistakes.chmod_lets_everyone_on_this_computer", mode = mode))
 }
 
-/// Everything in the home folder belongs to the user already, and with sudo
-/// it would end up belonging to root.
+/// Finds `sudo` for files in the home folder. Everything there belongs to the
+/// user already, and with sudo it would end up belonging to root.
 fn needs_no_sudo(one: &Command) -> Option<String> {
     if one.words.first()?.text != "sudo" {
         return None;
@@ -141,8 +167,8 @@ fn needs_no_sudo(one: &Command) -> Option<String> {
         .then(|| "Files in the home folder need no sudo. Leave it out.".to_string())
 }
 
-/// `mv *.txt *.md`: Bash fills in the stars first, so mv sees a list of files
-/// and takes the last one for a folder.
+/// Finds `mv *.txt *.md`: Bash fills in the stars first, so mv sees a list of
+/// files and takes the last one for a folder.
 fn renames_with_a_star(one: &Command) -> Option<String> {
     let words = plain(one);
     let name = *words.first().filter(|n| ["mv", "cp"].contains(n))?;
@@ -152,7 +178,8 @@ fn renames_with_a_star(one: &Command) -> Option<String> {
     (files > 1 && starred).then(|| t!("mistakes.cant_give_many_files_new_names", name = name))
 }
 
-/// `find … -exec mv {} new-{} \;`: `{}` is a whole path, not just a name.
+/// Finds `find ... -exec mv {} new-{} \;`: `{}` is a whole path, not just a
+/// name.
 fn renames_inside_find(one: &Command) -> Option<String> {
     let words = plain(one);
     let runs = words
@@ -169,7 +196,7 @@ fn renames_inside_find(one: &Command) -> Option<String> {
     })
 }
 
-/// `sort list > list` empties the list before sort reads it.
+/// Finds `sort list > list`, which empties the list before sort reads it.
 fn eats_its_own_file(one: &Command, script: &Script, command: &str) -> Option<String> {
     let target = one
         .redirects
@@ -196,9 +223,11 @@ fn eats_its_own_file(one: &Command, script: &Script, command: &str) -> Option<St
     })
 }
 
-/// `"${f%/*}/new"` has a star that Bash uses up before mv sees it.
+/// Returns a word without its `${...}` parts. `"${f%/*}/new"` has a star that
+/// Bash uses up before mv sees it.
 fn without_expansions(word: &str) -> String {
     let mut kept = String::new();
+    // How many `${` are open. Only what stands outside of all of them is kept.
     let mut depth = 0;
     let mut letters = word.chars().peekable();
     while let Some(c) = letters.next() {
@@ -212,7 +241,8 @@ fn without_expansions(word: &str) -> String {
     kept
 }
 
-/// Since 23.04 Ubuntu keeps pip out of the Python it depends on itself.
+/// Finds pip installing into the system. Since 23.04 Ubuntu keeps pip out of
+/// the Python it depends on itself.
 fn pip_into_the_system(one: &Command) -> Option<String> {
     let words = plain(one);
     let rest = match words.as_slice() {
@@ -239,6 +269,7 @@ fn pip_into_the_system(one: &Command) -> Option<String> {
     ))
 }
 
+/// Returns the words of a command as text, without a `sudo` in front.
 fn plain(one: &Command) -> Vec<&str> {
     one.words
         .iter()
@@ -247,10 +278,15 @@ fn plain(one: &Command) -> Vec<&str> {
         .collect()
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Checks that renaming many files at once is noticed.
     #[test]
     fn spots_renames_that_cannot_work() {
         for command in [
@@ -264,6 +300,8 @@ mod tests {
         }
     }
 
+    /// Checks that opening files to everyone is noticed, and that other modes
+    /// are fine.
     #[test]
     fn nobody_opens_files_to_everyone_by_mistake() {
         for command in [
@@ -287,12 +325,15 @@ mod tests {
         }
     }
 
+    /// Checks that reading and writing the same file is noticed, also through a
+    /// pipe.
     #[test]
     fn spots_a_file_that_would_be_emptied() {
         assert!(known_mistake("sort list.txt > list.txt").is_some());
         assert!(known_mistake("cat a.txt | sort > a.txt").is_some());
     }
 
+    /// Checks that `top` is fine when it only prints its list.
     #[test]
     fn top_may_print_its_list() {
         for command in ["top -bn1 | head -5", "top -b -n 1", "top -n 1 -b"] {
@@ -302,6 +343,7 @@ mod tests {
         assert!(known_mistake_unattended("htop").is_some());
     }
 
+    /// Checks that commands that work are not taken for a mistake.
     #[test]
     fn lets_good_commands_through() {
         for command in [
@@ -322,6 +364,7 @@ mod tests {
         }
     }
 
+    /// Checks that pip is told about Ubuntu's own packages.
     #[test]
     fn keeps_pip_out_of_ubuntus_own_python() {
         for command in [
@@ -333,9 +376,12 @@ mod tests {
         }
     }
 
+    /// Checks that `less` is only a mistake without a person.
     #[test]
     fn a_page_viewer_is_only_wrong_when_nobody_is_there() {
         assert_eq!(known_mistake("less notes.txt"), None);
         assert!(known_mistake_unattended("less notes.txt").is_some());
     }
 }
+
+// END OF FILE

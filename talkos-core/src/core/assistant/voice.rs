@@ -1,19 +1,31 @@
-//! What Paco says at the moments that keep coming back.
-//!
-//! These lines are written, not generated, so Paco is himself with no model
-//! running. They say what happened and nothing about how to show it: a window,
-//! a terminal and a speaker each present them their own way.
-//!
-//! House rules: warm, dry, brief. When something is broken, risky or
-//! upsetting, only the plain line is used and the humor waits.
+// ============================================================================
+// File: talkos-core/src/core/assistant/voice.rs
+// Module: Voice (Paco's own lines)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// What Paco says at the moments that keep coming back.
+//
+//   - These lines are written, not generated, so Paco is himself with no
+//     model running. They say what happened and nothing about how to show it:
+//     a window, a terminal and a speaker each present them their own way.
+//   - House rules: warm, dry, brief. When something is broken, risky or
+//     upsetting, only the plain line is used and the humor waits.
+//   - The words themselves are in the language files, so each function only
+//     picks one of them.
+// ============================================================================
 
 use crate::core::exec::consent::Asking;
 use crate::core::settings::Showing;
 use crate::t;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// The next line in turn, so that the same moment doesn't always sound alike.
+/// Returns the next line in turn, so that the same moment doesn't always sound
+/// alike. `lines` must not be empty.
 fn next(lines: &[&'static str]) -> &'static str {
+    // One counter for all moments. An atomic number can be raised by several
+    // threads at once without a lock, and `Relaxed` is enough because nothing
+    // else depends on its order.
     static TURN: AtomicUsize = AtomicUsize::new(0);
     lines[TURN.fetch_add(1, Ordering::Relaxed) % lines.len()]
 }
@@ -86,10 +98,12 @@ pub fn left_alone() -> &'static str {
     t!("voice.okay_i_left_it_alone")
 }
 
+/// Something was taken out of the memory.
 pub fn forgotten() -> &'static str {
     t!("voice.forgotten_here_and_in_our_old")
 }
 
+/// A new chat began.
 pub fn fresh_start() -> &'static str {
     next(&[
         t!("voice.fresh_start_i_still_know_what"),
@@ -107,6 +121,7 @@ pub fn quiet() -> &'static str {
     t!("voice.quiet")
 }
 
+/// The user chose how often Paco asks before he does something.
 pub fn asking(how: Asking) -> &'static str {
     match how {
         Asking::More => t!("voice.ill_ask_before_every_change"),
@@ -115,6 +130,7 @@ pub fn asking(how: Asking) -> &'static str {
     }
 }
 
+/// The user chose whether commands are shown.
 pub fn showing(how: Showing) -> &'static str {
     match how {
         Showing::Always => t!("voice.ill_show_every_command_i_run"),
@@ -123,6 +139,7 @@ pub fn showing(how: Showing) -> &'static str {
     }
 }
 
+/// The microphone was allowed (`on` is true) or switched off.
 pub fn microphone(on: bool) -> &'static str {
     if on {
         t!("voice.the_microphone_is_allowed_now_talking")
@@ -139,8 +156,12 @@ pub fn nothing_failed() -> &'static str {
     ])
 }
 
-/// Turn a greeting written for a terminal, "09:15, Sam. The day is
-/// cooperating.", into one for a place that has a clock already.
+/// Turns a greeting written for a terminal into one for a place that has a
+/// clock already.
+///
+/// "09:15, Sam. The day is cooperating." loses its first sentence when that has
+/// a number in it or begins with "Midnight". With a `name`, the rest gets a
+/// "Hey" with that name in front.
 pub fn without_clock(line: &str, name: Option<&str>) -> String {
     let first = line.split_once(". ");
     let opening = |text: &str| text.contains(char::is_numeric) || text.starts_with("Midnight");
@@ -158,6 +179,7 @@ pub fn without_clock(line: &str, name: Option<&str>) -> String {
 mod tests {
     use super::*;
 
+    /// The lines are short, and none of them calls Paco an assistant.
     #[test]
     fn never_calls_himself_what_he_is_not() {
         for line in [
@@ -176,6 +198,8 @@ mod tests {
         }
     }
 
+    /// The time goes away, a greeting without one stays whole, and the name
+    /// comes in front.
     #[test]
     fn a_window_has_a_clock_of_its_own() {
         let line = "09:15. Nine-fifteen. The day is cooperating. Suspicious, but nice.";
@@ -190,3 +214,5 @@ mod tests {
         );
     }
 }
+
+// END OF FILE

@@ -1,6 +1,20 @@
-//! Why a program can't read a file that is there: it's empty, the download
-//! stopped early, or it is something else than its name says. A page that says
-//! "not found", saved as an app, is the usual one.
+// ============================================================================
+// File: talkos-core/src/core/assistant/what_file_it_is.rs
+// Module: What File It Is (why a file can't be read)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Why a program can't read a file that is there: it's empty, the download
+// stopped early, or it is something else than its name says. A page that says
+// "not found", saved as an app, is the usual one.
+//
+//   - How it fits in: diagnose.rs asks here after a command failed and
+//     nothing else explains it.
+//   - Only files with a known ending are judged, because any other name
+//     promises nothing.
+//   - Not to be mixed up with what_it_is.rs, which looks at a file before
+//     it is opened.
+// ============================================================================
 
 use crate::core::exec::journal::Record;
 use crate::core::exec::lexer;
@@ -26,7 +40,11 @@ enum Is {
     Text,
 }
 
+/// Returns what a file is, from its first bytes. `None` when they are nothing
+/// known and no text.
 fn read(start: &[u8]) -> Option<Is> {
+    // Most kinds of files begin with bytes of their own. These are the ones
+    // that can be told by them.
     const BYTES: &[(&[u8], Is)] = &[
         (b"!<arch>\ndebian", Is::Deb),
         (b"PK\x03\x04", Is::Zip),
@@ -55,9 +73,13 @@ fn read(start: &[u8]) -> Option<Is> {
     plain.then_some(Is::Text)
 }
 
-/// What its name says it is.
+/// Returns what the name says a file is: the kinds it may be inside, and the
+/// words for it. `None` for an ending that is not in the list.
 fn by_name(path: &Path) -> Option<(&'static [Is], &'static str)> {
     let name = path.file_name()?.to_str()?.to_lowercase();
+    // The words are looked up when they are needed, because the list is made
+    // when the program is built and the language is only known later. So each
+    // entry holds a small function.
     type Says = fn() -> &'static str;
     const NAMES: &[(&str, &[Is], Says)] = &[
         (".deb", &[Is::Deb], || t!("what_file.name_deb")),
@@ -84,6 +106,7 @@ fn by_name(path: &Path) -> Option<(&'static [Is], &'static str)> {
         .map(|(_, is, says)| (*is, says()))
 }
 
+/// Returns the translated words for a kind, for a sentence.
 fn in_words(is: Is) -> &'static str {
     match is {
         Is::Deb => t!("what_file.deb"),
@@ -97,7 +120,8 @@ fn in_words(is: Is) -> &'static str {
     }
 }
 
-/// The files that are named in a command and are there.
+/// Returns the files that are named in a command and are there. `here` is the
+/// folder that it ran in. A command that can not be read names none.
 fn named_in(command: &str, here: &Path) -> Vec<PathBuf> {
     let Ok(script) = lexer::parse(command) else {
         return Vec::new();
@@ -110,8 +134,11 @@ fn named_in(command: &str, here: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// `None` when nothing is wrong with any of them, as far as that shows.
+/// Returns a sentence about what is wrong with a file that a failed command
+/// used. `None` when nothing is wrong with any of them, as far as that shows.
 pub(super) fn why_not(record: &Record) -> Option<String> {
+    // Many programs say in some way that a file ends too early. Only then a
+    // file with the right beginning is called incomplete.
     let said = format!("{}\n{}", record.stdout_tail, record.stderr_tail).to_lowercase();
     let cut_short = [
         "unexpected end of file",
@@ -128,6 +155,8 @@ pub(super) fn why_not(record: &Record) -> Option<String> {
         .find_map(|path| what_is_wrong(path, cut_short))
 }
 
+/// Returns what is wrong with one file, or None if nothing shows. `cut_short`
+/// is true when the program said that something ends too early.
 fn what_is_wrong(path: &Path, cut_short: bool) -> Option<String> {
     let name = path.file_name()?.to_string_lossy();
     let (should, says) = by_name(path)?;
@@ -169,6 +198,8 @@ fn what_is_wrong(path: &Path, cut_short: bool) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// A page, an empty file, half a file, one that still comes and a wrong
+    /// name are all told apart.
     #[test]
     fn a_file_is_what_its_first_bytes_say() {
         let dir = tempfile::tempdir().unwrap();
@@ -193,3 +224,5 @@ mod tests {
         assert_eq!(what_is_wrong(&file("notes", b"hello"), true), None);
     }
 }
+
+// END OF FILE

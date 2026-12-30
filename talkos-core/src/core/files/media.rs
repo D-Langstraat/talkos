@@ -1,10 +1,25 @@
-//! Music and films by name, whatever their files are called.
-//!
-//! "S04E07", "4x07", "07 - Title", "Season 4/Title.mkv", dots, underscores and
-//! a tail of technical words: everybody's files are named by somebody else. So
-//! this reads what a name holds, from the file and from the folders around it,
-//! and compares words instead of names. Only names are read, never what is in
-//! a file, except for the title a song carries when its name has none.
+// ============================================================================
+// File: talkos-core/src/core/files/media.rs
+// Module: Media Search
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Finds music and films by name, whatever their files are called.
+//
+//   - The problem: "S04E07", "4x07", "07 - Title", "Season 4/Title.mkv",
+//     dots, underscores and a tail of technical words. Everybody's files are
+//     named by somebody else.
+//   - How: this reads what a name holds, from the file and from the folders
+//     around it, and compares words instead of names.
+//   - Privacy and speed: Only names are read, never what is in a file. The
+//     one exception is a file that has no title in its name: then the title
+//     and the album that it carries inside are used (see `tags.rs`).
+//   - Keep the words "Only names are read" up to date. A test in os_canon.rs
+//     looks for them here, because Paco tells people the same.
+//   - Steps: `look_in` makes an `Item` of every file, `Wanted::read` does the
+//     same for what the user said, and `find` brings the two together.
+//   - Used by: the player and what remembers the episodes of a show.
+// ============================================================================
 
 use super::find::NOISE;
 use super::tags;
@@ -79,16 +94,20 @@ const TAIL: &[&str] = &[
     "remastered",
 ];
 
-/// One folder takes no longer than this, and what doesn't answer isn't there.
+/// The walk through one folder stops after this, and keeps what it has.
+/// `look_in` waits twice as long before it gives up on a folder.
 const PATIENCE: Duration = Duration::from_secs(4);
+/// The walk also stops soon after this many files.
 const MOST: usize = 60_000;
 
+/// What a file is, by the ending of its name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Kind {
     Audio,
     Video,
 }
 
+/// One song, episode or film, with everything that its name says about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
     pub path: PathBuf,
@@ -113,8 +132,15 @@ pub struct Item {
     pub empty_marker: bool,
 }
 
+// ============================================================================
+// Public API: Items
+// ============================================================================
+
 impl Item {
     /// "season 4, episode 7: The Trip" or "The Trip".
+    ///
+    /// What is known decides which of the two it is. Without any of it, this is
+    /// the name of the file.
     pub fn in_words(&self) -> String {
         let place = match (self.kind, self.season, self.number) {
             (Kind::Video, Some(season), Some(number)) => {
@@ -137,6 +163,8 @@ impl Item {
         }
     }
 
+    /// Returns the key for sorting: season, disc, number, then path. What has
+    /// no season or number comes last, and what has no disc comes first.
     fn order(&self) -> (u32, u32, u32, PathBuf) {
         let last = u32::MAX;
         (
@@ -157,9 +185,19 @@ pub enum Look {
     NotThere,
 }
 
+// ============================================================================
+// Public API: Looking in a Folder
+// ============================================================================
+
 /// All music and films under a folder. A share can hang for minutes, so this
 /// waits a moment and then goes on without it.
+///
+/// `root` is the folder. The items come with the titles from inside the files
+/// where a name has none.
 pub fn look_in(root: &Path) -> Look {
+    // The work is done in a thread of its own that sends its result back.
+    // Waiting for a message can have an end, and waiting for a hanging disk can
+    // not.
     let (send, receive) = mpsc::channel();
     let folder = root.to_path_buf();
     // Stays behind when the folder never answers. It holds nothing up.
@@ -180,13 +218,20 @@ pub fn look_in(root: &Path) -> Look {
 }
 
 /// One file, with what its name says.
+///
+/// `root` is the folder that the search started from: the folders between it
+/// and the file are read too. Returns `None` if the file is no music or film.
 pub fn one(root: &Path, file: &Path) -> Option<Item> {
     read(root, file)
 }
 
+/// Returns all music and film files below `root`, sorted by path. Hidden files,
+/// links and folders full of noise are left out.
 fn walk(root: &Path) -> Vec<PathBuf> {
     let started = Instant::now();
     let mut files = Vec::new();
+    // The nearest folders come first. If the time runs out, what is missing
+    // lies deep down. Links are not followed, so this can not go in circles.
     let mut folders = std::collections::VecDeque::from([root.to_path_buf()]);
     while let Some(folder) = folders.pop_front() {
         if started.elapsed() > PATIENCE || files.len() > MOST {
@@ -223,7 +268,14 @@ pub fn kind_of(path: &Path) -> Option<Kind> {
     VIDEO.contains(&ending).then_some(Kind::Video)
 }
 
+// ============================================================================
+// Internal Helpers: Words and Numbers in a Name
+// ============================================================================
+
 /// The numbers in a name, and the words around them.
+///
+/// `before` holds the words in front of the first number, and `after` those
+/// behind the last one. Without any number, all words are in `after`.
 #[derive(Debug, Default, PartialEq)]
 struct Numbers {
     season: Option<u32>,
@@ -262,6 +314,7 @@ fn words_of(name: &str) -> Vec<String> {
             _ => text.push(c),
         }
     }
+    // A bracket that was never closed: what follows it is kept.
     if depth > 0 {
         text.push(' ');
         text.push_str(&inside);
@@ -269,6 +322,8 @@ fn words_of(name: &str) -> Vec<String> {
     text.split_whitespace().map(str::to_string).collect()
 }
 
+/// Returns true for text that says nothing about the title: a year, a technical
+/// word, nothing at all, or a check number of eight signs.
 fn is_a_note(text: &str) -> bool {
     let low = text.trim().to_lowercase();
     let year = low.len() == 4
@@ -281,6 +336,8 @@ fn is_a_note(text: &str) -> bool {
         || low.chars().all(|c| c.is_ascii_hexdigit()) && low.len() == 8
 }
 
+/// Reads a number of up to three digits, with or without signs around it. A
+/// longer one is more likely a year, so it gives `None`.
 fn number(text: &str) -> Option<u32> {
     let text = text.trim_matches(|c: char| !c.is_alphanumeric());
     (!text.is_empty() && text.len() <= 3 && text.chars().all(|c| c.is_ascii_digit()))
@@ -289,6 +346,8 @@ fn number(text: &str) -> Option<u32> {
 }
 
 /// "s04e07", "4x07", "s4e7e8".
+///
+/// Returns season and episode, or `None` if the word is something else.
 fn both(word: &str) -> Option<(u32, u32)> {
     let low = word
         .trim_matches(|c: char| !c.is_alphanumeric())
@@ -297,6 +356,9 @@ fn both(word: &str) -> Option<(u32, u32)> {
         let (season, episode) = low.split_once(by)?;
         let digits: String = episode.chars().take_while(char::is_ascii_digit).collect();
         let rest = &episode[digits.len()..];
+        // What follows the digits has to be another episode, a range or a
+        // version, as in "s04e07v2". With an "x", an episode over 99 is not
+        // taken.
         let sensible = rest.is_empty() || rest.starts_with(['e', '-', 'v']);
         (season.len() <= 2 && digits.len() <= 3 && sensible)
             .then(|| Some((season.parse().ok()?, digits.parse().ok()?)))
@@ -309,6 +371,9 @@ fn both(word: &str) -> Option<(u32, u32)> {
 }
 
 /// "S01E01E02", "s01e01-e02", "1x01-02": the last one in it.
+///
+/// Returns `None` for one episode, and for a number that is not a little higher
+/// than the first one.
 fn last_of(word: &str) -> Option<u32> {
     let (_, first) = both(word)?;
     let low = word
@@ -319,6 +384,9 @@ fn last_of(word: &str) -> Option<u32> {
 }
 
 /// "season4", "s04", "e07", "ep7": a letter or a word with its number.
+///
+/// `marks` are the words to try. Returns the number behind the first one that
+/// fits.
 fn after_mark(word: &str, marks: &[&str]) -> Option<u32> {
     let low = word
         .trim_matches(|c: char| !c.is_alphanumeric())
@@ -333,11 +401,15 @@ const EPISODE: &[&str] = &["episode", "ep", "e", "folge", "part", "pt"];
 const DISC: &[&str] = &["disc", "disk", "cd", "dvd"];
 const TRACK: &[&str] = &["track", "trk"];
 
+/// Finds season, episode and disc in the words of a name, and what stands
+/// before and after them.
 fn numbers_in(words: &[String]) -> Numbers {
     let mut found = Numbers::default();
     let mut from = None;
     let mut to = 0;
     let mut i = 0;
+    // Returns one word in small letters without signs around it, or "" behind
+    // the end.
     let low = |i: usize| {
         words.get(i).map_or(String::new(), |w: &String| {
             w.trim_matches(|c: char| !c.is_alphanumeric())
@@ -351,7 +423,11 @@ fn numbers_in(words: &[String]) -> Numbers {
             found.episode = Some(episode);
             used = 1;
         } else {
+            // The second part says what the number is for: 0 is a season, 1 an
+            // episode or a track, 2 a disc.
             for (marks, place) in [(SEASON, 0), (EPISODE, 1), (TRACK, 1), (DISC, 2)] {
+                // A mark of one letter, like "s", only counts when it is joined
+                // to its number.
                 let whole = marks.contains(&low(i).as_str()) && low(i).len() > 1;
                 let next = words.get(i + 1).and_then(|w| number(w)).filter(|_| whole);
                 let joined = after_mark(&words[i], marks);
@@ -388,6 +464,9 @@ fn numbers_in(words: &[String]) -> Numbers {
 }
 
 /// Words up to the technical tail, without dashes at the ends.
+// A tail word that has only letters, like "web" or "multi", may be part of a
+// real title. It ends the title only when it is joined to something, as in
+// "WEB-DL". The six words in the last line are never a title.
 fn title(words: &[String]) -> String {
     let end = words
         .iter()
@@ -404,10 +483,19 @@ fn title(words: &[String]) -> String {
         .to_string()
 }
 
+// ============================================================================
+// Internal Helpers: Reading One File
+// ============================================================================
+
+/// Makes an `Item` of a file, from its name and from the folders between it and
+/// `root`. Returns `None` if it is no music or film.
 fn read(root: &Path, file: &Path) -> Option<Item> {
     let kind = kind_of(file)?;
     let stem = file.file_stem()?.to_string_lossy().into_owned();
     let words = words_of(&stem);
+    // The steps below go from sure to unsure: first the numbers that are marked
+    // as such, then the folders, and then plain numbers by where they stand.
+    // Each step only fills in what is still missing.
     let mut own = numbers_in(&words);
     let last = words.iter().find_map(|word| last_of(word));
     let folders: Vec<&Path> = file
@@ -556,8 +644,14 @@ fn read(root: &Path, file: &Path) -> Option<Item> {
     })
 }
 
+// ============================================================================
+// Public API: Words to Compare
+// ============================================================================
+
 /// Words to compare: no capitals, accents or apostrophes, and numbers as
 /// numbers.
+///
+/// Two names are the same if this gives the same words for both.
 pub fn plain(text: &str) -> Vec<String> {
     let text: String = text
         .to_lowercase()
@@ -596,7 +690,13 @@ pub fn plain(text: &str) -> Vec<String> {
         .collect()
 }
 
+// ============================================================================
+// Internal Helpers: Comparing Words
+// ============================================================================
+
 /// Words that a name can do without.
+///
+/// Returns true for one of those.
 fn small(word: &str) -> bool {
     [
         "the", "a", "an", "of", "and", "to", "in", "on", "is", "s", "from", "by",
@@ -604,12 +704,17 @@ fn small(word: &str) -> bool {
     .contains(&word)
 }
 
+/// Returns true if two words are the same, or if the one that was said is a
+/// typo of the other. Short words have to be exact, because one letter changes
+/// them too much.
 fn same_word(said: &str, there: &str) -> bool {
     said == there || said.chars().count() > 3 && is_typo_of(said, there)
 }
 
 /// How well what was said fits a name: nothing, or up to 100. Every word that
 /// was said has to be there, as far as it says something.
+///
+/// `said` and `name` are lists of words from `plain`.
 fn fits(said: &[String], name: &[String]) -> u32 {
     let telling: Vec<&String> = match said.iter().any(|w| !small(w)) {
         true => said.iter().filter(|w| !small(w)).collect(),
@@ -626,8 +731,14 @@ fn fits(said: &[String], name: &[String]) -> u32 {
     let covered = 100 * hits.min(there) / there;
     // Word for word is better than the same words somewhere.
     let exact = said == name;
+    // A hit starts at 20. Up to 70 are for how much of the name was said, and
+    // 10 for saying it word for word.
     (20 + covered as u32 * 7 / 10 + if exact { 10 } else { 0 }).min(100)
 }
+
+// ============================================================================
+// Public API: Finding What Was Asked For
+// ============================================================================
 
 /// What someone asked for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -644,6 +755,9 @@ pub struct Wanted {
 
 impl Wanted {
     /// "Season 4 episode 7 of Some Show", "Some Show s04e07", "the trip".
+    ///
+    /// The numbers that are marked are taken out, and the rest are the words to
+    /// look for.
     pub fn read(text: &str) -> Self {
         let words: Vec<String> = text.split_whitespace().map(str::to_string).collect();
         let numbers = numbers_in(&words);
@@ -670,6 +784,8 @@ impl Wanted {
     }
 }
 
+/// Returns true if the item is this episode or track. A file with more than one
+/// episode has all of them.
 fn holds(item: &Item, number: u32) -> bool {
     let first = item.number;
     first == Some(number)
@@ -691,6 +807,11 @@ pub enum Match {
     Nothing,
 }
 
+/// Finds what the user meant among the items.
+///
+/// First come the names of shows and albums, then whoever made the music, then
+/// season and episode numbers, and then single titles. The better score of show
+/// and title decides, and what is too close to call comes back as `Several`.
 pub fn find(items: &[Item], wanted: &Wanted) -> Match {
     let right_kind = |item: &&Item| wanted.kind.is_none_or(|kind| kind == item.kind);
     let items: Vec<&Item> = items.iter().filter(right_kind).collect();
@@ -756,6 +877,8 @@ pub fn find(items: &[Item], wanted: &Wanted) -> Match {
         };
         return match (hits.len(), wanted.number) {
             // "Fog part 2" may be what it is called.
+            // This asks again without the numbers. Then `words` and `said` are
+            // the same, so it can not go around a second time.
             (0, _) if wanted.words != wanted.said => {
                 let items: Vec<Item> = items.into_iter().cloned().collect();
                 let words = wanted.said.clone();
@@ -787,6 +910,8 @@ pub fn find(items: &[Item], wanted: &Wanted) -> Match {
                 .words
                 .iter()
                 .any(|w| !small(w) && own.iter().any(|n| same_word(w, n)));
+            // A title that only fits together with its show or maker counts for
+            // less than one that fits by itself.
             let together = if part {
                 fits(&wanted.words, &all).min(75)
             } else {
@@ -804,6 +929,8 @@ pub fn find(items: &[Item], wanted: &Wanted) -> Match {
             .iter()
             .take_while(|(score, _)| *score == best_whole)
             .count();
+        // The scores alone can be equal for the same show in two groups. Only
+        // different names are a question.
         if near > 1 && whole[0].1[0].of != whole[1].1[0].of {
             // One of each, to ask which.
             return Match::Several(
@@ -852,8 +979,10 @@ pub fn find(items: &[Item], wanted: &Wanted) -> Match {
     }
 }
 
-/// The names of files that have none are looked for inside them, for as long
-/// as nobody waits.
+/// Looks inside the files that have no title in their name, and fills it in.
+///
+/// For music that says nothing of its album, that is filled in too. It stops
+/// after a short time, so with many such files some stay without a title.
 pub fn read_titles(items: &mut [Item]) {
     let started = Instant::now();
     for item in items
@@ -883,14 +1012,22 @@ pub fn without_titles(items: &[Item]) -> bool {
     !items.is_empty() && items.iter().all(|item| item.title.is_empty())
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Reads one path below the folder /m and returns its item. Nothing has to
+    /// be on the disk for that.
     fn item(path: &str) -> Item {
         read(Path::new("/m"), &Path::new("/m").join(path)).unwrap()
     }
 
+    /// Show, season, number and title come out right for the many ways to name
+    /// a file.
     #[test]
     fn a_name_is_read_whatever_it_looks_like() {
         for (path, of, season, number, title) in [
@@ -1025,6 +1162,7 @@ mod tests {
         assert!(item("Audio CD/Track01.cda").empty_marker);
     }
 
+    /// A small collection of made-up shows, albums and films to search in.
     fn shelf() -> Vec<Item> {
         [
             "Shows/Harbor Lights/Season 4/S04E06 - Who's Got the Oars.mkv",
@@ -1044,10 +1182,13 @@ mod tests {
         .collect()
     }
 
+    /// Returns what is found on the shelf for the words that someone said.
     fn wants(text: &str) -> Match {
         find(&shelf(), &Wanted::read(text))
     }
 
+    /// Returns the one hit in words. If it is not one hit, the text shows what
+    /// came instead.
     fn one(text: &str) -> String {
         match wants(text) {
             Match::One(item) => item.in_words(),
@@ -1055,6 +1196,8 @@ mod tests {
         }
     }
 
+    /// Goes through a list of file names and questions, and each question finds
+    /// its file.
     #[test]
     fn files_are_found_whatever_they_are_called() {
         let all = include_str!("../../../tests/people/media_names.tsv");
@@ -1078,6 +1221,8 @@ mod tests {
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
+    /// A title finds its file, also with a typo or with the name of the show
+    /// behind it.
     #[test]
     fn a_title_is_enough() {
         assert_eq!(one("the lost kite"), "season 4, episode 7: The Lost Kite");
@@ -1096,6 +1241,8 @@ mod tests {
         assert_eq!(wants("something else entirely"), Match::Nothing);
     }
 
+    /// Season and episode find the file however they are written, and a season
+    /// alone gives all of it.
     #[test]
     fn numbers_find_an_episode() {
         for said in [
@@ -1113,6 +1260,8 @@ mod tests {
         assert_eq!(season.len(), 2);
     }
 
+    /// An album comes as a whole and in the order of its tracks, whoever is
+    /// named with it.
     #[test]
     fn a_whole_album_comes_in_its_order() {
         for said in [
@@ -1133,6 +1282,8 @@ mod tests {
         }
     }
 
+    /// A show comes back as a show, and a name that fits more than one thing as
+    /// all or several.
     #[test]
     fn a_show_is_one_to_go_on_with_and_two_are_asked_about() {
         let Match::Show(all) = wants("quiet street") else {
@@ -1148,3 +1299,5 @@ mod tests {
         assert!(matches!(wants("fog"), Match::All(_) | Match::Several(_)));
     }
 }
+
+// END OF FILE

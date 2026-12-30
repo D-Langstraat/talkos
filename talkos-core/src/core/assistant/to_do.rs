@@ -1,8 +1,22 @@
-//! Lists, to-dos, and what is still open: "add bread to my shopping list",
-//! "what do I have to do today?", "what are you working on?", "later".
-//!
-//! All of it is in one table, see [`crate::core::todos`]. None of it needs a
-//! model.
+// ============================================================================
+// File: talkos-core/src/core/assistant/to_do.rs
+// Module: Lists, To-Dos, and What Is Still Open
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Keeps the user's lists and to-dos, and tells what Paco himself still has to
+// do or did alone: "add bread to my shopping list", "what do I have to do
+// today?", "what are you working on?", "later".
+//
+//   - Where it is kept: all of it is in one table, see core/todos.rs.
+//   - Theirs and mine: an item on a list is for the user to do. The other
+//     rows are Paco's: reminders, planned work, and questions he comes back
+//     to.
+//   - Each change to the user's rows comes with a way back.
+//   - Lists were files once. A file with the name of a list is taken over
+//     when that list is first used, and stays as it is.
+//   - None of it needs a model. The sentences it understands are English.
+// ============================================================================
 
 use super::engine::{confirmation, Assistant, Confirmation, OnProgress, Session};
 use super::everyday::{capital, together};
@@ -25,6 +39,11 @@ const AWAY: Duration = Duration::minutes(15);
 /// A file with more lines than this is no list to take over.
 const LONGEST_LIST: usize = 300;
 
+// ============================================================================
+// Understanding What Is Said
+// ============================================================================
+
+/// What someone asks about lists and to-dos.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Ask {
     /// "What are you working on?"
@@ -41,6 +60,7 @@ pub(super) enum Ask {
     Drop(i64),
     /// "Remind me about to-do 12 tomorrow at 9 am"
     RemindOf(i64, String),
+    /// "Show me all my lists"
     Lists,
     /// "Save my shopping list as a file"
     AsFile(String),
@@ -49,6 +69,7 @@ pub(super) enum Ask {
 }
 
 impl Ask {
+    /// Returns true if this only shows something and changes nothing.
     pub(super) fn only_shows(&self) -> bool {
         matches!(
             self,
@@ -57,9 +78,13 @@ impl Ask {
     }
 }
 
+/// Reads what someone asks about lists and to-dos, or returns None when it is
+/// about something else.
 pub(super) fn understand(text: &str) -> Option<Ask> {
     let text = text.trim().trim_end_matches(['.', '!', '?']);
     let low = text.to_lowercase().replace('\u{2019}', "'");
+    // The text is cut at places that were found in the copy with small letters.
+    // That is only right when both have the same length.
     if low.len() != text.len() || text.lines().count() > 1 {
         return None;
     }
@@ -82,7 +107,7 @@ pub(super) fn understand(text: &str) -> Option<Ask> {
     let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
     let only = |known: &[&str]| words.iter().all(|w| known.contains(w));
     let to_dos = has(&["to-do", "to-dos", "todo", "todos"]) || low.contains("to do");
-    // About me: what I'm at, and what I did alone.
+    // First what is about Paco: what he is at, and what he did alone.
     let asks_what = has(&["what", "what's", "whats", "anything", "did", "tell", "show"]);
     let gone = has(&["while", "when", "since"])
         && has(&[
@@ -140,7 +165,7 @@ pub(super) fn understand(text: &str) -> Option<Ask> {
     {
         return Some(Ask::WhatNow);
     }
-    // About them.
+    // Now what is about the user's own day.
     let my_day = [
         "what", "what's", "whats", "is", "do", "i", "have", "to", "today", "should", "need",
         "left", "on", "my", "the", "list", "to-do", "to-dos", "todo", "todos", "show", "me", "see",
@@ -231,6 +256,8 @@ pub(super) fn understand(text: &str) -> Option<Ask> {
     if let Some(rest) = after(&["add ", "put "]) {
         let ends = ["todos", "to-dos", "to dos", "tasks", "todo", "to-do"];
         let what = ends.iter().find_map(|end| {
+            // The end is found without looking at capitals, and cut off the
+            // text as it was typed.
             let rest = &rest[..rest.to_lowercase().strip_suffix(end)?.trim_end().len()];
             [" to my", " on my", " to the", " on the", " in my"]
                 .iter()
@@ -263,12 +290,15 @@ pub(super) fn understand(text: &str) -> Option<Ask> {
     Some(Ask::Finished(what.to_string()))
 }
 
-/// "my shopping list" in a sentence is "shopping".
+/// Returns the name of the list in a sentence: "my shopping list" gives
+/// "shopping". None when no list is named. `low` is in small letters.
 fn list_in(low: &str) -> Option<String> {
     let before = &low[..low.find(" list")?];
     let name = ["my ", "the "]
         .iter()
         .filter_map(|whose| before.rfind(whose).map(|at| &before[at + whose.len()..]))
+        // The shortest name is the one that begins right before the word
+        // "list".
         .min_by_key(|name| name.len())?;
     let fine = (1..=3).contains(&name.split_whitespace().count())
         && name
@@ -281,13 +311,18 @@ fn list_in(low: &str) -> Option<String> {
     })
 }
 
-/// "Later", "ask me again tomorrow", "not now, in an hour": when to come back
-/// to it. The inner `None` is some time.
+/// Reads an answer that puts something off: "later", "ask me again tomorrow",
+/// "not now, in an hour".
+///
+/// The outer None means that it is no such answer. The inner None means some
+/// time, without saying when.
 pub(super) fn later(text: &str, now: DateTime<Local>) -> Option<Option<DateTime<Local>>> {
     let low = text.trim().trim_end_matches(['.', '!']).to_lowercase();
     let low = low.replace('\u{2019}', "'").replace(',', " ");
     let mut rest = low.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut said_so = false;
+    // Takes such beginnings off one after the other, so the order is that in
+    // which people say them. A plain "no" or "not now" by itself is no "later".
     for start in [
         "not now",
         "no",
@@ -326,6 +361,9 @@ pub(super) fn later(text: &str, now: DateTime<Local>) -> Option<Option<DateTime<
             Some(Some(now + Duration::minutes(30)))
         }
         time => {
+            // Everything else is read by schedule.rs, as the time in a reminder
+            // about "x". When more than "x" comes back as the thing to be
+            // reminded of, some words were no time.
             let draft = schedule::understand(&format!("remind me to x {time}"))?;
             let whole = draft.request == "x" && draft.unclear.is_none();
             let due = draft.once(now).filter(|_| whole)?;
@@ -334,12 +372,15 @@ pub(super) fn later(text: &str, now: DateTime<Local>) -> Option<Option<DateTime<
     }
 }
 
+/// Returns the next moment with this hour: today, or tomorrow when it has
+/// passed.
 fn at_hour(now: DateTime<Local>, hour: u32) -> Option<DateTime<Local>> {
     let at = now.date_naive().and_hms_opt(hour, 0, 0)?;
     let at = at.and_local_timezone(Local).earliest()?;
     Some(if at > now { at } else { at + Duration::days(1) })
 }
 
+/// Returns a to-do as a line for the user, with its time when it has one.
 fn shown(todo: &Todo) -> String {
     match todo.due {
         Some(due) => t!(
@@ -351,11 +392,20 @@ fn shown(todo: &Todo) -> String {
     }
 }
 
+/// Returns these to-dos as text, one on each line.
 fn lines(items: &[Todo]) -> String {
     items.iter().map(shown).collect::<Vec<_>>().join("\n")
 }
 
-/// The one that these words are about, when it is clear which.
+// ============================================================================
+// Internal Helpers
+// ============================================================================
+
+/// Returns the to-do that these words are about, or None when none or more than
+/// one fits.
+///
+/// The exact text wins. Else all words that count in one of the two have to be
+/// in the other: "the report" is "finish the report".
 fn meant<'a>(all: &'a [Todo], said: &str) -> Option<&'a Todo> {
     let exact = all
         .iter()
@@ -373,15 +423,19 @@ fn meant<'a>(all: &'a [Todo], said: &str) -> Option<&'a Todo> {
     fits.next().is_none().then_some(first)
 }
 
-/// "We're out of coffee, put it on the shopping list": what "it" is comes
-/// first, so this is "add coffee to the shopping list". `last` is the list
-/// that is meant when none is named.
+/// Turns two sentences about a thing into one: "We're out of coffee, put it on
+/// the shopping list" gives "add coffee to my shopping list". What "it" is
+/// comes first there. Returns None for anything else.
+///
+/// `last` is the list that is meant when none is named.
 pub(super) fn put_together(text: &str, last: Option<&str>) -> Option<String> {
     let text = text.trim().trim_end_matches(['.', '!', '?']);
     let low = text.to_lowercase().replace('\u{2019}', "'");
     if low.len() != text.len() {
         return None;
     }
+    // Looks for the place between the two: a link, then a word like "add", then
+    // a word like "it".
     let (at, len) = [", and ", ", so ", ", ", " and ", " so ", ". "]
         .iter()
         .flat_map(|link| low.match_indices(link))
@@ -431,8 +485,15 @@ pub(super) fn put_together(text: &str, last: Option<&str>) -> Option<String> {
     Some(format!("add {} to my {list} list", thing.join(" ")))
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 impl Assistant {
-    /// Say what changed in the table, with a way back.
+    /// Returns a reply that says what changed in the table, and remembers how to
+    /// take it back.
+    ///
+    /// `about` names what was changed. `back` holds the rows as they were.
     pub(super) fn with_a_way_back(&mut self, says: &str, about: &str, back: &Back) -> Reply {
         let back = serde_json::to_string(back).unwrap_or_default();
         self.remember_change(
@@ -443,7 +504,11 @@ impl Assistant {
         )
     }
 
-    /// `None` when it is about something else after all.
+    /// Does what was asked, and returns the reply. None means that it is about
+    /// something else after all, for example when no to-do has such words.
+    ///
+    /// `text` is the whole sentence, to be said again when a private chat has to
+    /// ask first whether it may write something down.
     pub(super) fn do_with_to_dos(
         &mut self,
         session: &mut Session,
@@ -490,6 +555,8 @@ impl Assistant {
                 if !self.parts.todos.has_list(&list) {
                     return None;
                 }
+                // The rows are read before they go, because they are the way
+                // back.
                 let rows = self.parts.todos.on_list(&list).unwrap_or_default();
                 if let Err(e) = self.parts.todos.remove_list(&list) {
                     return Some(Reply::sorry(t!("everyday.i_couldnt_write_the_list", e = e)));
@@ -505,6 +572,7 @@ impl Assistant {
         })
     }
 
+    /// Marks these to-dos as done or dropped, and says so with a way back.
     fn close(&mut self, all: Vec<Todo>, to: State) -> Reply {
         let what: Vec<String> = all.iter().map(|t| t.text.clone()).collect();
         let what = capital(&together(&what));
@@ -528,8 +596,12 @@ impl Assistant {
 
     // -- lists --------------------------------------------------------------
 
-    /// The list, with what a file of that name has when there is no list yet.
-    /// Lists were files once. The file stays as it is.
+    /// Returns what is on a list, or None when there is no such list.
+    ///
+    /// Lists were files once. When there is a file of that name and no list yet,
+    /// its lines become the list, and the file stays as it is. A private chat
+    /// takes nothing over, and neither is a file taken that is too long or has
+    /// very long lines.
     fn list(&self, list: &str) -> Option<Vec<Todo>> {
         if self.parts.todos.has_list(list) {
             return self.parts.todos.on_list(list).ok();
@@ -553,6 +625,9 @@ impl Assistant {
         self.parts.todos.on_list(list).ok()
     }
 
+    /// Adds items to a list, and makes the list when there is none. `new` is
+    /// true when they asked for a new list, and only changes what is said when
+    /// there is one already.
     pub(super) fn add_to_list(
         &mut self,
         session: &mut Session,
@@ -613,6 +688,8 @@ impl Assistant {
         }
     }
 
+    /// Takes one item off a list. It must be clear from `item` which one is
+    /// meant.
     pub(super) fn off_the_list(&mut self, list: &str, item: &str) -> Reply {
         let Some(there) = self.list(list) else {
             return Reply::say(t!("everyday.you_dont_have_a_list_yet", list = list));
@@ -634,6 +711,8 @@ impl Assistant {
             .details(lines(&now))
     }
 
+    /// Shows a list. When there is none, a document with that name is opened
+    /// instead, or making the list is offered.
     pub(super) fn show_list(&mut self, list: &str) -> Reply {
         if list == TO_DO {
             return self.what_they_have_to_do();
@@ -661,10 +740,14 @@ impl Assistant {
         }
     }
 
+    /// Writes a list into a file, one item on each line. Returns None when
+    /// there is no such list.
     fn list_as_a_file(&mut self, list: &str) -> Option<Reply> {
         let items = self.list(list)?;
         let path = self.list_path(list);
         let before = std::fs::read_to_string(&path).ok();
+        // There is something with that name that can't be read, so it isn't
+        // replaced.
         if before.is_none() && path.exists() {
             let path = crate::core::paths::friendly(&path);
             return Some(Reply::sorry(t!("everyday.i_cant_read", path = path)));
@@ -681,6 +764,8 @@ impl Assistant {
 
     // -- theirs ---------------------------------------------------------------
 
+    /// Puts something on the to-do list, with buttons for a reminder. What is
+    /// on it already is not added twice.
     fn add_a_to_do(&mut self, what: &str) -> Reply {
         let what = what.trim().trim_end_matches('.');
         let mut back = Back::default();
@@ -724,6 +809,8 @@ impl Assistant {
         reply
     }
 
+    /// Sets when to remind of a to-do. Returns None when there is no such one,
+    /// or when `when` is no time.
     fn remind_of(&mut self, id: i64, when: &str) -> Option<Reply> {
         let todo = self.parts.todos.get(id).filter(|t| t.state.is_open())?;
         let draft = schedule::understand(&format!("remind me to x {when}"))?;
@@ -747,6 +834,8 @@ impl Assistant {
         })
     }
 
+    /// Shows the to-do list and the reminders until the end of today, with
+    /// buttons to check off the first four.
     fn what_they_have_to_do(&mut self) -> Reply {
         let items = self.list(TO_DO).unwrap_or_default();
         let today = Local::now().date_naive();
@@ -775,6 +864,8 @@ impl Assistant {
 
     // -- mine -----------------------------------------------------------------
 
+    /// Tells what Paco is at, what waits for an answer and what is planned,
+    /// with buttons to drop the first four. A download is told as well.
     fn what_im_at(&mut self) -> Reply {
         let all = self.parts.todos.open().unwrap_or_default();
         let mut said = Vec::new();
@@ -819,6 +910,8 @@ impl Assistant {
             })
     }
 
+    /// Tells what Paco did while nobody was there. When it isn't known since
+    /// when, it is the last 12 hours.
     fn what_i_did_alone(&mut self) -> Reply {
         let since = self
             .away_since
@@ -852,7 +945,10 @@ impl Assistant {
         Reply::say(says).details(lines[1..].join("\n"))
     }
 
-    /// Someone is here. After a while without a word they were away.
+    /// Notes that someone is here now. When the last word was long ago, they
+    /// were away since then.
+    ///
+    /// The time is also kept in the memory, for after a restart.
     pub(super) fn someone_is_here(&mut self) {
         const KEY: &str = "last here";
         if self.by_menu {
@@ -877,7 +973,8 @@ impl Assistant {
         }
     }
 
-    /// One thing for the hello: a question that waits, or what was done alone.
+    /// Returns one thing for the hello: a question that waits, or else what was
+    /// done while they were away. None when there is neither.
     pub(super) fn what_waits_on_my_list(&self) -> Option<String> {
         if self.is_private() || self.settings.paco.brings_up == BringsUp::WhenAsked {
             return None;
@@ -915,7 +1012,10 @@ impl Assistant {
         }
     }
 
-    /// An answer to a question from my list.
+    /// Handles an answer to a question from Paco's list: later, no or yes.
+    /// Returns None when no question was asked or the text answers none.
+    ///
+    /// A yes does what the to-do says, as if the user had typed it.
     pub(super) fn about_my_list(
         &mut self,
         session: &mut Session,
@@ -949,11 +1049,13 @@ impl Assistant {
         }
     }
 
-    /// "Later" to a question: it isn't a no, so it isn't lost.
+    /// Handles "later" as the answer to a question. It isn't a no, so the
+    /// request is kept. Returns None when it isn't such an answer.
     pub(super) fn answer_later(&mut self, text: &str) -> Option<Reply> {
         let when = later(text, Local::now())?;
         // What was asked for, before the question and any small answers.
         let mut said = self.turns.iter().rev().filter(|turn| turn.role == "user");
+        // The "later" itself may be in the chat already, and is no request.
         if self.kept_request {
             said.next();
         }
@@ -966,6 +1068,8 @@ impl Assistant {
         Some(self.come_back_to(Todo::new(Kind::Later, &request), when))
     }
 
+    /// Keeps a to-do for later, new or already there, and says when Paco comes
+    /// back to it. Without a time it is due in 3 hours and has less weight.
     fn come_back_to(&mut self, todo: Todo, when: Option<DateTime<Local>>) -> Reply {
         let what = shorten(&todo.text, 60);
         let todo = Todo {
@@ -993,6 +1097,7 @@ impl Assistant {
     }
 }
 
+/// Returns a new item for this list. It is not in the table yet.
 fn on_list(list: &str, item: &str) -> Todo {
     Todo {
         list: Some(list.to_string()),
@@ -1000,10 +1105,16 @@ fn on_list(list: &str, item: &str) -> Todo {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Each question or order is read right, and similar sentences about other
+    /// things are not taken.
     #[test]
     fn reads_what_is_asked_about_lists_and_to_dos() {
         let list = |name: &str| name.to_string();
@@ -1051,6 +1162,7 @@ mod tests {
         }
     }
 
+    /// "Later" and times are read as putting off, and a plain no or yes is not.
     #[test]
     fn later_is_no_no() {
         let now = Local::now();
@@ -1073,3 +1185,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

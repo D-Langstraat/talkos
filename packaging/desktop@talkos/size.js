@@ -1,3 +1,9 @@
+// ============================================================================
+// File: packaging/desktop@talkos/size.js
+// Module: Screen Size (GNOME extension)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
 // How big everything on the screen is: a new size is tried for a moment, with
 // a question on the screen, and kept when someone says so there or in the
 // TalkOS window.
@@ -9,6 +15,12 @@
 // What someone chose also counts when the screen changes, like another
 // monitor, or a virtual machine whose window got bigger. GNOME starts over at
 // 100% then.
+//
+// Words used here: a "mode" is one resolution with its number of pictures a
+// second, and a "size" is the scale, where 1 is 100%. Both come from Mutter,
+// the part of GNOME that draws the windows, over D-Bus. Its answers are lists
+// without names, so many values are picked out by their position.
+// ============================================================================
 
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
@@ -18,15 +30,22 @@ import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+// How long the question stays before the old size comes back.
 const SECONDS = 25;
 // A screen usually has about this many lines at the usual size.
 const USUAL_LINES = 1100;
+// The two ways that Mutter can apply a change: until something else is set, or
+// written down for every login.
 const JUST_NOW = 1;
 const FOR_GOOD = 2;
 
+// Sizes are numbers with a fraction, and those are rarely exactly the same.
 const near = (a, b) => Math.abs(a - b) < 0.02;
 const percent = size => Math.round(size * 100);
 
+// Calls one method of Mutter's display service. `params` is a GLib.Variant or
+// null. Returns a promise with the answer as plain lists and values, or with
+// the error.
 function displayConfig(method, params) {
     return new Promise((resolve, reject) => {
         Gio.DBus.session.call('org.gnome.Mutter.DisplayConfig',
@@ -42,7 +61,10 @@ function displayConfig(method, params) {
     });
 }
 
-// What the main screen can do, and how big things are on it.
+// What the main screen can do, and how big things are on it. Returns one object
+// with the raw answer of Mutter and what about() says about the present mode.
+// `serial` has to go back with a change, so Mutter can refuse one that was made
+// for screens that are no longer there.
 async function look() {
     const [serial, monitors, logical] = await displayConfig('GetCurrentState', null);
     const modeOf = connector => {
@@ -55,7 +77,8 @@ async function look() {
     return {serial, logical, modeOf, main, modes, size: main[2], ...about(modeOf(connector))};
 }
 
-// What there is to know about one resolution.
+// What there is to know about one resolution: the sizes it can have, a function
+// for the nearest of them, the size that things usually have, and its lines.
 function about(mode) {
     const sizes = [...mode[5]].sort((a, b) => a - b);
     const nearest = wanted => sizes.reduce(
@@ -63,6 +86,7 @@ function about(mode) {
     return {mode, sizes, nearest, usual: nearest(mode[2] / USUAL_LINES), lines: mode[2]};
 }
 
+// A mode by its numbers, like "1920x1080".
 const named = mode => `${mode[1]}x${mode[2]}`;
 
 // The one with these numbers, and as many pictures a second as now or the
@@ -80,11 +104,15 @@ function nextMode({modes, mode, lines}, bigger) {
     const fits = modes.filter(m => m[2] >= 720 &&
         (bigger ? m[2] < lines * 0.95 && m[1] < mode[1] : m[2] > lines * 1.05 && m[1] > mode[1]));
     const aim = bigger ? Math.min(USUAL_LINES, lines * 0.85) : lines * 1.2;
+    // The best fit is the lowest number: how far off the lines are, and three
+    // times as much for another shape, because a wrong shape looks stretched.
     const far = m => Math.abs(m[2] - aim) / aim + 3 * Math.abs(m[1] / m[2] - shape) / shape;
     return fits.sort((a, b) => far(a) - far(b))[0];
 }
 
-// A resolution and a size for the main screen, only what it supports.
+// Sets a resolution and a size for the main screen. `screen` is what look()
+// gave, and `how` is JUST_NOW or FOR_GOOD. Mutter refuses what the screen does
+// not support, and then this ends with an error. The other screens keep theirs.
 async function apply(screen, {mode, size}, how) {
     const {serial, logical, modeOf, main} = screen;
     const modeFor = (monitor, connector) => monitor === main && connector === main[5][0][0]
@@ -96,6 +124,8 @@ async function apply(screen, {mode, size}, how) {
     const next = [...logical].sort((a, b) => a[0] - b[0]).map(monitor => {
         const [, y, scale, transform, primary, parts] = monitor;
         const its = monitor === main ? size : scale;
+        // A screen that was turned on its side has an odd number here. Its
+        // height is what counts for the width.
         const [, across, down] = modeFor(monitor, parts[0][0]);
         const x = left;
         left += Math.round((transform % 2 ? down : across) / its);
@@ -121,6 +151,8 @@ async function apply(screen, {mode, size}, how) {
     }
 }
 
+// Keeps track of the size that people chose, and of a new one that is being
+// tried out.
 export class ScreenSize {
     constructor(settings) {
         this._settings = settings;
@@ -128,6 +160,7 @@ export class ScreenSize {
         this._later();
     }
 
+    // Stops watching and closes an open question. The size stays as it is.
     destroy() {
         this._gone = true;
         Main.layoutManager.disconnectObject(this);
@@ -140,6 +173,9 @@ export class ScreenSize {
     // Returns how big everything is now and how big it was, in percent, and
     // the resolution now and before. When nothing changes, the last one is a
     // resolution that would do it.
+    // `wish` is "look", "modes", "suits", "bigger", "smaller", "normal",
+    // "finer", "coarser", a resolution like "1920x1080" or a number of percent.
+    // `words` holds the texts for the question on the screen.
     async change(wish, words) {
         const screen = await look();
         const {sizes, usual, size: was, mode, modes} = screen;
@@ -183,7 +219,8 @@ export class ScreenSize {
         return [percent(next.size), percent(from.size), named(next.mode), named(from.mode)];
     }
 
-    // The answer may also come late, and then it still counts.
+    // The answer to the question: `keep` is true or false. It may also come late,
+    // and then it still counts. Returns the same four things as change().
     async answer(keep) {
         const trial = this._trial;
         if (!trial)
@@ -203,13 +240,19 @@ export class ScreenSize {
         return [percent(next.size), percent(trial.from.size), named(mode), named(trial.from.mode)];
     }
 
+    // Writes down what someone chose, as a share of the usual size and not as
+    // the size itself. That way it also makes sense on a screen with more or
+    // fewer lines.
     _remember({usual, lines}, size) {
         this._settings.set_double('size-chosen', size / usual);
         this._settings.set_int('size-lines', lines);
         this._seen = {lines, size};
     }
 
-    // On the screen and in nobody's way: every window can still be used.
+    // Puts the question on the screen, in nobody's way: every window can still be
+    // used. `asks` has "{seconds}" in it for the countdown. When that reaches zero
+    // the old size comes back by itself, because someone who can not read the
+    // screen anymore can not press a button either.
     _ask({asks, keep, back}) {
         const box = new St.BoxLayout({
             style_class: 'talkos-size-question', reactive: true, can_focus: true,
@@ -252,6 +295,8 @@ export class ScreenSize {
         this._question = {box, ticks};
     }
 
+    // Takes the question away and stops its countdown. Does nothing without
+    // one.
     _closeQuestion() {
         if (!this._question)
             return;
@@ -273,6 +318,9 @@ export class ScreenSize {
         });
     }
 
+    // Looks at the screen after a change. On another screen the chosen size is
+    // set again. On the same screen a new size came from Ubuntu's own settings,
+    // and is written down as what people want.
     async _screenChanged() {
         const chosen = this._settings.get_double('size-chosen');
         if (chosen <= 0 || this._question)
@@ -296,3 +344,5 @@ export class ScreenSize {
             await apply(screen, {mode: screen.mode, size: wanted}, JUST_NOW);
     }
 }
+
+// END OF FILE

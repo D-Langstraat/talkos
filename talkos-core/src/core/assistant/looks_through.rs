@@ -1,7 +1,23 @@
-//! A look through their files for a few words, in names and in what stands in
-//! them, whatever kind of file it is. A command that reads text finds nothing
-//! in a letter from an office program, and whoever answers would try one after
-//! the other.
+// ============================================================================
+// File: talkos-core/src/core/assistant/looks_through.rs
+// Module: Search in Files (names and contents)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// A look through the user's files for a few words, in names and in what
+// stands in them, whatever kind of file it is.
+//
+//   - Why: a command that reads text finds nothing in a letter from an
+//     office program, and whoever answers would try one after the other.
+//   - How it fits in: this is a tool that a model can call. The result is
+//     text for the model, with the best files first.
+//   - Packed files, such as PDF and office documents, are turned into text
+//     by small programs, all in one go. The others are read here.
+//   - Privacy: closed folders are left out, files that look secret are only
+//     found by name, and `redact` goes over all text before it is searched.
+//   - Limits: hidden files are skipped, and so is everything over the
+//     numbers below.
+// ============================================================================
 
 use super::engine::{looks_secret, Assistant, Session};
 use super::read_here;
@@ -14,30 +30,46 @@ use crate::t;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-/// So many files are looked at, the newest first.
+/// So many files are looked at. They are the first ones that the walk through
+/// the folders meets, and are sorted by age after that.
 const MOST_FILES: usize = 20_000;
-/// Those that have to be unpacked take longer.
+/// Those that have to be unpacked take longer, so there are fewer of them.
 const MOST_PACKED: usize = 600;
+/// A plain file that is larger than this is only looked at by name.
 const MOST_BYTES: u64 = 4 * 1024 * 1024;
+/// So many files are told about, for a model that is not on this computer.
 const FILES_TOLD: usize = 30;
+/// So many lines of each file are kept.
 const LINES_TOLD: usize = 4;
+/// A line is cut to this many characters.
 const LONGEST_LINE: usize = 220;
 
+/// A file in which at least one of the words was found.
 struct Hit {
     path: PathBuf,
     when: SystemTime,
+    /// How many of the words are in its name, or in the folders above it.
     by_name: usize,
-    /// How many of the words stand in it.
+    /// How many of the words stand in it, or in its name if those are more.
     words: usize,
+    /// The first lines with one of the words, each with its number.
     lines: Vec<String>,
+    /// How many more lines have one.
     more: usize,
 }
 
-/// Small letters without their accents: "Año" is found by "ano".
+// ============================================================================
+// Internal Helpers: Finding Words in Text
+// ============================================================================
+
+/// Returns the text in small letters without their accents, so that a word is
+/// found however it was typed. Both the words and the files go through this.
 fn plain(text: &str) -> String {
     let mut plain = String::with_capacity(text.len());
     for letter in text.chars().flat_map(char::to_lowercase) {
         plain.push_str(match letter {
+            // These are accents that stand as a character of their own, after
+            // the letter that they belong to.
             '\u{300}'..='\u{36f}' => "",
             'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => "a",
             'ç' | 'č' | 'ć' => "c",
@@ -59,7 +91,10 @@ fn plain(text: &str) -> String {
     plain
 }
 
-/// The lines that have one of the words, and how many of the words there are.
+/// Looks for the words in a text. `words` have been through `plain` already.
+///
+/// Returns how many of the words are there, the first LINES_TOLD lines that
+/// have one, and how many more such lines there are.
 fn found_in(text: &str, words: &[String]) -> (usize, Vec<String>, usize) {
     let mut seen = vec![false; words.len()];
     let mut lines = Vec::new();
@@ -83,6 +118,8 @@ fn found_in(text: &str, words: &[String]) -> (usize, Vec<String>, usize) {
             .iter()
             .filter_map(|word| low.find(word.as_str()))
             .min();
+        // Start about 60 characters before the word, so that it is seen with
+        // what stands around it.
         let skip = at.map_or(0, |at| low[..at].chars().count().saturating_sub(60));
         let part: String = line.chars().skip(skip).collect();
         let part = part.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -91,9 +128,17 @@ fn found_in(text: &str, words: &[String]) -> (usize, Vec<String>, usize) {
     (seen.iter().filter(|seen| **seen).count(), lines, more)
 }
 
+// ============================================================================
+// Integration Points: Reading the Files
+// ============================================================================
+
 impl Assistant {
-    /// Every file below here that he may read, the newest first. Whatever is
-    /// hidden belongs to a program.
+    /// Returns every file below `folder` that may be read, the newest first,
+    /// each with the time it was changed. The number beside them counts the
+    /// folders that are closed to Paco.
+    ///
+    /// Whatever is hidden belongs to a program and is left out. Links are not
+    /// followed, so the walk can not go in circles.
     fn files_below(&self, folder: &Path) -> (Vec<(PathBuf, SystemTime)>, usize) {
         let mut files = Vec::new();
         let mut closed = 0;
@@ -122,13 +167,18 @@ impl Assistant {
         (files, closed)
     }
 
-    /// What stands in those that a program packed, all in one go.
+    /// Turns packed files into text, all in one go and four at a time.
+    ///
+    /// The text of the file number n in `packed` goes to a file with the name
+    /// n in the folder `to`. One that can not be read leaves no text there.
     fn unpack_all(&self, packed: &[(PathBuf, Kind)], to: &Path) {
         let list: String = packed
             .iter()
             .enumerate()
             .map(|(nth, (path, kind))| {
                 let out = to.join(nth.to_string());
+                // Three parts for each file, with a zero byte after each. A
+                // file name can hold any other character, also a line break.
                 [
                     kind.short(),
                     &path.to_string_lossy(),
@@ -142,6 +192,9 @@ impl Assistant {
         if packed.is_empty() || std::fs::write(&names, list).is_err() {
             return;
         }
+        // Bash gets the three parts as $0 (the kind), $1 (the file) and $2
+        // (where the text goes). The two scripts are written beside the results
+        // first.
         let each = "case $0 in pdf) pdftotext -layout -- \"$1\" \"$2\";; \
                     words) python3 -I \"$WORDS\" \"$1\" all > \"$2\";; \
                     *) python3 -I \"$INSIDES\" \"$1\" \"$0\" > \"$2\";; esac 2>/dev/null";
@@ -161,6 +214,17 @@ impl Assistant {
         ));
     }
 
+    // ============================================================================
+    // Public API
+    // ============================================================================
+
+    /// Looks for `words` in all files below `folder`, or below the home folder
+    /// when there is none, and returns what was found as text.
+    ///
+    /// The files with the most of the words come first. An error is returned
+    /// when there are no words, or when the folder does not exist or is closed.
+    /// A folder that is not a full path is looked for in the current folder
+    /// first and then in the home folder.
     pub(super) fn looks_through_files(
         &self,
         session: &Session,
@@ -287,10 +351,16 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Accents make no difference, in the words or in the text, and the lines
+    /// are shown as they were written.
     #[test]
     fn a_word_is_found_without_its_accents() {
         let words = vec![plain("Año"), plain("café")];
@@ -299,6 +369,7 @@ mod tests {
         assert_eq!(lines, ["  2: el ano nuevo", "  3: Cafe\u{301} at nine"]);
     }
 
+    /// A long line is cut around the word and not at its beginning.
     #[test]
     fn far_behind_in_a_long_line_it_is_still_shown() {
         let line = ["lamp ".repeat(200).as_str(), "the red kite"].concat();
@@ -306,3 +377,5 @@ mod tests {
         assert!(lines[0].contains("red kite"), "{lines:?}");
     }
 }
+
+// END OF FILE

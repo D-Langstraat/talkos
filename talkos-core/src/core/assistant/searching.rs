@@ -1,9 +1,18 @@
-//! Finding what was said before, and showing that it works.
-//!
-//! The nearest passages come first, each with what made it fit: the same
-//! words, the same meaning, or both. "Is search by meaning working?" is
-//! answered from what is there and from a try at that moment, never from what
-//! should be true.
+// ============================================================================
+// File: talkos-core/src/core/assistant/searching.rs
+// Module: Searching (what was said before)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Finds what was said in earlier chats, and shows that searching works.
+//
+//   - The answer: the nearest passages come first, each with what made it
+//     fit: the same words, the same meaning, or both.
+//   - Honest: "Is search by meaning working?" is answered from what is there
+//     and from a try at that moment, never from what should be true.
+//   - How it fits: the engine calls search_chats() and how_searching_is().
+//     The search itself is in core/semantic_search.
+// ============================================================================
 
 use super::engine::{indent, last_or_first, Assistant, Session};
 use super::explain::Evidence;
@@ -23,6 +32,9 @@ const NEAR_THE_BEST: f32 = 0.12;
 const TRIES: usize = 40;
 
 /// "Is hnsw really used?", "how do I know that search by meaning works?"
+///
+/// `text` is what was typed. It has to name the thing, a state, and be a
+/// question.
 pub(super) fn asks_how_it_works(text: &str) -> bool {
     let low = text.to_lowercase();
     let words: Vec<&str> = low
@@ -45,6 +57,7 @@ pub(super) fn asks_how_it_works(text: &str) -> bool {
     about && state && asks
 }
 
+/// What made a passage fit, in words. None when neither did.
 fn how(fit: &Fit) -> Option<&'static str> {
     match (fit.by_words(), fit.by_meaning()) {
         (true, true) => Some(t!("searching.by_both")),
@@ -55,6 +68,8 @@ fn how(fit: &Fit) -> Option<&'static str> {
 }
 
 /// An earlier search has the words of this one in it, and says nothing new.
+///
+/// `this` is what was typed just now.
 fn is_a_search(passage: &Passage, this: &str) -> bool {
     let asked = passage.text.lines().find_map(|l| l.strip_prefix("user: "));
     asked.is_some_and(|asked| {
@@ -65,12 +80,17 @@ fn is_a_search(passage: &Passage, this: &str) -> bool {
 }
 
 impl Assistant {
+    /// Searches all chats for `topic` and shows the best passages. Without a
+    /// topic it shows the last things that were asked.
+    ///
+    /// What was found stays in the session, so that "explain that" can use it.
     pub(super) fn search_chats(&mut self, session: &mut Session, topic: &str) -> Reply {
         if topic.is_empty() {
             let last: Vec<String> = self
                 .turns
                 .iter()
                 .rev()
+                // The newest turn is this request itself.
                 .skip(1)
                 .filter(|t| t.role == "user")
                 .take(5)
@@ -105,6 +125,8 @@ impl Assistant {
         }
         let this = self.turns.last().map_or("", |turn| turn.text.as_str());
         let mut seen = std::collections::HashSet::new();
+        // insert() gives false for a text that was there already. So each text
+        // is kept only once.
         found.retain(|p| !is_a_search(p, this) && seen.insert(p.text.clone()));
         let mut says = t!("searching.found", topic = topic);
         if found.iter().any(Passage::fits) {
@@ -145,6 +167,8 @@ impl Assistant {
             .choice(t!("searching.sum_it_up"), "explain that")
     }
 
+    /// Turns a passage into something that can be shown: with names in place of
+    /// roles, with a note when it is out of date, and with the time it is from.
     fn evidence_of(&self, hit: &Passage) -> Evidence {
         let mut text = self.with_names(&hit.text);
         if let Some(now) = self.learned.overtaken(&text) {
@@ -170,6 +194,8 @@ impl Assistant {
         Evidence::new(format!("our chat on {when}"), text)
     }
 
+    /// Tells whether search by meaning works, and shows the numbers for it. It
+    /// really tries it, so an error shows up here.
     pub(super) fn how_searching_is(&mut self) -> Reply {
         let Some(model) = self.parts.embedder.clone() else {
             return Reply::say(t!("searching.off_no_model"));
@@ -212,6 +238,8 @@ impl Assistant {
 mod tests {
     use super::*;
 
+    /// Proves that questions about the search are told from searches and other
+    /// questions.
     #[test]
     fn a_question_about_it_is_told_from_a_search() {
         for asks in [
@@ -236,3 +264,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

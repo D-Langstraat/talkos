@@ -1,9 +1,23 @@
-//! How much the model here reads at once, as a choice.
-//!
-//! A long page or file is read in parts when it's more than fits. More room
-//! means fewer parts, for a bit more memory and a longer wait before the
-//! answer to a long text begins. A bigger room is tried out before it's kept,
-//! because only the computer itself knows what it can hold.
+// ============================================================================
+// File: talkos-core/src/core/assistant/reads_at_once.rs
+// Module: Reads at Once (context length)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Lets people choose how much the model on this computer reads at once.
+//
+//   - What it changes: a long page or file is read in parts when it is more
+//     than fits. More room means fewer parts, for a bit more memory and a
+//     longer wait before the answer to a long text begins.
+//   - Tried first: a bigger room is tried out before it is kept, because only
+//     the computer itself knows what it can hold.
+//   - Units: the setting counts tokens, which are pieces of words. People are
+//     told about pages instead.
+//   - Also here: whether answers may offer the cloud, a small setting that is
+//     heard in the same way.
+//   - How it fits: the engine calls the two functions that hear a sentence,
+//     and the menu uses step() to mark the choice that is on.
+// ============================================================================
 
 use super::engine::{Assistant, OnProgress};
 use super::reply::{Progress, Reply};
@@ -16,18 +30,29 @@ const MOST: u32 = 32_768;
 /// So much memory stays free for everything else, in kB.
 const SPARE_KB: u64 = 1_500_000;
 
+// ============================================================================
+// Public API
+// ============================================================================
+
+/// What somebody wants to know or to change about it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Wish {
     /// "How much can you read at once?"
     Ask,
+    /// Back to what TalkOS comes with.
     Usual,
+    /// Twice the usual room.
     More,
+    /// As much as this computer can take.
     Most,
     /// "Set the context length to 8000".
     Tokens(u32),
 }
 
-/// What an answer may offer, and whether it does.
+/// Whether an answer may offer to use the cloud, when `text` is about that.
+///
+/// True means that it may, false that it must not. None means that the
+/// sentence is about something else, like the voice from the cloud.
 pub(super) fn may_offer_the_cloud(text: &str) -> Option<bool> {
     let low = text.to_lowercase().replace('\u{2019}', "'");
     let words: Vec<&str> = low
@@ -55,6 +80,8 @@ pub(super) fn may_offer_the_cloud(text: &str) -> Option<bool> {
     ]))
 }
 
+/// Finds out what `text` wants to know or to change about reading at once. None
+/// when it is about something else.
 pub(super) fn understand(text: &str) -> Option<Wish> {
     let low = text.to_lowercase().replace('\u{2019}', "'");
     let words: Vec<&str> = low
@@ -63,6 +90,7 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         .filter(|w| !w.is_empty())
         .collect();
     let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
+    // True when the word `one` is directly followed by one of `next`.
     let after = |one: &str, next: &[&str]| {
         words
             .windows(2)
@@ -102,6 +130,8 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     if !(the_word || longer || reads && !a_job) || words.len() > 16 {
         return None;
     }
+    // A number is taken as tokens. "16k" means 16 times 1024, and "8,000" loses
+    // its comma. Small numbers are something else than a context length.
     let number = words.iter().find_map(|w| {
         let bare = w.replace([',', '.'], "");
         match bare.strip_suffix('k') {
@@ -117,6 +147,8 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         "set", "make", "change", "raise", "increase", "lower", "reduce", "let", "should", "can",
         "could", "want",
     ]);
+    // The first line that fits wins. A question stays a question, unless it
+    // asks for a change: "can you read more at once?".
     Some(match () {
         _ if asks && !(changes && has(&["more", "most", "maximum", "max", "bigger"])) => Wish::Ask,
         _ if has(&["most", "maximum", "max", "possible", "everything"])
@@ -141,11 +173,17 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
 }
 
 /// About how many printed pages that is, with room for the answer.
+///
+/// `tokens` is the whole room. 900 of them are left for the answer, and a page
+/// is counted as 650. The result is at least 1.
 fn pages(tokens: u32) -> u32 {
     (tokens.saturating_sub(900) / 650).max(1)
 }
 
 /// The three that the menu has, and which one it is now.
+///
+/// `now` is the setting in tokens. Returns 0 for the usual, 1 for more and 2
+/// for the most.
 pub(super) fn step(now: u32) -> usize {
     let usual = LocalSettings::default().context_tokens;
     match now {
@@ -155,7 +193,13 @@ pub(super) fn step(now: u32) -> usize {
     }
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 impl Assistant {
+    /// Saves whether answers may offer the cloud, and says so. When it can not
+    /// be saved, nothing changes.
     pub(super) fn offers_the_cloud(&mut self, yes: bool) -> Reply {
         let mut settings = self.settings.clone();
         settings.cloud.offer_it = yes;
@@ -169,9 +213,15 @@ impl Assistant {
         })
     }
 
+    /// Carries out `wish`: tells how much it is, or finds a new amount that
+    /// works and saves it.
+    ///
+    /// `progress` shows the user that something is being tried. When no amount
+    /// fits, the old one stays and the reply says so.
     pub(super) fn reads_at_once(&mut self, wish: Wish, progress: OnProgress) -> Reply {
         let usual = LocalSettings::default().context_tokens;
         let now = self.settings.local.context_tokens;
+        // The biggest comes first, so the first one that works is the best one.
         let tries: Vec<u32> = match wish {
             Wish::Ask => return self.how_much_at_once(now),
             Wish::Usual => vec![usual],
@@ -204,6 +254,8 @@ impl Assistant {
         Reply::sorry(t!("reads_at_once.no_room", pages = pages(now)))
     }
 
+    /// Tells how many pages are read at once now, and offers the other steps.
+    /// `now` is the setting in tokens.
     fn how_much_at_once(&self, now: u32) -> Reply {
         let says = t!("reads_at_once.so_much", pages = pages(now));
         let at = step(now);
@@ -227,6 +279,8 @@ impl Assistant {
         if let Err(why) = self.brain.try_room(tokens) {
             // Without a model that runs, only the memory can say it.
             let slot = &self.brain.beyond;
+            // take() empties the slot. A lock whose holder crashed is used all
+            // the same, because the value in it is still good.
             let beyond = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
             self.log("INFO", &format!("tried {tokens}, {beyond:?}: {why}"));
             if beyond.is_some() {
@@ -238,14 +292,22 @@ impl Assistant {
             let line = line.strip_prefix("MemAvailable:")?;
             line.split_whitespace().next()?.parse::<u64>().ok()
         });
+        // is_none_or: when the amount of free memory can not be read, it does
+        // not stand in the way.
         free.is_none_or(|free| free > SPARE_KB)
     }
 }
+
+// ============================================================================
+// Testing
+// ============================================================================
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Proves what is heard in sentences about reading at once, and that a job
+    /// like "read these two files at once" is left alone.
     #[test]
     fn how_much_is_read_at_once() {
         for (said, want) in [
@@ -279,6 +341,7 @@ mod tests {
         }
     }
 
+    /// Proves which sentences switch the offer of the cloud on or off.
     #[test]
     fn whether_the_cloud_is_offered() {
         for (said, want) in [
@@ -293,9 +356,13 @@ mod tests {
         }
     }
 
+    /// Proves the count of pages and which of the three steps an amount belongs
+    /// to.
     #[test]
     fn more_room_is_more_pages() {
         assert_eq!([4096, 8192, 32_768].map(pages), [4, 11, 49]);
         assert_eq!([4096, 8192, 16_384, 32_768].map(step), [0, 0, 1, 2]);
     }
 }
+
+// END OF FILE

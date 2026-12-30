@@ -1,8 +1,18 @@
-//! "What's my wallpaper?", "is night light on?", or only "volume": how
-//! something is set right now, read from the system at that moment.
-//!
-//! Nothing here is remembered or guessed. When the system doesn't say, neither
-//! does TalkOS.
+// ============================================================================
+// File: talkos-core/src/core/assistant/set_now.rs
+// Module: Set Now (how something is set)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Answers "What's my wallpaper?", "is night light on?", or only "volume":
+// how something is set right now, read from the system at that moment.
+//
+//   - Nothing here is remembered or guessed. When the system does not say,
+//     neither does TalkOS.
+//   - The reply also has buttons for the changes people want most.
+//   - How it fits: the engine calls understand() and then how_it_is(). The
+//     list of settings is in desktop/preferences.rs.
+// ============================================================================
 
 use super::engine::Assistant;
 use super::reply::Reply;
@@ -11,14 +21,21 @@ use crate::core::paths;
 use crate::core::undo::Place;
 use crate::t;
 
+// ============================================================================
+// Public API
+// ============================================================================
+
+/// What somebody asks about.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Thing {
     /// A name from the list of settings.
     Setting(String),
     Volume,
     Brightness,
+    /// The picture or color behind the desktop.
     Background,
     ScreenLock,
+    /// Whether everything is dark or light.
     DarkOrLight,
     Bluetooth,
 }
@@ -81,6 +98,8 @@ const AROUND: &[&str] = &[
     "big",
 ];
 
+/// Finds out which thing `text` asks about. None when it wants something else,
+/// like a change.
 pub(super) fn understand(text: &str) -> Option<Thing> {
     let low = text.to_lowercase().replace('\u{2019}', "'");
     let words: Vec<&str> = low
@@ -95,6 +114,8 @@ pub(super) fn understand(text: &str) -> Option<Thing> {
         "what", "what's", "whats", "which", "is", "how", "check", "am", "tell",
     ]
     .contains(&words[0]);
+    // The name is cut out of the sentence. The rest may only have words from
+    // AROUND, and without a question there may be no rest at all.
     // "Turn it on", "what is dark mode" and "show the dock" are other wishes.
     let about = |names: &[&str]| {
         names.iter().any(|name| {
@@ -151,6 +172,7 @@ pub(super) fn understand(text: &str) -> Option<Thing> {
     {
         return Some(Thing::ScreenLock);
     }
+    // "What is dark mode" wants an explanation and no state.
     if asks && !said.starts_with("what is") && !said.starts_with("what's") {
         if about(&["dark mode", "light mode", "dark theme", "dark style"]) {
             return Some(Thing::DarkOrLight);
@@ -178,11 +200,21 @@ pub(super) fn understand(text: &str) -> Option<Thing> {
             .any(|s| said.starts_with(s)),
         false => asks || bare,
     };
+    // `then` puts what named() gives into another Option. The `?` takes that
+    // outer one off again.
     fits.then(|| preferences::named(&name).map(Thing::Setting))?
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 impl Assistant {
+    /// Reads how `thing` is set now and returns the reply. When it can not be
+    /// read, the reply says so.
     pub(super) fn how_it_is(&self, thing: &Thing) -> Reply {
+        // The value of one key, without its quotes. None when there is no such
+        // key or no value.
         let get = |schema: &str, key: &str| {
             let read = self.look_up(&format!("gsettings get {schema} {key}"));
             let value = read.stdout.trim().trim_matches('\'').to_string();
@@ -196,6 +228,8 @@ impl Assistant {
         };
         match thing {
             Thing::Volume => {
+                // It prints a share like "Volume: 0.40", with "[MUTED]" behind
+                // it when the sound is off.
                 let read = self.look_up("wpctl get-volume @DEFAULT_AUDIO_SINK@");
                 let share = read
                     .stdout
@@ -221,6 +255,8 @@ impl Assistant {
                      org.freedesktop.DBus.Properties.Get \
                      org.gnome.SettingsDaemon.Power.Screen Brightness",
                 );
+                // The answer looks like "(<50>,)". A screen that can not do it
+                // gives -1.
                 let digits: String = read
                     .stdout
                     .chars()
@@ -345,8 +381,17 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Internal Helpers
+// ============================================================================
+
 /// The path in an address, with its spaces back.
+///
+/// In an address, "%20" is a byte written as two signs. What is no such code
+/// stays as it is.
 fn from_address(text: &str) -> String {
+    // Bytes and not letters are collected, because one letter can be several
+    // bytes, each with a "%" of its own.
     let mut bytes = Vec::with_capacity(text.len());
     let mut rest = text.as_bytes();
     while let Some((&first, after)) = rest.split_first() {
@@ -369,10 +414,16 @@ fn from_address(text: &str) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Proves what a name alone or a question asks about, and that wishes for a
+    /// change are left alone.
     #[test]
     fn a_name_or_a_question_asks_how_it_is() {
         let setting = |name: &str| Some(Thing::Setting(name.into()));
@@ -406,9 +457,12 @@ mod tests {
         }
     }
 
+    /// Proves that codes turn back into signs, and that a "%" alone stays.
     #[test]
     fn addresses_turn_into_paths() {
         assert_eq!(from_address("/home/me/My%20cat.png"), "/home/me/My cat.png");
         assert_eq!(from_address("/a/100%.png"), "/a/100%.png");
     }
 }
+
+// END OF FILE

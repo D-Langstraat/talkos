@@ -1,17 +1,22 @@
-//! What a model offers in its own words, made real.
-//!
-//! "Want me to play it?" is a question, so the yes to it has to do that. An
-//! offer that ends an answer becomes a request, as if the person had typed
-//! it, with no more rights than that. One that is about nothing there is, or
-//! nothing I can do, isn't made at all.
-//!
-//! And what an answer says about their own things has to be there: a name
-//! that isn't in their music or their files is no name of theirs.
+// ============================================================================
+// File: talkos-core/src/core/assistant/offers.rs
+// Module: Offers (what Paco asked last)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Tells whether the last thing that Paco said ended with a question.
+//
+//   - Why: "Want me to play it?" is a question, so a yes to it is meant for
+//     that. When there is no button for the yes, the engine asks here and
+//     then answers with a question of what it should be.
+//   - Making an offer into a request does not happen in this file.
+// ============================================================================
 
 use super::engine::Assistant;
 
 impl Assistant {
-    /// The last thing I said, when it ended with a question.
+    /// Whether the last thing that Paco said in this chat ended with a question
+    /// mark. False when nothing was said yet.
     pub(super) fn asked_last(&self) -> bool {
         self.turns
             .iter()
@@ -20,3 +25,5 @@ impl Assistant {
             .is_some_and(|turn| turn.text.trim_end().ends_with('?'))
     }
 }
+
+// END OF FILE

@@ -1,21 +1,24 @@
-# ============================================================
-# TalkOS Continuous Integration Workflow
-# ------------------------------------------------------------
-# This workflow keeps TalkOS healthy by checking:
-#   • Rust formatting
-#   • Rust linting (Clippy)
-#   • Rust build + tests
-#   • Python formatting (Black)
-#   • Python linting (Flake8)
-#   • Python tests (pytest — optional)
+# ============================================================================
+# File: .github/workflows/ci.yml
+# Module: Continuous Integration (GitHub Actions)
+# ----------------------------------------------------------------------------
+# PURPOSE
+# --------
+# Checks TalkOS on GitHub's computers:
+#   - Rust formatting
+#   - Rust linting (Clippy)
+#   - Rust build and tests
+#   - Python formatting (Black)
+#   - Python linting (Flake8)
+#   - Python tests (pytest). A failure there does not make the run fail.
 #
 # It runs automatically on:
-#   • pushes to main
-#   • all pull requests
+#   - pushes to main
+#   - all pull requests
 #
-# Designed to be safe even when the skills runtime has
-# no requirements.txt file yet.
-# ============================================================
+# Limit: the skills runtime has no requirements.txt yet. The step that installs
+# it is skipped until there is one.
+# ============================================================================
 
 name: TalkOS CI
 
@@ -85,7 +88,6 @@ jobs:
           done
           exit $went
 
-
   # ----------------------------------------------------------
   # PYTHON: Formatting, Linting, Tests
   # ----------------------------------------------------------
@@ -124,3 +126,5 @@ jobs:
       - name: Run Python tests
         run: pytest
         continue-on-error: true
+
+# END OF FILE

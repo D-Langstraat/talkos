@@ -1,10 +1,21 @@
-//! Pictures that anyone may use, from a site that collects them.
-//!
-//! The site is Wikimedia Commons, and Openverse where that has none or too much
-//! to do. Only the words to search for go there. What comes back is a list of
-//! pictures, each with who made it and what may be done with it, and one of
-//! them is fetched. Openverse finds pictures on many other sites and hands them
-//! on itself, so none of those is ever asked.
+// ============================================================================
+// File: talkos-core/src/core/picture_site.rs
+// Module: Picture Search (web)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Finds pictures that anyone may use, and fetches one of them.
+//
+//   - Where: Wikimedia Commons, and Openverse where that has none or too much
+//     to do. The caller decides when to ask the second one.
+//   - Privacy: only the words to search for go there. Openverse finds
+//     pictures on many other sites and hands them on itself, so none of those
+//     is ever asked.
+//   - What comes back: a list of pictures, each with who made it and what may
+//     be done with it. They are sorted again here by how well they fit.
+//   - Used by: `assistant/get_picture.rs`. The requests go through
+//     `web_page.rs`.
+// ============================================================================
 
 use super::web_page::{self, Follow, Trouble, MOST_BYTES};
 use serde::Deserialize;
@@ -12,6 +23,7 @@ use std::collections::BTreeMap;
 
 use crate::t;
 
+// Commons, the first site.
 pub const SITE: &str = "https://commons.wikimedia.org";
 /// Looks through the free pictures of many sites. 20 at a time is the most that
 /// it gives to someone without an account.
@@ -19,6 +31,9 @@ pub const SECOND_SITE: &str = "https://api.openverse.org";
 const SECOND_HITS: &str = "20";
 
 /// Whose list a picture is from.
+///
+/// In this file the name hides the trait `From` of Rust, which is not used
+/// here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum From {
     Commons,
@@ -26,6 +41,7 @@ pub enum From {
 }
 
 impl From {
+    /// Returns the name of the site as the user sees it.
     pub fn name(self) -> &'static str {
         match self {
             From::Commons => t!("get_picture.source"),
@@ -33,13 +49,16 @@ impl From {
         }
     }
 }
+// How many pictures to ask Commons for.
 const HITS: &str = "30";
 /// As wide as most screens, and one of the sizes that the site keeps ready.
 const WIDE: &str = "1920";
 /// Smaller ones look poor on a screen.
 const LEAST: u32 = 900;
+// A picture file that is bigger than this is not fetched.
 const MOST_PICTURE: u64 = 40 * 1024 * 1024;
 
+/// One picture that can be used, with what has to be said about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Picture {
     /// "Grass field near Oslo"
@@ -57,18 +76,27 @@ pub struct Picture {
     shows: Vec<String>,
 }
 
+// ============================================================================
+// Internal Helpers: The Answer of Commons
+// ============================================================================
+
+/// The answer of Commons. These types only have the fields that are used, under
+/// the names that the site gives them. `default` fills in what is missing, so a
+/// small gap does not spoil the whole answer.
 #[derive(Deserialize)]
 struct Answer {
     #[serde(default)]
     query: Query,
 }
 
+/// The part of the answer with the hits, by the number of their page.
 #[derive(Default, Deserialize)]
 struct Query {
     #[serde(default)]
     pages: BTreeMap<String, One>,
 }
 
+/// One hit. `index` is its place in the order of the site.
 #[derive(Deserialize)]
 struct One {
     title: String,
@@ -78,6 +106,7 @@ struct One {
     imageinfo: Vec<Info>,
 }
 
+/// The file of a hit: its addresses, its size and what is known about it.
 #[derive(Deserialize)]
 struct Info {
     #[serde(default)]
@@ -96,11 +125,16 @@ struct Info {
     extmetadata: BTreeMap<String, Value>,
 }
 
+/// One thing that is known about a file. It is usually text, but not always.
 #[derive(Deserialize)]
 struct Value {
     #[serde(default)]
     value: serde_json::Value,
 }
+
+// ============================================================================
+// Public API: Searching
+// ============================================================================
 
 /// What a search gave. `left_out` says what else came and why it can't be used.
 #[derive(Debug, Clone, Default)]
@@ -109,8 +143,11 @@ pub struct Gave {
     pub left_out: BTreeMap<&'static str, usize>,
 }
 
-/// Pictures of this, the fitting ones first. When all the words together lead
-/// to nothing, those that have one of them.
+/// Searches Commons for `words`, the fitting pictures first.
+///
+/// When all the words together lead to nothing, it searches once more for
+/// pictures that have one of them. `site` is the address, so that a test can
+/// use one of its own.
 pub fn search(site: &str, words: &str) -> Result<Gave, Trouble> {
     let gave = search_for(site, words, words)?;
     let each: Vec<&str> = words.split_whitespace().collect();
@@ -128,7 +165,8 @@ pub fn search(site: &str, words: &str) -> Result<Gave, Trouble> {
     })
 }
 
-/// The best of both sites on top.
+/// Puts what two sites gave into one list, the best of both on top. `words`
+/// is what was searched for.
 pub fn together(one: Gave, other: Gave, words: &str) -> Gave {
     let mut gave = one;
     gave.pictures.extend(other.pictures);
@@ -140,11 +178,19 @@ pub fn together(one: Gave, other: Gave, words: &str) -> Gave {
 }
 
 /// Whether the first one is likely what they asked for.
+///
+/// `words` is what was searched for. It is false for an empty list.
 pub fn is_good(gave: &Gave, words: &str) -> bool {
     let first = gave.pictures.first();
     first.is_some_and(|picture| fits(&picture.title, &picture.shows, words) >= GOOD)
 }
 
+// ============================================================================
+// Internal Helpers: How Well a Picture Fits
+// ============================================================================
+
+/// Sorts pictures by how well they fit, and of two that fit alike the one that
+/// is not upright comes first. Otherwise the order stays.
 fn sort(all: &mut [Picture], words: &str) {
     all.sort_by_key(|p| {
         let fits = fits(&p.title, &p.shows, words);
@@ -152,7 +198,8 @@ fn sort(all: &mut [Picture], words: &str) {
     });
 }
 
-/// The thing itself is on it, by its name or by what others say.
+/// From this many points on, the thing itself is likely on the picture, by its
+/// name or by what others say.
 const GOOD: i32 = 6;
 /// Here the place begins, or what else is there: "a tulip at the red house".
 const THEN: &[&str] = &[
@@ -163,6 +210,9 @@ const THEN: &[&str] = &[
 /// How well a picture fits. What it is a picture of counts most: "house" in
 /// "a red house by a lake" is the thing, and in "tulip at Myddelton House" it's
 /// a part of the name of a place.
+///
+/// `title` and `shows` belong to the picture, and `words` is what was searched
+/// for. Returns points: more is better, and it can be less than zero.
 fn fits(title: &str, shows: &[String], words: &str) -> i32 {
     let asked = plain_words(words);
     let small = ["a", "an", "the", "some"];
@@ -170,6 +220,8 @@ fn fits(title: &str, shows: &[String], words: &str) -> i32 {
         .iter()
         .filter(|w| !small.contains(&w.as_str()))
         .collect();
+    // "A red house by a lake": the thing is all before "by", and the head is
+    // its last word, "house".
     let end = asked.iter().position(|w| THEN.contains(&w.as_str()));
     let thing = &asked[..end.filter(|end| *end > 0).unwrap_or(asked.len())];
     let Some(head) = thing.last() else {
@@ -187,6 +239,8 @@ fn fits(title: &str, shows: &[String], words: &str) -> i32 {
         score -= 4;
     }
     let mut best = 0;
+    // Only the best of these counts, so a picture does not win by having many
+    // labels.
     for one in shows {
         let one = Said::read(one);
         let about_it = one.subject().is_some_and(|w| w == *head) && !one.is_only_in_a_name(head);
@@ -219,6 +273,7 @@ struct Said {
 }
 
 impl Said {
+    /// Splits a title into its words and notes how each was written.
     fn read(text: &str) -> Self {
         // What comes after a comma is where, or a number.
         let words: Vec<(String, bool, bool)> = text
@@ -248,6 +303,7 @@ impl Said {
         front.iter().rev().find(is_word).map(|(w, ..)| w)
     }
 
+    /// Returns true if these words stand right behind each other.
     fn has_in_a_row(&self, thing: &[&String]) -> bool {
         self.words
             .windows(thing.len())
@@ -256,6 +312,9 @@ impl Said {
 
     /// "Myddelton House": a capital in the middle of plain words, or after a
     /// name that has one too.
+    ///
+    /// Returns true only if every place where the word stands looks like a
+    /// name. `word` is in the form that `root` gives.
     fn is_only_in_a_name(&self, word: &String) -> bool {
         let mut there = self.words.iter().enumerate().filter(|(_, w)| w.0 == *word);
         let in_a_name = |(at, (_, big, many)): (usize, &(String, bool, bool))| {
@@ -322,6 +381,12 @@ fn is_plain(word: &str) -> bool {
     PLAIN.contains(&word)
 }
 
+// ============================================================================
+// Internal Helpers: Asking Commons
+// ============================================================================
+
+/// Asks Commons for `asked`, and sorts the answer by how well it fits `words`.
+/// The two differ when only one of the words has to be there.
 fn search_for(site: &str, asked: &str, words: &str) -> Result<Gave, Trouble> {
     let got = web_page::get(
         &format!("{site}/w/api.php"),
@@ -364,11 +429,18 @@ fn search_for(site: &str, asked: &str, words: &str) -> Result<Gave, Trouble> {
     })
 }
 
+// ============================================================================
+// Integration Points: Openverse
+// ============================================================================
+
+/// The answer of Openverse.
 #[derive(Deserialize)]
 struct Found {
     results: Vec<Hit>,
 }
 
+/// One hit of Openverse. `foreign_landing_url` is the page on the site where it
+/// was found.
 #[derive(Deserialize)]
 struct Hit {
     title: Option<String>,
@@ -383,12 +455,14 @@ struct Hit {
     tags: Vec<Tag>,
 }
 
+/// A word that somebody gave to the picture.
 #[derive(Deserialize)]
 struct Tag {
     name: String,
 }
 
-/// The same from the other site.
+/// Searches Openverse for `words`, the fitting pictures first. `site` is its
+/// address.
 pub fn search_second(site: &str, words: &str) -> Result<Gave, Trouble> {
     let got = web_page::get(
         &format!("{site}/v1/images/"),
@@ -410,6 +484,8 @@ pub fn search_second(site: &str, words: &str) -> Result<Gave, Trouble> {
 }
 
 impl Hit {
+    /// Turns a hit into a `Picture`, or returns why it can not be used. `site`
+    /// is the address of Openverse, and only a file from there is taken.
     fn picture(self, site: &str) -> Result<Picture, &'static str> {
         let (wide, high) = (self.width.unwrap_or(0), self.height.unwrap_or(0));
         if wide.max(high) < LEAST {
@@ -443,6 +519,12 @@ impl Hit {
     }
 }
 
+// ============================================================================
+// Internal Helpers: Words, Files and Addresses
+// ============================================================================
+
+/// Returns the words of a text for comparing: small letters, and one in place
+/// of many.
 fn plain_words(text: &str) -> Vec<String> {
     text.to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
@@ -452,6 +534,9 @@ fn plain_words(text: &str) -> Vec<String> {
 }
 
 /// "Houses" is "house", "cherries" "cherry" and "foxes" "fox".
+///
+/// It goes by the ending alone, so what comes out is not always a real word.
+/// That does no harm, because both sides are treated the same.
 fn root(word: &str) -> String {
     let long = |w: &&str| w.len() > 2;
     if let Some(start) = word.strip_suffix("ies").filter(long) {
@@ -467,7 +552,7 @@ fn root(word: &str) -> String {
         .to_string()
 }
 
-/// Or why it can't be used.
+/// Turns a hit of Commons into a `Picture`, or returns why it can not be used.
 fn picture(one: One, site: &str) -> Result<Picture, &'static str> {
     let info = one.imageinfo.into_iter().next();
     let info = info.ok_or("without a file")?;
@@ -508,7 +593,9 @@ fn picture(one: One, site: &str) -> Result<Picture, &'static str> {
     })
 }
 
-/// Its files stand on another computer of the same house.
+/// Returns true if `address` belongs to `site` and may be asked. The files of
+/// Commons stand on another computer of the same house, so for it any address
+/// below wikimedia.org is fine.
 fn is_of(address: &str, site: &str) -> bool {
     let (Some(there), Some(here)) = (web_page::host_of(address), web_page::host_of(site)) else {
         return false;
@@ -517,7 +604,8 @@ fn is_of(address: &str, site: &str) -> bool {
         && (there == here || here.ends_with(".wikimedia.org") && there.ends_with(".wikimedia.org"))
 }
 
-/// Without marks of a web page, on one line.
+/// Returns the text without the marks of a web page, on one line and with at
+/// most 80 letters.
 fn plain(text: &str) -> String {
     let mut out = String::new();
     let mut inside = false;
@@ -534,8 +622,14 @@ fn plain(text: &str) -> String {
     line.replace("&amp;", "&").chars().take(80).collect()
 }
 
-/// The picture itself, and how its name ends. What it is stands in its first
-/// bytes, whatever the site calls it.
+// ============================================================================
+// Public API: Fetching
+// ============================================================================
+
+/// Fetches the picture itself, and returns it with the ending for its name.
+///
+/// What it is stands in its first bytes, whatever the site calls it. Anything
+/// but a JPEG or PNG is an error.
 pub fn fetch(picture: &Picture) -> Result<(Vec<u8>, &'static str), Trouble> {
     let got = web_page::get(&picture.file, &[], Follow::SameSite, MOST_PICTURE)?;
     let ending = match got.bytes.as_slice() {
@@ -546,12 +640,18 @@ pub fn fetch(picture: &Picture) -> Result<(Vec<u8>, &'static str), Trouble> {
     Ok((got.bytes, ending))
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Each line of the table: the wish, and titles with what they show. The
-    /// first is the one that fits.
+    /// Returns the lines of a table where the wrong picture came first.
+    ///
+    /// Each line has the wish, and then titles with what they show. The first of
+    /// them is the one that fits.
     fn wrong_first(table: &str) -> Vec<String> {
         let mut wrong = Vec::new();
         for line in table
@@ -574,12 +674,15 @@ mod tests {
         wrong
     }
 
+    /// The right picture comes first for every line in a file of examples.
     #[test]
     fn what_it_is_a_picture_of_comes_first() {
         let wrong = wrong_first(include_str!("../../tests/people/pictures_shown.tsv"));
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
+    /// Marks of a web page are taken out of names, and an address that only
+    /// looks like the site is refused.
     #[test]
     fn names_from_outside_are_only_names() {
         assert_eq!(
@@ -597,3 +700,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

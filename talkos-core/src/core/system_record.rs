@@ -1,10 +1,24 @@
-//! What the files that run this computer looked like, so "what changed?" has
-//! an answer with a before and an after.
-//!
-//! Only the settings of the system are read, and what starts by itself in the
-//! home folder. The text is kept only when everyone on the computer may read
-//! it anyway and nothing in it looks like a secret. Of every other file it
-//! keeps when it changed and how big it was, and nothing of what it says.
+// ============================================================================
+// File: talkos-core/src/core/system_record.rs
+// Module: System Record (storage)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Keeps what the files that run this computer looked like, so "what
+// changed?" has an answer with a before and an after.
+//
+//   - What is watched: the settings of the system in /etc, and in the home
+//     folder what starts by itself and the start files of the shell.
+//   - What is kept: the text, only when the file is in /etc, everyone on the
+//     computer may read it anyway and nothing in it looks like a secret. Of
+//     every other file only when it changed, how big it was and a
+//     fingerprint, which shows that it changed and not what it says.
+//   - How it fits in: assistant/changed.rs asks it when someone wants to
+//     know what changed. The same database also holds the busy programs
+//     (busy.rs) and the record of the days (day_by_day).
+//   - Limits: the record is only as good as the last look. What changed twice
+//     between two looks shows once. A file keeps its last 6 versions.
+// ============================================================================
 
 use super::busy::{self, Look, Minute};
 use super::exec::journal::redact;
@@ -23,6 +37,9 @@ const MOST_TEXT: u64 = 64 * 1024;
 /// How many versions of one file stay.
 const VERSIONS: i64 = 6;
 
+/// The tables of the record. `looks` has the moments of the first and the last
+/// look, `files` one row for each version of a file, and `watching` the moment
+/// since when busy programs are written down.
 const TABLE: &str = "
     CREATE TABLE IF NOT EXISTS looks (at_ms INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS files (
@@ -43,7 +60,9 @@ const TABLE: &str = "
 pub struct Version {
     /// When it became like this, as the file itself says.
     pub changed: DateTime<Local>,
+    /// What it said, or None when the text may not be kept.
     pub text: Option<String>,
+    /// The file was deleted at that moment.
     pub gone: bool,
     /// It was there when the record began.
     pub first: bool,
@@ -53,6 +72,7 @@ pub struct Version {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Changed {
     pub path: PathBuf,
+    /// When it changed. For a deleted file, when that was noticed.
     pub when: DateTime<Local>,
     pub gone: bool,
     /// It wasn't there before, as far as the record goes back.
@@ -79,6 +99,12 @@ pub struct SystemRecord {
     set_up: Option<DateTime<Local>>,
 }
 
+// ============================================================================
+// Internal Helpers
+// ============================================================================
+
+/// Returns the local time for a number of milliseconds since 1970. A number
+/// that is no valid time gives the time now.
 fn local(ms: i64) -> DateTime<Local> {
     Local
         .timestamp_millis_opt(ms)
@@ -86,13 +112,15 @@ fn local(ms: i64) -> DateTime<Local> {
         .unwrap_or_else(Local::now)
 }
 
-/// When something about it last changed. The date of its text can be older:
-/// a file that a package brings keeps the date from where it was made.
+/// Returns when something about the file last changed, in milliseconds since
+/// 1970. The date of its text can be older: a file that a package brings keeps
+/// the date from where it was made.
 fn changed_ms(meta: &Metadata) -> i64 {
     meta.ctime() * 1000 + meta.ctime_nsec() / 1_000_000
 }
 
-/// Names of files that hold secrets, or are about them.
+/// Returns true if the name of the file says that it holds secrets, or is
+/// about them. Capital letters make no difference.
 fn sounds_secret(path: &Path) -> bool {
     const PARTS: [&str; 16] = [
         "shadow",
@@ -114,11 +142,16 @@ fn sounds_secret(path: &Path) -> bool {
     ];
     let low = path.to_string_lossy().to_lowercase();
     // The list of accounts holds no passwords, whatever it is called.
+    // && binds stronger than ||, so these are two rules: a listed part in the
+    // name, or an SSH key of this computer that is not the public half.
     low != "/etc/passwd" && PARTS.iter().any(|part| low.contains(part))
         || low.contains("ssh_host") && !low.ends_with(".pub")
 }
 
-/// A line that gives something a secret value: "password = 1234".
+/// Returns true if the line gives something a secret value: "password = 1234".
+///
+/// What counts is a listed word at the end of the name, before the first "="
+/// or ":". A comment line and a name without a value do not count.
 fn gives_a_secret(line: &str) -> bool {
     const NAMES: [&str; 8] = [
         "password",
@@ -139,23 +172,41 @@ fn gives_a_secret(line: &str) -> bool {
         && NAMES.iter().any(|secret| name.trim_end().ends_with(secret))
 }
 
-/// The text, if it may be kept.
+/// Returns the text of a file if it may be kept, and None if not.
+///
+/// `shown` is the path that people know, `real` is where to read it. They
+/// differ only in tests. The file has to be in /etc, readable for everyone,
+/// not too big, proper text, and free of anything that looks like a secret.
 fn text_of(shown: &Path, real: &Path, meta: &Metadata) -> Option<String> {
+    // 0o004 is the permission bit for reading by everyone else.
     let anyone = meta.permissions().mode() & 0o004 != 0;
     if !anyone || meta.len() > MOST_TEXT || sounds_secret(shown) || !shown.starts_with("/etc") {
         return None;
     }
     let text = String::from_utf8(fs::read(real).ok()?).ok()?;
+    // redact blanks out what looks like a secret. If that changes anything, the
+    // text had one in it, and the whole text is left out.
     let open = redact(&text) == text && !text.lines().any(gives_a_secret);
     (open && !text.contains('\0')).then_some(text)
 }
 
-/// Every file and link under a folder, without following links.
+// ============================================================================
+// Public API
+// ============================================================================
+
+/// Calls `found` for every file and link under `folder`, without following
+/// links.
+///
+/// With `until` it stops at that moment. Returns true if it got through
+/// everything, and false if the time ran out. A folder that can not be read is
+/// passed over.
 pub fn walk(
     folder: &Path,
     until: Option<Instant>,
     found: &mut dyn FnMut(&Path, &Metadata),
 ) -> bool {
+    // A list of folders that are still to do, in place of a function that calls
+    // itself. However deep the folders go, the stack does not grow.
     let mut open = vec![folder.to_path_buf()];
     while let Some(folder) = open.pop() {
         if until.is_some_and(|until| Instant::now() > until) {
@@ -177,9 +228,12 @@ pub fn walk(
 }
 
 impl SystemRecord {
+    /// Returns the record of this computer, with its database in the TalkOS
+    /// data folder. `home` is the home folder of the user.
     pub fn open_default(home: &Path) -> Self {
         let mut record = Self::at(stores::at("system.db"), PathBuf::from("/"), home);
-        // The home folder is the last thing that is made.
+        // The home folder is the last thing that is made, so one hour after it
+        // the installation is taken as finished. Not every disk knows the date.
         let made = fs::metadata(home).and_then(|meta| meta.created());
         record.set_up = made
             .ok()
@@ -187,11 +241,14 @@ impl SystemRecord {
         record
     }
 
-    /// When this computer got its system. What came with that is no change.
+    /// Returns when this computer got its system, if that is known. What came with
+    /// that is no change.
     pub fn set_up(&self) -> Option<DateTime<Local>> {
         self.set_up
     }
 
+    /// Returns a record with its database at `db`, for a computer whose files
+    /// are under `root`. For tests, and the base of `open_default`.
     pub fn at(db: PathBuf, root: PathBuf, home: &Path) -> Self {
         Self {
             db,
@@ -201,7 +258,9 @@ impl SystemRecord {
         }
     }
 
-    /// Where it really is: "/etc/hosts" on this computer, or in a test.
+    /// Returns where a file really is. "/etc/hosts" stays the same on this
+    /// computer, and is a path under `root` in a test. The home folder is given as
+    /// it is, so paths in there stay.
     fn real(&self, path: &Path) -> PathBuf {
         match path.strip_prefix(&self.home) {
             Ok(_) => path.to_path_buf(),
@@ -209,6 +268,7 @@ impl SystemRecord {
         }
     }
 
+    /// Returns the path that people know for a real one. It undoes `real`.
     fn shown(&self, real: &Path) -> PathBuf {
         match real.strip_prefix(&self.home) {
             Ok(_) => real.to_path_buf(),
@@ -216,16 +276,23 @@ impl SystemRecord {
         }
     }
 
+    /// Opens the database, and makes the file and its tables if they are
+    /// missing. Returns the connection or the error of SQLite.
     pub(super) fn open(&self) -> rusqlite::Result<Connection> {
         let new = !self.db.exists();
         if let Some(folder) = self.db.parent() {
             let _ = paths::create_private_dir(folder);
         }
         let conn = Connection::open(&self.db)?;
+        // 0o600 means only the owner can read or write the file.
         if new {
             let _ = fs::set_permissions(&self.db, fs::Permissions::from_mode(0o600));
         }
+        // Several threads and programs write here. This waits up to 5 seconds
+        // for one of them to finish before it gives up.
         conn.busy_timeout(Duration::from_secs(5))?;
+        // With this, SQLite overwrites deleted text with zeros. Without it the
+        // text would stay in the file until its place is used again.
         conn.pragma_update(None, "secure_delete", true)?;
         conn.execute_batch(TABLE)?;
         conn.execute_batch(busy::TABLE)?;
@@ -233,22 +300,24 @@ impl SystemRecord {
         Ok(conn)
     }
 
-    /// The whole computer, and the home folder in it.
+    /// Returns the root of the computer and the home folder in it.
     pub(super) fn places(&self) -> (&Path, &Path) {
         (&self.root, &self.home)
     }
 
-    /// Everything that runs right now.
+    /// Returns a look at everything that runs right now, from /proc.
     pub fn look_at_work(&self) -> Look {
         Look::take(&self.root.join("proc"))
     }
 
-    /// Write down which programs were busy since an earlier look, if any were
-    /// worth it. How many that is.
+    /// Writes down which programs were busy between two looks, if any were worth
+    /// it. Returns how many that is, or the error as text.
     pub fn note_busy(&self, before: &Look, now: &Look) -> Result<usize, String> {
         let note = || {
             let conn = self.open()?;
             let at = Local::now();
+            // Only the first time writes this row, so it keeps the moment when
+            // watching began.
             conn.execute(
                 "INSERT INTO watching SELECT ?1 WHERE NOT EXISTS (SELECT 1 FROM watching)",
                 params![at.timestamp_millis()],
@@ -258,14 +327,18 @@ impl SystemRecord {
         note().map_err(|e: rusqlite::Error| e.to_string())
     }
 
-    /// Since when busy minutes are written down.
+    /// Returns since when busy minutes are written down, or None if they never
+    /// were.
     pub fn busy_since(&self) -> Option<DateTime<Local>> {
+        // The first `?` takes the Option of a missing file, the second one that
+        // of a database that does not open.
         let conn = self.db.exists().then(|| self.open().ok())??;
         let since = conn.query_row("SELECT since_ms FROM watching", [], |row| row.get(0));
         since.ok().map(local)
     }
 
-    /// The busy minutes between two moments, the oldest first.
+    /// Returns the busy minutes between two moments, the oldest first. Empty when
+    /// there is no record or it can not be read.
     pub fn busy_between(&self, from: DateTime<Local>, to: DateTime<Local>) -> Vec<Minute> {
         if !self.db.exists() {
             return Vec::new();
@@ -275,7 +348,8 @@ impl SystemRecord {
             .unwrap_or_default()
     }
 
-    /// Everything the record is about, as it is now.
+    /// Returns everything the record is about as it is now: each path as people
+    /// know it, with its size, dates and rights.
     fn now_there(&self) -> HashMap<PathBuf, Metadata> {
         let mut all = HashMap::new();
         let places = [
@@ -297,17 +371,22 @@ impl SystemRecord {
         all
     }
 
-    /// Look at all of it, and write down what is different from the last time.
-    /// How many files that were.
+    /// Looks at all of it, and writes down what is different from the last time.
+    ///
+    /// Returns how many files that were. The very first look only begins the
+    /// record, so it returns 0.
     pub fn look(&self) -> Result<usize, String> {
         self.look_at(Local::now()).map_err(|e| e.to_string())
     }
 
-    /// The same, unless someone looked not long ago.
+    /// Does the same as `look`, unless someone looked in the last hour. Returns
+    /// true if it looked.
     pub fn look_now_and_then(&self) -> Result<bool, String> {
         const APART: i64 = 60 * 60 * 1000;
         let now = Local::now();
         let last = self.last_look().map_err(|e| e.to_string())?;
+        // abs() is there for a clock that was set back: a last look in the
+        // future would otherwise put off the next one for a long time.
         let due = last.is_none_or(|last| (now.timestamp_millis() - last).abs() > APART);
         if due {
             self.look_at(now).map_err(|e| e.to_string())?;
@@ -315,14 +394,22 @@ impl SystemRecord {
         Ok(due)
     }
 
+    /// Returns the moment of the last look in milliseconds, or None if there
+    /// was none.
     fn last_look(&self) -> rusqlite::Result<Option<i64>> {
         self.open()?
             .query_row("SELECT max(at_ms) FROM looks", [], |row| row.get(0))
     }
 
+    /// Compares everything with the newest version on record, and writes the
+    /// differences. `now` is the moment to write down. Returns how many files
+    /// differ.
     fn look_at(&self, now: DateTime<Local>) -> rusqlite::Result<usize> {
         let mut conn = self.open()?;
         let now = now.timestamp_millis();
+        // The newest row of each file: when it changed, its size, its
+        // fingerprint and whether it was gone. With max(rowid), SQLite takes
+        // the other columns from that same row.
         let known: HashMap<PathBuf, (i64, i64, String, bool)> = {
             let mut last = conn.prepare(
                 "SELECT path, changed_ms, size, print, gone, max(rowid) FROM files GROUP BY path",
@@ -337,6 +424,8 @@ impl SystemRecord {
         };
         let there = self.now_there();
         let mut different = 0;
+        // One transaction for all of it: after a power cut there is either the
+        // whole look in the record or nothing of it.
         let write = conn.transaction()?;
         for (path, meta) in &there {
             let changed = changed_ms(meta);
@@ -347,7 +436,8 @@ impl SystemRecord {
             }
             let real = self.real(path);
             let (print, text) = print_and_text(path, &real, meta);
-            // Only its date is another one.
+            // The same content: only its date is another one. The row is put right,
+            // and there is no new version.
             if before.is_some_and(|(_, _, p, gone)| *p == print && !gone) {
                 write.execute(
                     "UPDATE files SET changed_ms = ?2, size = ?3 WHERE rowid = \
@@ -360,8 +450,11 @@ impl SystemRecord {
                 "INSERT INTO files VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0)",
                 params![path.to_string_lossy(), now, changed, size, print, text],
             )?;
+            // On the first look nothing is known yet, so nothing counts as
+            // changed.
             different += usize::from(!known.is_empty());
         }
+        // What is on record and no longer there gets a row that says so.
         for (path, (_, _, _, gone)) in &known {
             if *gone || there.contains_key(path) {
                 continue;
@@ -372,6 +465,8 @@ impl SystemRecord {
             )?;
             different += 1;
         }
+        // Number the versions of each file from the newest, and delete what
+        // comes after VERSIONS.
         write.execute(
             "DELETE FROM files WHERE rowid IN (SELECT rowid FROM (SELECT rowid, row_number() \
              OVER (PARTITION BY path ORDER BY rowid DESC) AS n FROM files) WHERE n > ?1)",
@@ -388,7 +483,8 @@ impl SystemRecord {
         Ok(different)
     }
 
-    /// Since when it is known what the files said.
+    /// Returns since when it is known what the files said, or None before the
+    /// first look.
     pub fn since(&self) -> Option<DateTime<Local>> {
         let first = |conn: Connection| {
             conn.query_row("SELECT min(at_ms) FROM looks", [], |row| {
@@ -398,7 +494,8 @@ impl SystemRecord {
         self.open().and_then(first).ok().flatten().map(local)
     }
 
-    /// What it said over time, the newest last.
+    /// Returns the versions of a file on record, the newest last. Empty when there
+    /// are none.
     pub fn versions(&self, path: &Path) -> Vec<Version> {
         let read = || -> rusqlite::Result<Vec<Version>> {
             let conn = self.open()?;
@@ -423,8 +520,10 @@ impl SystemRecord {
         read().unwrap_or_default()
     }
 
-    /// The files that are different since then, from what they say themselves
-    /// and from the record. The newest last.
+    /// Returns the files that are different since a moment, the newest last.
+    ///
+    /// This comes from the dates of the files as they are now, and from the record
+    /// for the ones that are gone. So it also has what changed after the last look.
     pub fn changed_after(&self, from: DateTime<Local>) -> Vec<Changed> {
         let from_ms = from.timestamp_millis();
         let there = self.now_there();
@@ -449,6 +548,9 @@ impl SystemRecord {
             let mut all: HashMap<PathBuf, Known> = HashMap::new();
             while let Some(row) = rows.next()? {
                 let path = PathBuf::from(row.get::<_, String>(0)?);
+                // The first look of the record wrote every file down at the
+                // same moment. A file whose oldest row is from a later one came
+                // later.
                 let later = row.get::<_, i64>(3)? != row.get::<_, i64>(4)?;
                 let entry = all.entry(path).or_insert_with(|| Known {
                     came_later: later,
@@ -461,6 +563,8 @@ impl SystemRecord {
             Ok(all)
         };
         let known = known().unwrap_or_default();
+        // When a file has VERSIONS rows, its oldest ones may have been deleted
+        // already. Then nobody knows if it was new, and it is not called that.
         for one in &mut all {
             one.new = known
                 .get(&one.path)
@@ -479,7 +583,7 @@ impl SystemRecord {
         all
     }
 
-    /// Every file that is on the record or there now.
+    /// Returns every file that is on the record or there now, sorted by path.
     pub fn paths(&self) -> Vec<PathBuf> {
         let kept = || -> rusqlite::Result<Vec<PathBuf>> {
             let conn = self.open()?;
@@ -494,8 +598,8 @@ impl SystemRecord {
         all
     }
 
-    /// One file, also one that isn't on the record. `None` when there is none
-    /// and never was.
+    /// Returns what is known about one file, also about one that is not on the
+    /// record. None when there is no such file and never was.
     pub fn one(&self, path: &Path) -> Option<Changed> {
         let versions = self.versions(path);
         let last = versions.last();
@@ -513,8 +617,11 @@ impl SystemRecord {
         })
     }
 
-    /// Programs and system files that are newer than that. False when there
-    /// were too many to get through in time.
+    /// Returns the programs and system files that are newer than `from`, the
+    /// newest last.
+    ///
+    /// `within` is how long it may take. The second value is false when there were
+    /// too many to get through in that time, and then the list is not complete.
     pub fn programs_after(&self, from: DateTime<Local>, within: Duration) -> (Vec<Changed>, bool) {
         const PLACES: [&str; 6] = [
             "/usr/bin",
@@ -549,6 +656,15 @@ impl SystemRecord {
     }
 }
 
+// ============================================================================
+// Internal Helpers: Fingerprints
+// ============================================================================
+
+/// Returns the fingerprint of a file, and its text if that may be kept.
+///
+/// `path` is the path that people know, `real` is where to read it. For a link
+/// the fingerprint is of where it points. For a file it is of its content and
+/// its rights, so a change of rights is a change too.
 fn print_and_text(path: &Path, real: &Path, meta: &Metadata) -> (String, Option<String>) {
     let text = text_of(path, real, meta);
     let mut print = std::collections::hash_map::DefaultHasher::new();
@@ -565,8 +681,18 @@ fn print_and_text(path: &Path, real: &Path, meta: &Metadata) -> (String, Option<
     (format!("{:x}", print.finish()), text)
 }
 
-/// The lines that are only in one of them: what went, and what came.
+// ============================================================================
+// Public API: Comparing Two Texts
+// ============================================================================
+
+/// Returns the lines that are only in one of two texts: what went, and what
+/// came.
+///
+/// Spaces around a line and empty lines do not count, and neither does the
+/// order.
 pub fn difference(before: &str, after: &str) -> (Vec<String>, Vec<String>) {
+    // How often each line is there. A line that is in both texts, but more
+    // often in one of them, shows as many times as it is extra.
     let count = |text: &str| {
         let mut lines: HashMap<String, usize> = HashMap::new();
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
@@ -574,6 +700,8 @@ pub fn difference(before: &str, after: &str) -> (Vec<String>, Vec<String>) {
         }
         lines
     };
+    // Each line of `text` uses up one equal line of the other text. What finds
+    // none left is only here.
     let only = |text: &str, mut other: HashMap<String, usize>| {
         let lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
         lines
@@ -590,15 +718,22 @@ pub fn difference(before: &str, after: &str) -> (Vec<String>, Vec<String>) {
     (only(before, count(after)), only(after, count(before)))
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A pretend computer in a temporary folder, with its record.
     struct Computer {
         folder: tempfile::TempDir,
         record: SystemRecord,
     }
 
+    /// Returns a pretend computer with a plain file, a password file and a file
+    /// with a password in it, all readable for everyone.
     fn computer() -> Computer {
         let folder = tempfile::tempdir().unwrap();
         let etc = folder.path().join("root/etc");
@@ -619,6 +754,8 @@ mod tests {
         Computer { folder, record }
     }
 
+    /// The record knows what was changed, added and deleted, and which line
+    /// came.
     #[test]
     fn it_says_what_was_there_before() {
         let it = computer();
@@ -655,6 +792,8 @@ mod tests {
         assert_eq!(came, ["10.0.0.5 nas"]);
     }
 
+    /// Files with secrets are on record without their text, the secret is
+    /// nowhere in the database, and only the owner can open that.
     #[test]
     fn what_a_secret_says_is_never_kept() {
         let it = computer();
@@ -673,6 +812,8 @@ mod tests {
         assert_eq!(mode.permissions().mode() & 0o777, 0o600);
     }
 
+    /// After 9 changes only the last 6 versions are there, with the newest
+    /// text.
     #[test]
     fn only_so_many_versions_stay() {
         let it = computer();
@@ -686,3 +827,5 @@ mod tests {
         assert_eq!(versions[5].text.as_deref(), Some("xxxxxxxxx"));
     }
 }
+
+// END OF FILE

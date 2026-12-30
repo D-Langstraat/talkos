@@ -1,14 +1,33 @@
-//! "Call this computer Harbor": the name that others on the network see.
+// ============================================================================
+// File: talkos-core/src/core/assistant/computer_name.rs
+// Module: Computer Name (assistant wish)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Gives the computer a new name: "Call this computer Harbor". It is the name
+// that others on the network see.
+//
+//   - How it fits in: `understand` finds the name, `name_the_computer` makes
+//     a plan with hostnamectl. It goes the usual way of a plan, with a
+//     question first when one is needed, and it has a way back.
+//   - Limits: a name has at most three words of plain letters, digits and
+//     hyphens. Anything else is not taken as a name, so nothing odd gets
+//     into the command.
+// ============================================================================
 
 use super::engine::{Assistant, OnProgress, Session};
 use super::reply::Reply;
 use crate::core::exec::plan::{quote, Plan, Undo};
 use crate::t;
 
-/// The name it gets.
+/// Returns the new name for the computer as it was typed, or None if `text`
+/// doesn't give it one.
 pub(super) fn understand(text: &str) -> Option<String> {
     let said = text.trim().trim_end_matches(['.', '!']);
     let low = said.to_lowercase();
+    // `at` counts bytes in `low` and is used on `said` further down. That only
+    // works when both are equally long, which a few letters outside ASCII
+    // break.
     if low.len() != said.len() || low.contains([',', ';']) {
         return None;
     }
@@ -65,15 +84,22 @@ pub(super) fn understand(text: &str) -> Option<String> {
         .then(|| name.to_string())
 }
 
+/// The command that prints the present name.
 const NOW: &str = "hostname";
 
-/// The way it is written on a network: small letters and no spaces.
+/// Returns `name` the way it is written on a network: small letters and no
+/// spaces.
 fn on_the_network(name: &str) -> String {
     let name = name.to_lowercase().replace(' ', "-");
     name.trim_matches('-').to_string()
 }
 
 impl Assistant {
+    /// Proposes the plan that names the computer, or says that it has this name
+    /// already.
+    ///
+    /// `name` is what they typed. The plan runs with sudo, and its undo sets
+    /// the name that the computer has now.
     pub(super) fn name_the_computer(
         &mut self,
         session: &mut Session,
@@ -95,10 +121,16 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The name is found in common ways to say it, and dangerous or unrelated
+    /// text gives none.
     #[test]
     fn the_name_is_heard() {
         for (text, name) in [
@@ -121,3 +153,5 @@ mod tests {
         assert_eq!(on_the_network("Blue Door"), "blue-door");
     }
 }
+
+// END OF FILE

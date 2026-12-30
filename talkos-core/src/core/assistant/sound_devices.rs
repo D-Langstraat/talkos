@@ -1,5 +1,21 @@
-//! "Play the sound through the headphones", "use the USB microphone": which of
-//! the devices that are there the sound goes to, and which one listens.
+// ============================================================================
+// File: talkos-core/src/core/assistant/sound_devices.rs
+// Module: Sound Devices (speakers and microphones)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Chooses which of the devices that are there plays the sound, and which one
+// listens: "play the sound through the headphones", "use the USB microphone".
+//
+//   - How: `wpctl`, the tool of the sound system PipeWire, lists the devices
+//     and sets the one to use.
+//   - Matching: people say "headphones" or "tv", and a driver writes
+//     "HDMI / DisplayPort 1 Output". `fitting` knows such pairs, and when more
+//     than one device fits, the reply asks which.
+//   - Undo: the plan sets back the device that was in use before.
+//   - Limit: the volume, and sound on or off, are understood elsewhere. The
+//     sentences understood here are English.
+// ============================================================================
 
 use super::again::CHATTER;
 use super::engine::{Assistant, OnProgress, Session};
@@ -7,6 +23,11 @@ use super::reply::Reply;
 use crate::core::exec::plan::{Plan, Undo};
 use crate::t;
 
+// ============================================================================
+// Understanding What Is Said
+// ============================================================================
+
+/// A device that someone wants to use, or wants to see listed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Wish {
     /// Where it comes out, and not where it goes in.
@@ -28,17 +49,27 @@ const OUT: &[&str] = &[
     "soundbar",
     "airpods",
 ];
+/// Words for what listens.
 const MIC: &[&str] = &["microphone", "microphones", "mic", "mics"];
+/// Words that say that sound is meant.
 const SOUND: &[&str] = &["sound", "audio", "sounds"];
+/// Words for any device.
 const DEVICES: &[&str] = &["device", "devices", "output", "outputs", "input", "inputs"];
+/// A wish starts with one of these.
 const VERBS: &[&str] = &[
     "use", "switch", "play", "send", "put", "move", "route", "change", "set", "pick", "choose",
     "select", "record", "output", "direct", "have", "make", "listen", "hear",
 ];
+/// Words that stand before where the sound goes or comes from.
 const TOWARDS: &[&str] = &[
     "through", "thru", "to", "on", "over", "via", "from", "with", "out",
 ];
 
+/// Reads which device someone wants, or returns None when the sentence is about
+/// something else.
+///
+/// It is strict on purpose: "play something on the speakers" is about music,
+/// and must not change the device.
 pub(super) fn understand(text: &str) -> Option<Wish> {
     let low = text.trim().to_lowercase().replace('\u{2019}', "'");
     let words: Vec<&str> = low
@@ -128,7 +159,11 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     (!name.is_empty() && name.len() <= 4).then_some(Wish { out, name })
 }
 
-/// One of the devices that are there.
+// ============================================================================
+// Finding the Device
+// ============================================================================
+
+/// One of the devices that are there, as the sound system tells it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Device {
     id: u32,
@@ -137,11 +172,18 @@ struct Device {
     now: bool,
 }
 
-/// `wpctl status` lists them under "Sinks:" and "Sources:", each like
-/// " │  *   49. Built-in Audio Analog Stereo   [vol: 0.40]".
+/// Returns the devices in the text that `wpctl status` prints: those that play
+/// sound when `out` is true, and else those that listen.
+///
+/// They stand under "Sinks:" and "Sources:". Each is a line with a number, a
+/// name and the volume, like "49. Built-in Audio Analog Stereo [vol: 0.40]",
+/// and a star in front of the number marks the one in use. Lines drawn with
+/// special signs come before all of that.
 fn there(status: &str, out: bool) -> Vec<Device> {
     let wanted = if out { "Sinks:" } else { "Sources:" };
     let mut all = Vec::new();
+    // `audio` says that this is the part about sound, because the part about
+    // video has "Sources:" too. `here` says that this is the wanted list.
     let (mut audio, mut here) = (false, false);
     for line in status.lines() {
         if !line.starts_with([' ', '\u{2502}', '\u{251c}', '\u{2514}']) && !line.is_empty() {
@@ -168,7 +210,8 @@ fn there(status: &str, out: bool) -> Vec<Device> {
     all
 }
 
-/// The devices that fit what they called it best.
+/// Returns the devices that fit best what the user called it. More than one
+/// means that it isn't clear, and none that nothing fits.
 fn fitting<'a>(all: &'a [Device], name: &[String]) -> Vec<&'a Device> {
     // The same thing, the way drivers write it.
     const SAME: &[(&str, &[&str])] = &[
@@ -185,6 +228,8 @@ fn fitting<'a>(all: &'a [Device], name: &[String]) -> Vec<&'a Device> {
         ("monitor", &["monitor", "hdmi", "displayport"]),
         ("screen", &["hdmi", "displayport"]),
     ];
+    // Each word that was said gives points: 3 when the device is called that,
+    // or has the nearest other name for it, and 1 for a farther one.
     let points = |device: &Device| -> usize {
         let low = device.name.to_lowercase();
         // "One" is not in "microphone": a word begins where a word begins.
@@ -212,6 +257,7 @@ fn fitting<'a>(all: &'a [Device], name: &[String]) -> Vec<&'a Device> {
     fits.collect()
 }
 
+/// Returns the sentence that a button says to choose this device.
 fn asks_for(out: bool, device: &Device) -> String {
     match out {
         true => format!("play the sound through {}", device.name),
@@ -220,6 +266,8 @@ fn asks_for(out: bool, device: &Device) -> String {
 }
 
 impl Assistant {
+    /// Sets the device that was asked for, or lists what there is when it isn't
+    /// clear which one. The way back is the device in use now.
     pub(super) fn sound_device(
         &mut self,
         session: &mut Session,
@@ -280,10 +328,15 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// What `wpctl status` prints, with made-up devices.
     const STATUS: &str = "PipeWire 'pipewire-0' [1.6.2, kim@desk, cookie:1]
  \u{2514}\u{2500} Clients:
         33. WirePlumber
@@ -308,6 +361,8 @@ Video
  \u{2502}  *   70. Webcam (V4L2)
 ";
 
+    /// The devices for playing and for listening are told apart, and the webcam
+    /// under "Video" is not among them.
     #[test]
     fn what_is_there_is_read() {
         let names =
@@ -320,6 +375,8 @@ Video
         assert!(there(STATUS, true)[0].now);
     }
 
+    /// Each way to call a device finds the right one, also when the driver has
+    /// another name for it.
     #[test]
     fn what_they_call_it_finds_it() {
         for (text, id) in [
@@ -340,6 +397,8 @@ Video
         assert!(which.out && which.name.is_empty());
     }
 
+    /// Sentences about volume, music, or something else that is called like a
+    /// device, give nothing.
     #[test]
     fn other_wishes_about_sound_are_left_alone() {
         for text in [
@@ -358,3 +417,5 @@ Video
         }
     }
 }
+
+// END OF FILE

@@ -1,9 +1,23 @@
-//! Bookmarks in the side of Files: "add the shared folder as a bookmark",
-//! "pin that folder to the sidebar", "what are my bookmarks".
-//!
-//! Files keeps them in a small file, one on a line: where it is, and what it is
-//! called when that isn't the folder's own name. Lines that aren't about what
-//! was asked stay as they are, also when they point to somewhere else.
+// ============================================================================
+// File: talkos-core/src/core/assistant/bookmarks.rs
+// Module: Bookmarks in Files
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Lists and changes the bookmarks in the side of Files: "add the shared folder
+// as a bookmark", "pin that folder to the sidebar", "what are my bookmarks".
+// It also connects the folder that a virtual machine shares.
+//
+//   - The file: Files keeps them in a small file, one on a line: where it is,
+//     and what it is called when that is not the folder's own name.
+//   - Careful: lines that are not about what was asked stay as they are, also
+//     when they point to somewhere else.
+//   - How it fits in: the engine calls understand() and bookmarks(), and for
+//     the shared folder connects_the_share() and connect_the_share(). Each
+//     change to the bookmarks can be undone.
+//   - Limit: a request with a word like "page" or "tab" is left to others,
+//     because browsers have bookmarks too.
+// ============================================================================
 
 use super::engine::{ask_permission, Assistant, OnProgress, Pending, Session};
 use super::reply::Reply;
@@ -11,13 +25,17 @@ use crate::core::exec::plan::{quote, Plan, Undo};
 use crate::t;
 use std::path::{Path, PathBuf};
 
+/// What they want with the bookmarks.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Wish {
+    /// To see all of them.
     List,
+    /// A new one for this folder, in their words, with a name if they gave one.
     Add {
         folder: String,
         name: Option<String>,
     },
+    /// The one to take away, in their words.
     Remove(String),
     Rename {
         what: String,
@@ -54,6 +72,7 @@ const THE_SIDE: &[&str] = &[
     "bookmarks",
     "bookmark",
 ];
+// What may stand before the order without changing it.
 const POLITE: &[&str] = &[
     "please",
     "hey",
@@ -88,6 +107,12 @@ const IN_A_BROWSER: &[&str] = &[
     "https", "webpage", "link", "article", "video",
 ];
 
+// ============================================================================
+// Internal Helpers: Reading
+// ============================================================================
+
+/// Returns the text without any of these words at its beginning. It goes on
+/// until none fits any more. `starts` has to be in small letters.
 fn off_the_front<'a>(mut text: &'a str, starts: &[&str]) -> &'a str {
     loop {
         text = text.trim_start_matches([' ', ',', ':']);
@@ -105,7 +130,12 @@ fn off_the_front<'a>(mut text: &'a str, starts: &[&str]) -> &'a str {
 }
 
 /// Where a phrase stands as whole words, whatever the case.
+///
+/// Returns its beginning and its end, in bytes. `words` has to be in small
+/// letters.
 fn find_words(text: &str, words: &str) -> Option<(usize, usize)> {
+    // Only ASCII letters change here, so the places in `low` are the same as in
+    // `text`.
     let low = text.to_ascii_lowercase();
     let edge = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
     low.match_indices(words).map(|(at, _)| at).find_map(|at| {
@@ -116,6 +146,8 @@ fn find_words(text: &str, words: &str) -> Option<(usize, usize)> {
 }
 
 /// Without the words for the side of Files, and what leads up to them.
+///
+/// None when the text names no such place.
 fn without_the_side(text: &str) -> Option<String> {
     let (at, end) = THE_SIDE.iter().find_map(|name| find_words(text, name))?;
     let mut before = text[..at].trim_end();
@@ -156,6 +188,9 @@ fn bare(folder: &str) -> String {
 }
 
 /// "called Work", "and name it Work", "as Work".
+///
+/// Returns the folder and the name. Without such words the whole text is the
+/// folder.
 fn take_name(text: &str) -> (String, Option<String>) {
     for lead in [
         "and call it",
@@ -178,6 +213,11 @@ fn take_name(text: &str) -> (String, Option<String>) {
     (text.to_string(), None)
 }
 
+/// Reads a request about bookmarks, or returns None when the message is about
+/// something else.
+///
+/// The first word decides which kind it is. Then the words for the sidebar and
+/// the small words are taken off, and what is left is the folder.
 pub(super) fn understand(text: &str) -> Option<Wish> {
     let text = text.trim().replace('\u{2019}', "'");
     let text = text.trim_end_matches(['.', '!', '?', ' ']);
@@ -260,6 +300,8 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     }
 }
 
+/// Returns the text without any of these words at its end. It goes on until
+/// none fits any more.
 fn off_the_end(text: &str, ends: &[&str]) -> String {
     let mut text = text.trim();
     while let Some(rest) = ends.iter().find_map(|end| {
@@ -272,20 +314,29 @@ fn off_the_end(text: &str, ends: &[&str]) -> String {
     text.to_string()
 }
 
+/// Returns the wish to add what is left of the text, or None when that is no
+/// folder: nothing, or more than six words.
 fn add(rest: &str) -> Option<Wish> {
     let (folder, name) = take_name(rest);
     let folder = bare(&folder);
     (!folder.is_empty() && folder.split(' ').count() <= 6).then_some(Wish::Add { folder, name })
 }
 
+// ============================================================================
+// Internal Helpers: The File
+// ============================================================================
+
 /// One line of the file.
 #[derive(Debug, Clone, PartialEq)]
 struct Bookmark {
+    /// Its address, like "file:///home/sam/Music".
     place: String,
+    /// None when it has the name of the folder.
     name: Option<String>,
 }
 
 impl Bookmark {
+    /// Reads one line, or returns None when it is no address.
     fn read(line: &str) -> Option<Self> {
         let line = line.trim_end();
         let (place, name) = match line.split_once(' ') {
@@ -298,6 +349,7 @@ impl Bookmark {
         })
     }
 
+    /// Returns the line for the file.
     fn line(&self) -> String {
         match &self.name {
             Some(name) => format!("{} {name}", self.place),
@@ -305,6 +357,8 @@ impl Bookmark {
         }
     }
 
+    /// Returns the name that people see: its own, or else the name of the
+    /// folder.
     fn called(&self) -> String {
         self.name.clone().unwrap_or_else(|| {
             let place = decoded(&self.place);
@@ -314,6 +368,8 @@ impl Bookmark {
     }
 }
 
+/// Returns a path as an address, the way Files writes it: every byte that is
+/// not a plain sign becomes % and two hexadecimal digits.
 fn encoded(path: &Path) -> String {
     let mut place = String::from("file://");
     for byte in path.to_string_lossy().bytes() {
@@ -328,10 +384,13 @@ fn encoded(path: &Path) -> String {
     place
 }
 
+/// Returns an address with those signs put back.
 fn decoded(place: &str) -> String {
     let mut bytes = Vec::new();
     let mut rest = place.bytes();
     while let Some(byte) = rest.next() {
+        // clone() looks at the next two bytes without using them up. nth(1)
+        // then skips them.
         let hex = (byte == b'%').then(|| rest.clone().take(2).collect::<Vec<u8>>());
         let read = hex.and_then(|h| u8::from_str_radix(std::str::from_utf8(&h).ok()?, 16).ok());
         match read {
@@ -348,7 +407,8 @@ fn decoded(place: &str) -> String {
 /// Ubuntu puts nothing there itself, so the file may not be there yet.
 const KEPT_IN: &str = ".config/gtk-3.0/bookmarks";
 
-/// Writes these lines there. The file is kept, and only what is in it changes.
+/// Returns the command that writes these lines there, for undo. The file is
+/// kept, and only what is in it changes.
 fn write_command(file: &Path, lines: &[String]) -> String {
     let file = quote(&file.to_string_lossy());
     match lines.is_empty() {
@@ -360,11 +420,14 @@ fn write_command(file: &Path, lines: &[String]) -> String {
     }
 }
 
+// Where VMware's tools connect what the computer around this one shares.
 const SHARES: &str = "/mnt/hgfs";
-/// What connects the folder that a virtual machine shares at every start.
+/// The line in /etc/fstab that connects the shared folder at every start.
 const AT_EVERY_START: &str = ".host:/ /mnt/hgfs fuse.vmhgfs-fuse defaults,allow_other,nofail 0 0";
 
 /// "Connect my shared folder", and with `true` at every start.
+///
+/// Returns None when the message does not ask to connect it.
 pub(super) fn connects_the_share(text: &str) -> Option<bool> {
     let low = text.trim().to_lowercase();
     let words: Vec<&str> = low
@@ -387,16 +450,24 @@ pub(super) fn connects_the_share(text: &str) -> Option<bool> {
     (connects && share && !asks && !other && words.len() <= 16).then_some(always)
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 impl Assistant {
+    /// Returns the path of the file with the bookmarks.
     fn bookmarks_file(&self) -> PathBuf {
         self.parts.home.join(KEPT_IN)
     }
 
+    /// Returns the lines of that file as they are. No file means no lines.
     fn bookmark_lines(&self) -> Vec<String> {
         let text = std::fs::read_to_string(self.bookmarks_file()).unwrap_or_default();
         text.lines().map(str::to_string).collect()
     }
 
+    /// Carries out the wish and returns the answer. When no bookmark fits, the
+    /// answer says which ones there are.
     pub(super) fn bookmarks(&mut self, session: &mut Session, wish: Wish) -> Option<Reply> {
         let lines = self.bookmark_lines();
         match wish {
@@ -431,6 +502,8 @@ impl Assistant {
         }
     }
 
+    /// Returns the answer with all bookmarks, and says which folder is not
+    /// there now.
     fn list_bookmarks(&self, lines: &[String]) -> Reply {
         let all: Vec<String> = lines
             .iter()
@@ -452,6 +525,9 @@ impl Assistant {
     }
 
     /// By its name, or by the folder that it opens.
+    ///
+    /// Returns its line number, or None. A name that fits exactly goes first,
+    /// then the folder, and then a part of a name.
     fn which_bookmark(&self, lines: &[String], said: &str) -> Option<usize> {
         let low = said.to_lowercase();
         let low = low.trim_end_matches(" folder");
@@ -476,6 +552,8 @@ impl Assistant {
             .or_else(|| named(&|name| name.contains(low)))
     }
 
+    /// Says that there is no bookmark by that name, with buttons to remove up
+    /// to four that there are.
     fn no_such_bookmark(&self, lines: &[String], said: &str) -> Reply {
         let names: Vec<String> = lines
             .iter()
@@ -491,6 +569,9 @@ impl Assistant {
     }
 
     /// "That folder", "the shared folder", "my invoices".
+    ///
+    /// Returns the path of a folder in their words, or None when there is none.
+    /// "That" is the folder that came up last.
     pub(super) fn folder_meant(&self, said: &str) -> Option<PathBuf> {
         let low = said.to_lowercase();
         if [
@@ -525,6 +606,11 @@ impl Assistant {
         Some(found)
     }
 
+    /// Adds a bookmark, and returns the answer.
+    ///
+    /// `lines` are the ones that are there, `said` is the folder in their
+    /// words, and `name` is the name to show. A shared folder that is not
+    /// connected yet is offered to be connected first.
     fn add_bookmark(
         &mut self,
         session: &mut Session,
@@ -570,6 +656,8 @@ impl Assistant {
         Some(self.write_bookmarks(lines, &new, says, &called))
     }
 
+    /// Writes the new lines and puts the change on the undo list. `was` are the
+    /// lines from before, and `says` is the answer when it worked.
     fn write_bookmarks(
         &mut self,
         was: &[String],
@@ -599,10 +687,14 @@ impl Assistant {
 
     /// Whether the computer around this one shares a folder with it.
     pub(super) fn has_a_share(&self) -> bool {
+        // vmhgfs-fuse connects the folder and vmware-hgfsclient lists what is
+        // shared. Both come with VMware's tools.
         let shares = self.look_up("command -v vmhgfs-fuse >/dev/null && vmware-hgfsclient");
         shares.success() && !shares.stdout.trim().is_empty()
     }
 
+    /// Returns the plan that connects the shared folder now, until the computer
+    /// goes off.
     pub(super) fn connect_plan() -> Plan {
         Plan::new(
             t!("playing.connect_the_shared_folder"),
@@ -613,6 +705,8 @@ impl Assistant {
         )
     }
 
+    /// Asks whether to connect the shared folder, and keeps the request for the
+    /// bookmark until after the yes.
     fn connect_first(&mut self, session: &mut Session, said: &str, name: Option<String>) -> Reply {
         let plan = Self::connect_plan();
         let then = match name {
@@ -646,6 +740,9 @@ impl Assistant {
     }
 
     /// "Connect the shared folder", now or at every start.
+    ///
+    /// It always asks before it runs anything. `always` adds a line to
+    /// /etc/fstab, and undo takes that line out.
     pub(super) fn connect_the_share(&mut self, session: &mut Session, always: bool) -> Reply {
         let connected = (self.parts.drives)().iter().any(|p| p.ends_with("hgfs"));
         if always {
@@ -694,10 +791,17 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Compares a list of examples with what is read. Each line has the
+    /// sentence, the kind, the folder and the name, with tabs between. Returns
+    /// how many there were and which ones were wrong.
     fn right_of(cases: &str) -> (usize, Vec<String>) {
         let cases: Vec<&str> = cases
             .lines()
@@ -722,6 +826,8 @@ mod tests {
         (cases.len(), wrong)
     }
 
+    /// Checks all known examples, and that at least three of four are right in
+    /// a list that nobody worked towards.
     #[test]
     fn bookmarks_are_asked_for_in_many_ways() {
         let (_, wrong) = right_of(include_str!("../../../tests/people/bookmarks.tsv"));
@@ -736,6 +842,8 @@ mod tests {
         );
     }
 
+    /// Checks that a path with spaces, accents and a # survives being written
+    /// and read.
     #[test]
     fn a_line_is_written_as_files_writes_it() {
         let place = encoded(Path::new("/home/sam/Old letters/été #1"));
@@ -747,6 +855,8 @@ mod tests {
         assert_eq!(Bookmark::read(&place).unwrap().called(), "été #1");
     }
 
+    /// Checks when the shared folder is to be connected, and when at every
+    /// start.
     #[test]
     fn a_share_is_connected_when_asked() {
         assert_eq!(connects_the_share("connect my shared folder"), Some(false));
@@ -762,3 +872,5 @@ mod tests {
         assert_eq!(connects_the_share("connect to the wifi"), None);
     }
 }
+
+// END OF FILE

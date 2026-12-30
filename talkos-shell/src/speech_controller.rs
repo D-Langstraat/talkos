@@ -1,19 +1,19 @@
 // ============================================================================
 // File: talkos-shell/src/speech_controller.rs
-// Module: SpeechController (Non-blocking TTS Worker)
+// Module: Speech Controller (speaking in the background)
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
-// Provides non-blocking TTS by running blocking VoiceRouter::speak calls
-// in a dedicated worker thread. The main loop can continue while audio plays.
+// Speaks without making the rest of the shell wait.
 //
-// Architecture:
-//   Main thread -> SpeechController::speak() -> Channel -> Worker thread -> VoiceRouter::speak()
+// `VoiceRouter::speak` only comes back when the sound is over. So one thread
+// of its own calls it, and the main loop of talkos-shell goes on meanwhile.
 //
-// Usage:
-//   let speech = Arc::new(SpeechController::new(Arc::clone(&tts)));
-//   speech.speak("Hello".to_string());  // Non-blocking, returns immediately
-//   speech.stop();  // Clears queued speech
+//   - The way of a text: `speak` puts it into a channel, the worker thread
+//     takes it out and hands it to the VoiceRouter.
+//   - One at a time: texts are spoken in the order they were given.
+//   - Limit: `stop` can not cut off what is being spoken right now. That would
+//     need help from the program that makes the sound.
 // ============================================================================
 
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -24,22 +24,15 @@ use std::sync::{
 use std::thread;
 use talkos_core::core::tts::{TtsBackend, VoiceRouter};
 
-// ----------------------------------------------------------------------------
-// SpeechCommand: Messages sent to the worker thread
-// ----------------------------------------------------------------------------
+/// What is sent to the worker thread. `job_id` only serves to name a text in
+/// an error.
 #[derive(Debug)]
 enum SpeechCommand {
     Speak { job_id: u64, text: String },
     Stop,
 }
 
-// ----------------------------------------------------------------------------
-// SpeechController: Non-blocking TTS controller
-// ----------------------------------------------------------------------------
-/// Controller that manages TTS in a background worker thread.
-///
-/// All speak() calls are non-blocking - they enqueue text to a worker thread
-/// that performs the actual blocking TTS synthesis.
+/// Speaks in a background thread. All of its functions return at once.
 pub struct SpeechController {
     tx: Sender<SpeechCommand>,
     job_id: AtomicU64,
@@ -47,21 +40,17 @@ pub struct SpeechController {
 }
 
 impl SpeechController {
-    /// Create a new SpeechController with a worker thread.
+    /// Creates the controller and starts its thread.
     ///
-    /// Args:
-    ///   tts - Arc-wrapped VoiceRouter that will be used by the worker thread
-    ///
-    /// The worker thread is spawned immediately and will process commands
-    /// until the channel is closed (when SpeechController is dropped).
+    /// `tts` does the speaking. It is an Arc, a pointer that several owners
+    /// share, because the thread needs it as well. The thread ends when the
+    /// controller is dropped, since that closes the channel.
     pub fn new(tts: Arc<VoiceRouter>) -> Self {
         let (tx, rx) = mpsc::channel();
         let stop_after_current = Arc::new(AtomicBool::new(false));
 
-        // Clone the flag for the worker thread
         let stop_flag_clone = Arc::clone(&stop_after_current);
 
-        // Spawn worker thread
         thread::spawn(move || {
             Self::worker_loop(rx, tts, stop_flag_clone);
         });
@@ -73,11 +62,11 @@ impl SpeechController {
         }
     }
 
-    /// Worker thread loop that processes speech commands.
+    /// Takes one command after the other until the channel is closed.
     ///
-    /// This runs in a separate thread and performs blocking TTS calls.
-    /// When stop_after_current is set, it drops queued speech after the
-    /// current in-flight speech completes.
+    /// This runs in the worker thread, and each text blocks it until it is
+    /// spoken. When `stop_after_current` is set, the texts that wait are
+    /// dropped.
     fn worker_loop(
         rx: Receiver<SpeechCommand>,
         tts: Arc<VoiceRouter>,
@@ -86,97 +75,82 @@ impl SpeechController {
         loop {
             match rx.recv() {
                 Ok(SpeechCommand::Speak { job_id, text }) => {
-                    // Check if stop flag is set - if so, drop this speech
+                    // The flag is looked at before each text, so one that
+                    // waited in the channel is dropped here.
                     if stop_after_current.load(Ordering::SeqCst) {
-                        // Drop this speech, continue loop
                         continue;
                     }
 
-                    // Perform blocking TTS call in worker thread
                     match TtsBackend::speak(&*tts, &text) {
                         Ok(()) => {
-                            // TTS completed successfully
+                            // Nothing to do.
                         }
                         Err(e) => {
-                            // Log error but don't panic
+                            // A text that was not spoken is no reason to end
+                            // the thread.
                             eprintln!("TTS error (job {}): {}", job_id, e);
                         }
                     }
 
-                    // After in-flight speech completes, check stop flag
+                    // `stop` may have been called while that was being spoken.
                     if stop_after_current.load(Ordering::SeqCst) {
-                        // Drain all pending commands (drop queued Speaks, ignore Stops)
+                        // Take out all that is waiting, texts and stops alike.
                         loop {
                             match rx.try_recv() {
                                 Ok(SpeechCommand::Speak { .. }) => {
-                                    // Drop queued speak commands
+                                    // Dropped, and never spoken.
                                 }
                                 Ok(SpeechCommand::Stop) => {
-                                    // Ignore Stop commands
+                                    // This is what is being done already.
                                 }
                                 Err(_) => {
-                                    // No more commands available
+                                    // The channel is empty now.
                                     break;
                                 }
                             }
                         }
-                        // Reset the flag after draining
                         stop_after_current.store(false, Ordering::SeqCst);
                     }
                 }
                 Ok(SpeechCommand::Stop) => {
-                    // Drain queued commands (best-effort)
+                    // Take out the texts that wait behind this command. The
+                    // loop ends at the first thing that is not a text.
                     while let Ok(SpeechCommand::Speak { .. }) = rx.try_recv() {
-                        // Discard queued speak commands
+                        // Dropped, and never spoken.
                     }
-                    // If flag is set and we're not currently speaking (we received Stop while waiting),
-                    // the flag will be cleared after the next speech finishes, or we can clear it now
-                    // if there's no speech in progress. However, per requirements, we leave it true
-                    // until after current speech finishes. The flag will be cleared in the Speak handler
-                    // after speech completes, or if we receive another Speak with flag set, it will be
-                    // dropped and we'll continue waiting.
-                    // Continue loop to process more commands
+                    // The flag is not changed here, only in the branch above.
                 }
                 Err(_) => {
-                    // Channel closed, worker thread should exit
+                    // The controller is gone, and nothing more can come.
                     break;
                 }
             }
         }
     }
 
-    /// Enqueue text for TTS synthesis (non-blocking).
+    /// Puts a text into the queue and returns at once.
     ///
-    /// This method increments the job ID and sends a Speak command to the
-    /// worker thread. It returns immediately without waiting for audio to play.
-    ///
-    /// Args:
-    ///   text - The text to speak
-    ///
-    /// Returns:
-    ///   () - Always returns immediately (never blocks)
+    /// If the worker thread is gone, a line on standard error says so.
     pub fn speak(&self, text: String) {
         let job_id = self.job_id.fetch_add(1, Ordering::Relaxed);
 
         if let Err(e) = self.tx.send(SpeechCommand::Speak { job_id, text }) {
-            // Channel closed (worker thread exited)
+            // Sending only fails when the thread has ended.
             eprintln!("SpeechController: failed to send speak command: {}", e);
         }
     }
 
-    /// Stop after current speech and clear queued speech.
-    ///
-    /// Sets a flag that prevents any queued speech from playing after the
-    /// current in-flight speech completes. This does NOT stop in-flight
-    /// playback (that requires backend-level cancellation).
+    /// Drops the texts that wait. What is being spoken right now goes on to
+    /// its end.
     pub fn stop(&self) {
-        // Set the stop flag
         self.stop_after_current.store(true, Ordering::SeqCst);
 
-        // Send Stop command to help drain the queue once we reach a safe point
+        // The thread may be waiting for a command, so it gets one.
         if let Err(e) = self.tx.send(SpeechCommand::Stop) {
-            // Channel closed (worker thread exited)
+            // Sending only fails when the thread has ended.
             eprintln!("SpeechController: failed to send stop command: {}", e);
         }
     }
 }
+
+// END OF FILE

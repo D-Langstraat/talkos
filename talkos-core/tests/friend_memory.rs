@@ -1,9 +1,18 @@
-//! Does it remember like a friend? A few thousand invented chats, with a few
-//! facts said once, changed later, or never meant.
-//!
-//! The big run is slow without optimisation, so it is started by hand:
-//!
-//!     cargo test --release -p talkos-core --test friend_memory -- --ignored --nocapture
+// ============================================================================
+// File: talkos-core/tests/friend_memory.rs
+// Module: Friend Memory (test)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Does it remember like a friend? A few thousand invented chats, with a few
+// facts said once, changed later, or never meant.
+//
+//   - The small run with a few hundred chats is a part of the usual tests.
+//   - The big run is slow without optimisation, so it is started by hand:
+//     cargo test --release -p talkos-core --test friend_memory -- \
+//       --ignored --nocapture
+//   - Everybody in here is made up, and no model is needed.
+// ============================================================================
 
 use std::time::Instant;
 
@@ -13,6 +22,8 @@ use talkos_core::core::semantic_search::SemanticSearchService;
 use talkos_core::interprocess_communication::messages::{SearchOptions, SearchScope, SearchSource};
 
 /// Said in this order, spread over the chats.
+///
+/// Some of it is a wish or a joke, and must not be taken for a fact.
 const LIFE: &[&str] = &[
     "I live in Tromso",
     "I work at Northwind",
@@ -75,6 +86,8 @@ const STORIES: &[(&str, &str)] = &[
     ),
 ];
 
+/// What fills the chats between the facts. A word from THINGS goes into the
+/// braces.
 const SMALL_TALK: &[&str] = &[
     "can you open the {} settings",
     "find the {} report from Tuesday",
@@ -86,6 +99,7 @@ const SMALL_TALK: &[&str] = &[
     "why does the {} script stop early",
     "move the {} photos to the archive",
 ];
+/// What the small talk is about.
 const THINGS: &[&str] = &[
     "garden",
     "invoice",
@@ -107,6 +121,9 @@ const THINGS: &[&str] = &[
     "tax",
 ];
 
+/// What came of a run: how many facts and stories were found again, and
+/// whether old news was marked as such. `misses` says what went wrong, for a
+/// person to read.
 struct Outcome {
     facts: usize,
     stories: usize,
@@ -115,6 +132,8 @@ struct Outcome {
     slowest_ms: u128,
 }
 
+/// Writes this many chats, starts anew, and asks for everything that was said.
+/// Returns what came of it.
 fn live_through(chats: usize) -> Outcome {
     let dir = tempfile::tempdir().unwrap();
     std::env::set_var("TALKOS_DATA_DIR", dir.path());
@@ -127,6 +146,8 @@ fn live_through(chats: usize) -> Outcome {
             memory.add_conversation_message(id, role, text, 12).unwrap();
         };
         for turn in 0..3 {
+            // Steps of 7, 5 and 4 mix the lines and the words, and the same
+            // number of chats always gives the same chats.
             let thing = THINGS[(chat * 7 + turn * 5) % THINGS.len()];
             let line = SMALL_TALK[(chat + turn * 4) % SMALL_TALK.len()].replace("{}", thing);
             say("user", &line);
@@ -135,6 +156,8 @@ fn live_through(chats: usize) -> Outcome {
                 &format!("Done with the {thing} one, number {chat}."),
             );
         }
+        // Each fact comes at its own point, spread evenly from the first chat
+        // to the last.
         if chat % (chats / LIFE.len()) == 0 {
             if let Some(line) = LIFE.get(chat / (chats / LIFE.len())) {
                 say("user", line);
@@ -234,9 +257,12 @@ fn remembers_through_a_few_hundred_chats() {
     assert!(outcome.marked);
 }
 
+/// The same with thousands of chats, where only the facts have to be complete.
 #[test]
 #[ignore = "takes a while; see the top of this file"]
 fn remembers_through_thousands_of_chats() {
     let outcome = live_through(5_000);
     assert_eq!(outcome.facts, QUESTIONS.len(), "{:?}", outcome.misses);
 }
+
+// END OF FILE

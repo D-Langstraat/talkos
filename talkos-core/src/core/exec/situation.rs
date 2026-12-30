@@ -1,9 +1,19 @@
-//! What is true about this computer and this account right now.
-//!
-//! Advice about commands usually fails on facts nobody checked: the account
-//! can't use sudo, the shell isn't Bash, there is no systemd in a container.
-//! TalkOS runs on the computer it talks about, so it looks. Everything here is
-//! read from the system without running anything that changes it.
+// ============================================================================
+// File: talkos-core/src/core/exec/situation.rs
+// Module: Situation (facts about this computer)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Reads what is true about this computer and this account right now.
+//
+//   - Why: advice about commands usually fails on facts nobody checked. The
+//     account can't use sudo, the shell isn't Bash, there is no systemd in a
+//     container. TalkOS runs on the computer it talks about, so it looks.
+//   - Everything here is read from the system without running anything that
+//     changes it.
+//   - preflight.rs uses the single questions (room, network, rights) to warn
+//     before a command runs. The model gets the facts as a few lines.
+// ============================================================================
 
 use crate::t;
 use chrono::NaiveDateTime;
@@ -26,11 +36,15 @@ pub enum Admin {
 /// Where this system is running.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Place {
+    /// On the hardware itself.
     Computer,
+    /// In a virtual machine of this kind, such as "VirtualBox".
     VirtualMachine(String),
+    /// In a container of this kind.
     Container(String),
 }
 
+/// All the facts about this computer and this account.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Situation {
     /// "Ubuntu 26.04 LTS"
@@ -50,9 +64,13 @@ pub struct Situation {
     pub remote: bool,
 }
 
+// ============================================================================
+// Public API: The Whole Situation
+// ============================================================================
+
 impl Situation {
-    /// Look at the computer. Takes a millisecond or two; what can't change
-    /// while TalkOS runs is only read once.
+    /// Looks at the computer. Takes a millisecond or two. What can't change while
+    /// TalkOS runs is only read once.
     pub fn now() -> Self {
         static FIXED: OnceLock<(String, Place, String)> = OnceLock::new();
         let (system, place, bash_version) =
@@ -73,8 +91,8 @@ impl Situation {
         }
     }
 
-    /// The facts as a few lines for a model. Holds no names: not the user's,
-    /// not the computer's.
+    /// Returns the facts as a few lines for a model. Holds no names: not the
+    /// user's, not the computer's.
     pub fn for_model(&self) -> String {
         let mut lines = vec![format!(
             "System: {system} on {processor}",
@@ -113,7 +131,7 @@ impl Situation {
         lines.join("\n")
     }
 
-    /// The facts for a person.
+    /// Returns the facts in sentences for a person.
     pub fn in_words(&self) -> String {
         let place = match &self.place {
             Place::Computer => String::new(),
@@ -150,7 +168,12 @@ impl Situation {
     }
 }
 
-/// Room left on the disk that holds `path`.
+// ============================================================================
+// Public API: Single Questions
+// ============================================================================
+
+/// Returns how much room is left on the disk that holds `path`, in bytes, or
+/// None if the system doesn't say.
 pub fn free_bytes(path: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
@@ -163,9 +186,11 @@ pub fn free_bytes(path: &Path) -> Option<u64> {
     }
 }
 
-/// Whether there is any route off this computer. Says nothing about whether
-/// the internet at the other end works.
+/// Returns true if there is any route off this computer. Says nothing about
+/// whether the internet at the other end works.
 pub fn has_network() -> bool {
+    // The second field is where the route leads to. All zeros stand for
+    // everywhere, which is the way out.
     let default_v4 = std::fs::read_to_string("/proc/net/route")
         .map(|t| {
             t.lines()
@@ -174,6 +199,8 @@ pub fn has_network() -> bool {
         })
         // Unreadable: don't claim to be offline.
         .unwrap_or(true);
+    // The same for IPv6, where the length of the address part has to be zero as
+    // well. The computer's own "lo" doesn't count.
     let default_v6 = || {
         std::fs::read_to_string("/proc/net/ipv6_route").is_ok_and(|t| {
             t.lines().any(|l| {
@@ -199,7 +226,8 @@ pub struct Holder {
     pub since: Option<NaiveDateTime>,
 }
 
-/// The program that holds one of the locks that only one may have.
+/// Returns the program that holds one of the locks that only one may have, or
+/// None if nobody installs anything right now.
 pub fn who_installs() -> Option<Holder> {
     use std::os::unix::fs::MetadataExt;
     let locks = std::fs::read_to_string("/proc/locks").ok()?;
@@ -211,6 +239,8 @@ pub fn who_installs() -> Option<Holder> {
     .iter()
     .filter_map(|path| std::fs::metadata(path).ok())
     .find_map(|file| {
+        // The kernel names a locked file by its disk and its number (inode).
+        // The number is enough to find it here.
         let inode = format!(":{}", file.ino());
         locks.lines().find_map(|line| {
             let mut fields = line.split_whitespace().skip(4);
@@ -223,6 +253,8 @@ pub fn who_installs() -> Option<Holder> {
     };
     let mut commands = Vec::new();
     let mut at = pid.clone();
+    // From the program to the one that started it, and so on, up to the first
+    // process of the system. 12 steps are more than enough.
     while commands.len() < 12 && !["0", "1", ""].contains(&at.as_str()) {
         commands.push(read(&at, "cmdline").replace('\0', " ").trim().to_string());
         let parent = read(&at, "status")
@@ -230,6 +262,7 @@ pub fn who_installs() -> Option<Holder> {
             .find_map(|line| Some(line.strip_prefix("PPid:")?.trim().to_string()));
         at = parent.unwrap_or_default();
     }
+    // The folder of a process in /proc is as old as the process.
     let since = std::fs::metadata(format!("/proc/{pid}"))
         .and_then(|folder| folder.modified())
         .ok()
@@ -241,7 +274,9 @@ pub fn who_installs() -> Option<Holder> {
     })
 }
 
-/// Whether this account may change `path`, or create it if it isn't there.
+/// Returns true if this account may change `path`, or create it if it isn't
+/// there. When that can't be told, the answer is true too, so nobody is warned
+/// without a reason.
 pub fn can_write(path: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
     let target: PathBuf = if path.exists() {
@@ -262,6 +297,11 @@ pub fn can_write(path: &Path) -> bool {
     unsafe { libc::access(target.as_ptr(), libc::W_OK) == 0 }
 }
 
+// ============================================================================
+// Internal Helpers
+// ============================================================================
+
+/// Returns what this account may do with `sudo`.
 fn admin() -> Admin {
     // SAFETY: always succeeds and touches no memory.
     if unsafe { libc::geteuid() } == 0 {
@@ -292,6 +332,7 @@ fn admin() -> Admin {
     }
 }
 
+/// Returns the numbers of all groups that this process belongs to.
 fn groups() -> Vec<libc::gid_t> {
     // SAFETY: the first call only asks for the count, the second writes at
     // most that many ids into a buffer of that size.
@@ -305,7 +346,11 @@ fn groups() -> Vec<libc::gid_t> {
     }
 }
 
-/// "Ubuntu 26.04 LTS", as the system calls itself.
+// ============================================================================
+// Public API: The Name of the System
+// ============================================================================
+
+/// Returns the name that the system gives itself, such as "Ubuntu 26.04 LTS".
 pub fn system() -> String {
     std::fs::read_to_string("/etc/os-release")
         .unwrap_or_default()
@@ -315,6 +360,12 @@ pub fn system() -> String {
         .unwrap_or_else(|| "Linux".into())
 }
 
+// ============================================================================
+// Internal Helpers: The Facts That Are Read Once or Each Time
+// ============================================================================
+
+/// Returns the name of the desktop, "unknown" for one without a name, or
+/// nothing when there is no screen.
 fn desktop() -> String {
     let on_screen = ["WAYLAND_DISPLAY", "DISPLAY"]
         .iter()
@@ -324,11 +375,14 @@ fn desktop() -> String {
     }
     std::env::var("XDG_CURRENT_DESKTOP")
         .ok()
+        // Ubuntu says "ubuntu:GNOME". The last name is the general one.
         .and_then(|d| d.rsplit(':').next().map(str::to_string))
         .filter(|d| !d.is_empty())
         .unwrap_or_else(|| "unknown".into())
 }
 
+/// Returns the version of Bash, such as "5.3", or nothing if it can't be
+/// started.
 fn bash_version() -> String {
     std::process::Command::new("bash")
         .args([
@@ -342,6 +396,8 @@ fn bash_version() -> String {
         .unwrap_or_default()
 }
 
+/// Returns where this system runs, as systemd sees it. If that says nothing,
+/// two files give away a container.
 fn place() -> Place {
     let ask = |kind: &str| {
         let output = std::process::Command::new("systemd-detect-virt")
@@ -370,6 +426,7 @@ fn place() -> Place {
 /// A plain Ubuntu desktop that isn't this one, for tests that care about one
 /// fact at a time and for the self test.
 impl Default for Situation {
+    /// Returns the facts of such a made-up desktop.
     fn default() -> Self {
         Self {
             system: "Ubuntu 26.04 LTS".into(),
@@ -385,10 +442,15 @@ impl Default for Situation {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Checks that the facts of the computer that runs the test make sense.
     #[test]
     fn reads_the_real_computer() {
         let here = Situation::now();
@@ -404,6 +466,8 @@ mod tests {
         assert!(can_write(&std::env::temp_dir().join("new-file")));
     }
 
+    /// Checks that the lines for a model hold the rights, but not the
+    /// computer's name.
     #[test]
     fn a_model_is_told_the_facts_but_no_names() {
         let facts = Situation::now().for_model();
@@ -417,3 +481,5 @@ mod tests {
         assert!(locked.for_model().contains("can't use sudo"));
     }
 }
+
+// END OF FILE

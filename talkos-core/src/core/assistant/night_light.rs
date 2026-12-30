@@ -1,4 +1,15 @@
-//! "Run night light from 9 pm to 6 am", and from sunset to sunrise.
+// ============================================================================
+// File: talkos-core/src/core/assistant/night_light.rs
+// Module: Night Light (when it is on)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// "Run night light from 9 pm to 6 am", and from sunset to sunrise.
+//
+//   - How it works: `understand` reads the times, and `night_light` writes
+//     them into Ubuntu's own settings, as one change that can be undone.
+//   - Limit: only turning it on or off, without a time, is not read here.
+// ============================================================================
 
 use super::engine::Assistant;
 use super::reply::Reply;
@@ -7,14 +18,20 @@ use crate::core::undo::{Hand, Place};
 use crate::t;
 use chrono::{NaiveTime, Timelike};
 
+/// Where Ubuntu keeps the settings of the night light.
 const WHERE: &str = "org.gnome.settings-daemon.plugins.color";
 
+/// When the night light should be on.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Wish {
+    /// From the first time to the second one, over midnight if need be.
     Between(NaiveTime, NaiveTime),
+    /// From sunset to sunrise.
     WithTheSun,
 }
 
+/// Reads when the night light should be on. Returns None without a time or the
+/// sun in the text, and for a question.
 pub(super) fn understand(text: &str) -> Option<Wish> {
     let low = text
         .trim()
@@ -40,6 +57,8 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     }
     let from = words.iter().position(|w| ["from", "between"].contains(w))? + 1;
     let at = |i: usize| words.get(i).copied().unwrap_or_default();
+    // `sure` is false when nobody said am or pm. `took` is how many words the
+    // time had.
     let (begins, sure, took) = time_of_day(at(from), at(from + 1))?;
     let till = from + took;
     if !["to", "until", "till", "and", "through"].contains(&at(till)) {
@@ -54,12 +73,16 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     (begins != ends).then_some(Wish::Between(begins, ends))
 }
 
-/// 21.5 for half past nine in the evening, the way Ubuntu keeps it.
+/// Returns a time as hours with a fraction, the way Ubuntu keeps it: 21.5 for
+/// half past nine in the evening.
 fn hours(at: NaiveTime) -> String {
+    // With {:?} a whole number keeps its ".0", and the setting needs that.
     format!("{:?}", f64::from(at.hour()) + f64::from(at.minute()) / 60.0)
 }
 
 impl Assistant {
+    /// Turns the night light on with these times and returns the answer. If
+    /// this desktop has no such setting, it says so.
     pub(super) fn night_light(&mut self, wish: Wish) -> Reply {
         let set = |key: &str, value: String| {
             let place = Place::Setting {
@@ -103,10 +126,16 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Times and the sun are read, "from 9 to 6" is the night, and an order
+    /// without a time is left alone.
     #[test]
     fn the_night_is_heard() {
         let at = |hour, minute| NaiveTime::from_hms_opt(hour, minute, 0).unwrap();
@@ -133,3 +162,5 @@ mod tests {
         assert_eq!(hours(at(6, 0)), "6.0");
     }
 }
+
+// END OF FILE

@@ -1,6 +1,19 @@
+// ============================================================================
+// File: packaging/desktop@talkos/arrow.js
+// Module: Desktop Arrow (GNOME extension)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
 // One click to the next desktop, always in the same spot of the screen: at the
 // right end of the row that TalkOS has on top. On the next desktop the way back
 // is in that very spot. It only changes the view, no window moves.
+//
+//   - Fits in: extension.js makes one of these and calls update() when
+//     something changed that the signals here do not tell.
+//   - The arrow is a part of the desktop and not of the TalkOS window. That is
+//     how it can be on a desktop where that window is not.
+//   - The settings can put it on the left side or leave it out.
+// ============================================================================
 
 import Meta from 'gi://Meta';
 import St from 'gi://St';
@@ -15,6 +28,8 @@ const FROM_THE_TOP = 4;
 // How high the bar on top of a window is, with the buttons that close it.
 const TITLE = 48;
 
+// The button itself, with everything that has to be watched to keep it in the
+// right place.
 export class Arrow {
     // `ours` finds our own window, `isBig` says whether one fills the screen,
     // and `desktops` knows what each one is called.
@@ -57,6 +72,7 @@ export class Arrow {
         this._soon();
     }
 
+    // Lets go of every signal and removes the button from the screen.
     destroy() {
         this._settings.disconnectObject(this);
         global.get_window_actors().forEach(actor => actor.meta_window?.disconnectObject(this));
@@ -80,6 +96,7 @@ export class Arrow {
         });
     }
 
+    // For extension.js: look again soon whether and where the arrow belongs.
     update() {
         this._soon();
     }
@@ -104,6 +121,7 @@ export class Arrow {
         return home < at ? home : at - 1;
     }
 
+    // A click: shows the desktop that _to() gives, if there is one.
     _go() {
         const to = this._to();
         if (to >= 0)
@@ -111,6 +129,9 @@ export class Arrow {
                 .activate(global.get_current_time());
     }
 
+    // Tells whether the arrow should be there at all. `window` is the TalkOS
+    // window or nothing. It has to fill the screen, since the arrow stands in
+    // its row.
     _wanted(window) {
         // With a desktop of its own the window has two arrows of its own.
         if (this._settings.get_string('own-desktop') === 'own')
@@ -119,6 +140,8 @@ export class Arrow {
             !!window && !window.minimized && this._isBig(window) && this._to() >= 0;
     }
 
+    // Works out whether the arrow shows, where it stands and which way it
+    // points, and sets the button to that.
     _look() {
         if (!this._button)
             return;
@@ -131,6 +154,8 @@ export class Arrow {
         const monitor = Main.layoutManager.primaryIndex;
         const active = manager.get_active_workspace();
         const here = window.located_on_workspace(active);
+        // Sorted from the front to the back, so the first one that fits below
+        // is the one that people see there.
         const above = global.display.sort_windows_by_stacking(active.list_windows()
             .filter(one => !one.minimized && one.get_monitor() === monitor &&
                 // The icons on the desktop are in a window too.
@@ -165,3 +190,5 @@ export class Arrow {
         this._button.show();
     }
 }
+
+// END OF FILE

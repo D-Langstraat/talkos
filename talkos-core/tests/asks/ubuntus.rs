@@ -1,10 +1,20 @@
-//! What of Ubuntu's own Settings can be asked for. One line for each row in
-//! there, with one plain way to ask.
+// ============================================================================
+// File: talkos-core/tests/asks/ubuntus.rs
+// Module: Ubuntu's Own Settings (test)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// What of Ubuntu's own Settings can be asked for. Each choice that Paco
+// offers for a setting has to do what it says.
+//
+//   - The list itself is in talkos_core::core::desktop::preferences.
+// ============================================================================
 
 use super::*;
 use talkos_core::core::desktop::preferences;
 
-/// Each setting as it is on a new Ubuntu 26.04, read from its own files.
+/// Returns each setting as it is on a new Ubuntu 26.04, read from its own files.
+/// The key is "schema name", and the value is written as Ubuntu writes it.
 fn usual() -> BTreeMap<String, String> {
     let table = include_str!("../people/settings_usual.tsv");
     let lines = table.lines().filter(|l| !l.starts_with('#'));
@@ -16,6 +26,8 @@ fn usual() -> BTreeMap<String, String> {
         .collect()
 }
 
+/// Gives the pretend desktop all of these, except where it has a value
+/// already.
 fn as_on_a_new_ubuntu(s: &Setup) {
     let mut there = s.runner.settings.lock().unwrap();
     for (key, value) in usual() {
@@ -44,6 +56,9 @@ fn every_choice_does_what_it_says() {
     let names: Vec<&str> = preferences::tellings().map(|(name, _)| name).collect();
     let mut last = "";
     for name in names {
+        // The same name comes several times in a row, once for each of its
+        // ways to say it. `replace` puts in the new one and gives back the one
+        // before.
         if std::mem::replace(&mut last, name) == name {
             continue;
         }
@@ -72,3 +87,5 @@ fn every_choice_does_what_it_says() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+// END OF FILE

@@ -1,23 +1,39 @@
-//! The mic beside the line to type in can be hidden and brought back. That is
-//! only about the button: whether TalkOS may listen is a switch of its own.
+// ============================================================================
+// File: talkos-core/src/core/assistant/mic_button.rs
+// Module: Mic Button (shown or hidden)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// The mic beside the line to type in can be hidden and brought back. That is
+// only about the button: whether TalkOS may listen is a switch of its own.
+//
+//   - How it fits in: the engine asks `understand` about a sentence and then
+//     calls `show_mic_button`, which keeps the choice in the settings.
+//   - `takes_away` and `brings_back` also serve the close button and the
+//     clock, which are hidden with the same words.
+// ============================================================================
 
 use super::again::CHATTER;
 use super::engine::Assistant;
 use super::reply::Reply;
 use crate::t;
 
-/// What it is called on the screen.
+/// What the button is called on the screen.
 const BUTTON: &[&str] = &["button", "icon", "symbol", "picture"];
 
-/// Whether they say "button", which isn't needed and isn't about something
-/// else either.
+/// Whether they say "button" or a word like it. That isn't needed to mean the
+/// button, and isn't about something else either.
 pub(super) fn by_name(text: &str) -> bool {
     text.to_lowercase()
         .split_whitespace()
         .any(|w| BUTTON.contains(&w))
 }
 
-/// Whether to show it, when that is what was asked.
+/// Returns whether the button should be shown (true) or hidden (false), or
+/// None when the text asks for neither.
+///
+/// "Off" and "on" only count when they say "button". "Turn the mic off" is
+/// about listening.
 pub(super) fn understand(text: &str) -> Option<bool> {
     let low = text.to_lowercase().replace('\u{2019}', "'");
     let words: Vec<&str> = low
@@ -40,7 +56,8 @@ pub(super) fn understand(text: &str) -> Option<bool> {
     shown.then_some(true)
 }
 
-/// Words for taking something out of sight.
+/// Whether something should go out of sight. `low` is the whole sentence in
+/// small letters and `words` are its words.
 pub(super) fn takes_away(low: &str, words: &[&str]) -> bool {
     const AWAY: &[&str] = &[
         "hide", "remove", "delete", "lose", "hidden", "gone", "without", "drop",
@@ -56,13 +73,15 @@ pub(super) fn takes_away(low: &str, words: &[&str]) -> bool {
     words.iter().any(|w| AWAY.contains(w)) || TOGETHER.iter().any(|said| low.contains(said))
 }
 
-/// And for having it back.
+/// Whether something hidden should be shown again, going by its words.
 pub(super) fn brings_back(words: &[&str]) -> bool {
     const BACK: &[&str] = &["show", "unhide", "bring", "add", "display", "restore"];
     words.iter().any(|w| BACK.contains(w))
 }
 
 impl Assistant {
+    /// Shows or hides the button and keeps that in the settings. If it can not
+    /// be saved, the button stays as it was and the answer says why.
     pub(super) fn show_mic_button(&mut self, shown: bool) -> Reply {
         let before = std::mem::replace(&mut self.settings.window.shows_mic, shown);
         if let Err(e) = self.settings.save() {
@@ -79,10 +98,16 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Words about the button are read, and those about listening are left
+    /// alone.
     #[test]
     fn the_button_is_one_thing_and_listening_another() {
         for (said, shown) in [
@@ -105,3 +130,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

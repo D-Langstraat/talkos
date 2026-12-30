@@ -1,6 +1,19 @@
-//! "Open the terminal with this already typed in": the text stands at the
-//! prompt of the System Terminal, can be changed there, and nothing runs until
-//! the person presses Enter.
+// ============================================================================
+// File: talkos-core/src/core/assistant/typed_in.rs
+// Module: Typed In (text at the terminal's prompt)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// "Open the terminal with this already typed in": the text stands at the
+// prompt of the System Terminal, can be changed there, and nothing runs until
+// the person presses Enter.
+//
+//   - `understand` finds out whether a sentence asks for this, and
+//     `type_it_in` does it.
+//   - A text that would do harm is only put there after a warning and a yes,
+//     even though it does not run by itself.
+//   - Only one line fits, because a line break would press Enter.
+// ============================================================================
 
 use super::engine::{Assistant, Pending, Session};
 use super::reply::Reply;
@@ -8,19 +21,27 @@ use crate::core::exec::plan::Plan;
 use crate::core::exec::{safety, whole_screen};
 use crate::t;
 
+/// What the person wants to have typed in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Wish {
     /// None for "put it in the terminal": what was shown last.
+    ///
+    /// Then the command that waits for a yes, or the last code that was shown,
+    /// is used.
     pub(super) text: Option<String>,
     /// They heard what it does, and want it there.
     anyway: bool,
 }
 
+/// Words for the terminal. One of them has to be in the sentence.
 const TERMINALS: &[&str] = &["terminal", "console", "command line", "prompt"];
 /// Longer than this is no line that somebody wants to read through.
+///
+/// In bytes.
 const LONGEST: usize = 500;
 
-/// What stands in marks or quotes.
+/// Returns what stands between backquotes or quotes, from the first mark to
+/// the last one of the same kind. `None` without marks, or with nothing inside.
 fn quoted(text: &str) -> Option<&str> {
     ['`', '"', '\u{201c}'].into_iter().find_map(|open| {
         let close = if open == '\u{201c}' { '\u{201d}' } else { open };
@@ -31,9 +52,16 @@ fn quoted(text: &str) -> Option<&str> {
     })
 }
 
+/// Returns what is to be typed in, or None if the sentence asks for something
+/// else.
+///
+/// It has to name the terminal, start with a word such as "open" or "put", and
+/// say that the text is only typed or that the person runs it.
 pub(super) fn understand(text: &str) -> Option<Wish> {
     let text = text.trim();
     let low = text.to_lowercase();
+    // Places found in `low` are used to cut `text`, so both must have the same
+    // length. A few letters change their length in lower case.
     if low.len() != text.len() || text.contains('\n') || low.ends_with('?') {
         return None;
     }
@@ -91,6 +119,7 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         });
     }
     // "... with 1234 already typed in", "type ls -la into the terminal".
+    // Returns the text after `from`, up to the nearest of the endings in `to`.
     let between = |from: &str, to: &[&str]| {
         let at = low.find(from)? + from.len();
         let end = to.iter().filter_map(|to| low[at..].find(to)).min()?;
@@ -131,7 +160,15 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
 }
 
 impl Assistant {
+    /// Opens the terminal with the wished text at its prompt, and returns what
+    /// Paco says about it.
+    ///
+    /// Asks back when there is no text, or when it is dangerous and the person
+    /// did not say "anyway". A text that is too long or has more than one line
+    /// is refused.
     pub(super) fn type_it_in(&mut self, session: &mut Session, wish: Wish) -> Reply {
+        // Without a text of its own, "it" is the one command that waits for a
+        // yes, or else the last code in the chat.
         let shown = || {
             let waiting = match &session.pending {
                 Some(Pending::Plan(plan)) if plan.commands.len() == 1 => plan.commands.first(),
@@ -160,6 +197,8 @@ impl Assistant {
             })
         });
         if let Some(warns) = warns.filter(|_| !wish.anyway) {
+            // The button says the whole request again with "anyway" at the end,
+            // so it goes through `understand` like a typed sentence.
             let say = format!("open the terminal with `{text}` typed in anyway");
             return Reply::ask_back(warns)
                 .choice(t!("typed_in.put_it_there"), say)
@@ -171,7 +210,8 @@ impl Assistant {
         self.launch_with_text(&line)
     }
 
-    /// The last code that an answer showed, when it is one line.
+    /// Returns the first block of code in the last answer, when it is one line.
+    /// `None` without an answer, without such a block, or with a longer one.
     fn last_code(&self) -> Option<String> {
         let (text, _) = self.last_answer.as_ref()?;
         let block = text.split("```").nth(1);
@@ -185,6 +225,8 @@ impl Assistant {
 mod tests {
     use super::*;
 
+    /// Finds the text to type in, and leaves sentences alone that only mention
+    /// a terminal.
     #[test]
     fn what_stands_there_and_what_isnt_asked() {
         for (said, text) in [
@@ -225,3 +267,5 @@ mod tests {
         }
     }
 }
+
+// END OF FILE

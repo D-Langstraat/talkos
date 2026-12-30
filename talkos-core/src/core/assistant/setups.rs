@@ -1,8 +1,19 @@
-//! Things that belong together: "it's time for work" opens all of them.
-//!
-//! The user says once what belongs to a setup. Each thing is looked up then,
-//! and kept as what it is: an installed app, a file, a folder or a web
-//! address, never as a command. Opening a setup needs no model.
+// ============================================================================
+// File: talkos-core/src/core/assistant/setups.rs
+// Module: Setups (things that belong together)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Keeps things that belong together: "it's time for work" opens all of them.
+//
+//   - Said once: the user says what belongs to a setup. Each thing is looked
+//     up then, and kept as what it is: an installed app, a file, a folder or
+//     a web address, never as a command.
+//   - Opening a setup needs no model.
+//   - How it fits: this file reads the sentences and keeps the list on the
+//     disk. The engine looks things up and opens them.
+//   - Limit: only English sentences are understood.
+// ============================================================================
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -10,15 +21,23 @@ use std::path::PathBuf;
 
 use crate::core::keep;
 
+// ============================================================================
+// Public API: What Is Kept
+// ============================================================================
+
+/// One thing of a setup, as what it is.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Thing {
     /// The name of the app's desktop file.
     App(String),
+    /// A file or a folder.
     Path(PathBuf),
+    /// A web address.
     Site(String),
 }
 
+/// A thing with the name to show for it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Item {
     pub name: String,
@@ -31,7 +50,9 @@ pub struct Item {
 pub enum Wish {
     /// What belongs to it, in the user's words.
     Is(Vec<String>),
+    /// These belong to it too.
     Add(Vec<String>),
+    /// These do not belong to it any more.
     Remove(Vec<String>),
     /// `sure` when the words can't mean anything else.
     Open {
@@ -42,20 +63,25 @@ pub enum Wish {
 }
 
 /// All setups, by name.
+///
+/// They are kept in one JSON file, which is read again each time.
 #[derive(Debug, Clone)]
 pub struct Setups {
     path: PathBuf,
 }
 
 impl Setups {
+    /// Uses the file at `path`. Nothing is read or created yet.
     pub fn at(path: PathBuf) -> Self {
         Self { path }
     }
 
+    /// Returns all setups with their things. Empty when there is no file.
     pub fn all(&self) -> BTreeMap<String, Vec<Item>> {
         keep::read(&self.path)
     }
 
+    /// Writes `all` in place of what was there. The error comes back as text.
     pub fn save(&self, all: &BTreeMap<String, Vec<Item>>) -> Result<(), String> {
         let text = serde_json::to_string_pretty(all).map_err(|e| e.to_string())?;
         keep::write_ours(&self.path, text)
@@ -86,6 +112,7 @@ const IS: &[&str] = &[
     "* apps:",
 ];
 
+/// Ways to open one that can not mean anything else.
 const OPEN_SURE: &[&str] = &[
     "open my * apps",
     "open all my * apps",
@@ -125,6 +152,7 @@ const OPEN_LOOSE: &[&str] = &[
     "i'm ready to *",
 ];
 
+/// Ways to ask what is in one.
 const SHOW: &[&str] = &[
     "what are my * apps",
     "what's in my * setup",
@@ -136,6 +164,7 @@ const SHOW: &[&str] = &[
     "list my * apps",
 ];
 
+/// Ways to delete one. What it opens stays on the computer.
 const FORGET: &[&str] = &[
     "forget my * setup",
     "forget my * apps",
@@ -144,7 +173,14 @@ const FORGET: &[&str] = &[
     "forget the * setup",
 ];
 
+// ============================================================================
+// Public API: Reading a Wish
+// ============================================================================
+
 /// Read a wish. The text comes whole, because the commas in it matter.
+///
+/// Returns the name of the setup and what is wanted with it, or None. A name
+/// alone is no proof: whether there is such a setup is for the caller to check.
 pub fn understand(text: &str) -> Option<(String, Wish)> {
     let text = text.trim().replace(['’', '‘'], "'");
     let lower = text.to_lowercase();
@@ -169,6 +205,8 @@ pub fn understand(text: &str) -> Option<(String, Wish)> {
         text.strip_prefix(start).unwrap_or(text)
     });
     let end = lower.trim_end_matches(" please");
+    // One of these ways has to cover the whole sentence. What stands at the "*"
+    // is the name.
     let whole = |ways: &[&str]| {
         ways.iter().find_map(|way| {
             let (before, after) = way.split_once('*')?;
@@ -202,6 +240,8 @@ pub fn understand(text: &str) -> Option<(String, Wish)> {
             }
         }
     }
+    // The words between the list and the name are searched from the right, so a
+    // thing may have "to my" in its own name.
     for (verb, joins, add) in [
         ("add ", &[" to my ", " to the "], true),
         ("put ", &[" in my ", " with my "], true),
@@ -249,7 +289,14 @@ pub fn understand(text: &str) -> Option<(String, Wish)> {
     })
 }
 
+// ============================================================================
+// Internal Helpers
+// ============================================================================
+
 /// A setup's name is a word or two.
+///
+/// Returns it without "the" or "my" in front, or None when `text` is no such
+/// name.
 fn a_name(text: &str) -> Option<String> {
     let text = text
         .trim()
@@ -263,7 +310,12 @@ fn a_name(text: &str) -> Option<String> {
 }
 
 /// "firefox, VS Code and the terminal", with the letters as they were typed.
+///
+/// `original` is the whole text as typed, `whole` the same in small letters and
+/// cut at both ends, and `part` is the piece of `whole` that has the list.
 fn list_of(original: &str, part: &str, whole: &str) -> Vec<String> {
+    // `part` is a slice of `whole`, so both point into the same memory. The
+    // difference of their addresses is the position of `part` in `whole`.
     let at = part.as_ptr() as usize - whole.as_ptr() as usize;
     // `whole` lost only its beginning and end, so count from what is left.
     let offset = original.to_lowercase().find(whole).unwrap_or(0) + at;
@@ -271,7 +323,14 @@ fn list_of(original: &str, part: &str, whole: &str) -> Vec<String> {
     split_list(part)
 }
 
+// ============================================================================
+// Public API: Lists
+// ============================================================================
+
 /// Split what someone lists into single things.
+///
+/// Small words like "the" in front of a thing are left out, and so are empty
+/// pieces.
 pub fn split_list(text: &str) -> Vec<String> {
     let text = text
         .replace([';', '\n', '&', '+'], ",")
@@ -289,14 +348,21 @@ pub fn split_list(text: &str) -> Vec<String> {
         .collect()
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Turns fixed texts into a list of the kind that a Wish has.
     fn list(items: &[&str]) -> Vec<String> {
         items.iter().map(|i| i.to_string()).collect()
     }
 
+    /// Proves the ways to say what belongs to a setup, and to change, show and
+    /// forget it.
     #[test]
     fn learns_what_belongs_together() {
         for text in [
@@ -334,6 +400,7 @@ mod tests {
         );
     }
 
+    /// Proves the ways to open one, and when that is not sure.
     #[test]
     fn opens_it_in_everyday_words() {
         for text in [
@@ -360,3 +427,5 @@ mod tests {
         assert_eq!(understand("what is the best app for work"), None);
     }
 }
+
+// END OF FILE

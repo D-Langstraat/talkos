@@ -1,8 +1,19 @@
-//! ST-0703 acceptance test (ignored by default).
-//! Requires a populated semantic index (run reindex first).
-//!
-//! How to run:
-//!   cargo test -p talkos-core st_0703 -- --ignored --nocapture
+// ============================================================================
+// File: talkos-core/tests/st_0703_reindex_acceptance.rs
+// Module: Reindex Acceptance (test, started by hand)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Checks that a search for the name of a function or a type leads to the file
+// it is in, and that the index knows such names.
+//
+//   - It is ignored by default. It needs an index of the source code, so a
+//     reindex has to come first.
+//   - It also needs the list tests/fixtures/st_0703_symbols.json, which is not
+//     in the repository. Without that file it fails at once.
+//   - How to run it:
+//     cargo test -p talkos-core st_0703_acceptance -- --ignored --nocapture
+// ============================================================================
 
 use serde::Deserialize;
 use std::fs;
@@ -11,12 +22,14 @@ use talkos_core::core::semantic_search::database;
 use talkos_core::core::semantic_search::service::SemanticSearchService;
 use talkos_core::interprocess_communication::messages::{SearchOptions, SearchScope, SearchSource};
 
+/// One line of that list: a name, and the path of the file it is in.
 #[derive(Debug, Deserialize)]
 struct SymbolCase {
     symbol: String,
     expected_path: String,
 }
 
+/// Reads the list. It panics when the file is missing or can not be read.
 fn load_fixture() -> Vec<SymbolCase> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let fixture_path = manifest_dir.join("tests/fixtures/st_0703_symbols.json");
@@ -25,6 +38,8 @@ fn load_fixture() -> Vec<SymbolCase> {
     serde_json::from_str(&content).expect("failed to parse st_0703_symbols.json fixture")
 }
 
+/// At least eight names have their file among the first three results, and
+/// nine of ten pieces of Rust code know the name of what is in them.
 #[test]
 #[ignore]
 fn st_0703_acceptance_top3_exact_path() {
@@ -112,6 +127,8 @@ fn st_0703_acceptance_top3_exact_path() {
     );
 }
 
+/// Returns a path without "./" or "/" in front and with "/" between the
+/// folders, so that two ways to write the same one are equal.
 fn normalize_path(p: &str) -> String {
     let mut s = p.replace('\\', "/");
     while s.starts_with("./") {
@@ -122,3 +139,5 @@ fn normalize_path(p: &str) -> String {
     }
     s
 }
+
+// END OF FILE

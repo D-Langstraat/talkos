@@ -1,12 +1,23 @@
-//! "Copy that", and which end of the window is the new one.
-//!
-//! What to copy is worked out here. The window puts it on the clipboard,
-//! because only a window can.
+// ============================================================================
+// File: talkos-core/src/core/assistant/copying.rs
+// Module: Copying and Newest Messages (assistant wishes)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Handles "Copy that", and which end of the window has the newest message.
+//
+//   - Who does what: what to copy is worked out here. The window puts it on
+//     the clipboard, because only a window can. The text travels in the
+//     `copy` field of the reply.
+//   - How it fits in: `understand` and `newest_on_top` read the sentence,
+//     `copy` and `put_newest` do what was asked.
+// ============================================================================
 
 use super::engine::Assistant;
 use super::reply::Reply;
 use crate::t;
 
+/// What someone wants to copy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Wish {
     /// The last answer.
@@ -17,6 +28,8 @@ pub(super) enum Wish {
     Chat,
 }
 
+/// Returns `text` in lower case without punctuation and without words of
+/// politeness, with one space between words.
 fn plain(text: &str) -> String {
     text.to_lowercase()
         .replace('\u{2019}', "'")
@@ -26,6 +39,8 @@ fn plain(text: &str) -> String {
         .join(" ")
 }
 
+/// Returns what to copy, or None if `text` asks for something else, such as
+/// copying a file.
 pub(super) fn understand(text: &str) -> Option<Wish> {
     let low = plain(text);
     let what = [
@@ -72,7 +87,8 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     }
 }
 
-/// "Put the newest at the bottom": whether the newest goes to the top.
+/// Reads "put the newest at the bottom". Returns true if the newest goes to the
+/// top, false if it goes to the bottom, and None if it's about something else.
 pub(super) fn newest_on_top(text: &str) -> Option<bool> {
     let low = plain(text);
     let words: Vec<&str> = low.split(' ').collect();
@@ -115,7 +131,8 @@ pub(super) fn newest_on_top(text: &str) -> Option<bool> {
     Some(top != (oldest && !newest))
 }
 
-/// The commands in what an answer shows, without the sign in front of them.
+/// Returns the commands in what an answer shows, one per line, without the "$ "
+/// in front of them. None if there are none.
 pub(super) fn commands_in(details: &str) -> Option<String> {
     let lines: Vec<&str> = details
         .lines()
@@ -125,6 +142,8 @@ pub(super) fn commands_in(details: &str) -> Option<String> {
 }
 
 impl Assistant {
+    /// Returns an answer that carries the wanted text for the clipboard, or
+    /// says that there is nothing to copy yet.
     pub(super) fn copy(&mut self, wish: Wish) -> Reply {
         let last = self.last_answer.as_ref();
         let (text, says) = match wish {
@@ -172,6 +191,8 @@ impl Assistant {
         }
     }
 
+    /// Puts the newest message at the top or the bottom, saves that and returns
+    /// the answer with a button for the other way.
     pub(super) fn put_newest(&mut self, on_top: bool) -> Reply {
         self.settings.window.newest_at_bottom = !on_top;
         if let Err(e) = self.settings.save() {
@@ -193,10 +214,15 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Copying is understood in many ways, and copying a file is left alone.
     #[test]
     fn copying_is_asked_for_in_many_ways() {
         for (text, wish) in [
@@ -215,6 +241,8 @@ mod tests {
         }
     }
 
+    /// Both ends are understood for the newest message, also when the oldest is
+    /// named.
     #[test]
     fn the_new_end_can_be_either() {
         for (text, top) in [
@@ -232,6 +260,7 @@ mod tests {
         }
     }
 
+    /// Only lines that begin with "$ " are commands, and the sign is taken off.
     #[test]
     fn only_the_command_without_its_sign() {
         assert_eq!(
@@ -241,3 +270,5 @@ mod tests {
         assert_eq!(commands_in("total 4"), None);
     }
 }
+
+// END OF FILE

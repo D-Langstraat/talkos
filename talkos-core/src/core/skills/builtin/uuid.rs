@@ -1,40 +1,30 @@
 // ============================================================================
 // File: talkos-core/src/core/skills/builtin/uuid.rs
-// Module: Built-in Skill - system.uuid (v3.2)
+// Module: Built-in Skill: UUID
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
-// Generates a UUID v4 (random) using the `uuid` crate.
-//
-// Typical uses:
-//   * request identifiers
-//   * conversation/session IDs
-//   * workflow correlation
-//   * diagnostic labels
-//
-// Behavior:
-//   * No arguments required
-//   * Always returns a freshly generated UUID v4 as a string
-//   * Pure, deterministic API surface (no panics)
+// Makes a new unique id, a UUID of version 4. Such an id is random, so two of
+// them are never the same in practice. People use them to name things like a
+// request or a session.
 // ============================================================================
 
 use crate::core::skills::skill::{SkillBackend, SkillResult};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-// ----------------------------------------------------------------------------
-// Skill Implementation
-// ----------------------------------------------------------------------------
-
+/// The skill that makes unique ids. It holds no data.
 pub struct UuidSkill;
 
 impl SkillBackend for UuidSkill {
+    /// Returns the fixed name of this skill. The shell registers it as "uuid".
     fn id(&self) -> &'static str {
         "system.uuid"
     }
 
+    /// Returns a new id as text. The arguments are not used, and nothing is
+    /// spoken.
     fn execute(&self, _args: Value) -> SkillResult {
-        // Generate UUID v4 (random per spec).
         let id = Uuid::new_v4().to_string();
 
         SkillResult::ok(
@@ -46,6 +36,4 @@ impl SkillBackend for UuidSkill {
     }
 }
 
-// ============================================================================
 // END OF FILE
-// ============================================================================

@@ -1,15 +1,24 @@
-//! "How long do you keep my chats?", "who can see them?", "how many commands do
-//! you remember?": every question about what TalkOS sees and keeps, each with its
-//! own answer.
-//!
-//! They all share their words, so looking for the subject finds one paragraph
-//! for every one of them, and that is no answer. Here the question word
-//! decides, and the answer comes first. Names of files and models belong in
-//! "how does it work", which the canon explains.
-//!
-//! A language model never answers these. It doesn't know, and a wrong word
-//! about someone's data is worse than none. Every number comes from the code or
-//! from what is there right now.
+// ============================================================================
+// File: talkos-core/src/core/assistant/my_data.rs
+// Module: My Data (what is seen and kept)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// "How long do you keep my chats?", "who can see them?", "how many commands
+// do you remember?": every question about what TalkOS sees and keeps, each
+// with its own answer.
+//
+//   - They all share their words, so looking for the subject finds one
+//     paragraph for every one of them, and that is no answer. Here the
+//     question word decides, and the answer comes first.
+//   - Names of files and models belong in "how does it work", which the canon
+//     explains.
+//   - No language model writes the answers here. It doesn't know, and a wrong
+//     word about someone's data is worse than none. Every number comes from
+//     the code or from what is there right now.
+//   - How it works: `understand` turns a question into a subject and what is
+//     asked about it, and `answer` has the sentence for that pair.
+// ============================================================================
 
 use crate::core::canon::live::fill_in;
 use crate::core::settings::{AiMode, Settings};
@@ -18,6 +27,7 @@ use crate::t;
 /// What it is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum What {
+    /// Everything said between the user and Paco.
     Chats,
     /// What Paco knows about someone.
     Facts,
@@ -25,9 +35,11 @@ pub(super) enum What {
     Ways,
     /// What ran, through Paco and in their terminal.
     Commands,
+    /// What TalkOS writes down about its own work.
     Logs,
     /// What is written in their files.
     Files,
+    /// What can be seen on the screen.
     Screen,
     /// What the microphone hears.
     Sound,
@@ -36,27 +48,34 @@ pub(super) enum What {
     Changes,
     /// Their music and films, and what they watched.
     Media,
+    /// Reminders, timers and what else is planned.
     Plans,
+    /// All of it, or no subject in particular.
     All,
 }
 
-/// What someone wants to know about it.
+/// What someone wants to know about it. The question word decides that.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Wants {
     HowMany,
     HowLong,
     Where,
     Who,
+    /// Whether it leaves this computer.
     Leaves,
     /// Whether Paco sees or keeps it at all.
     Sees,
+    /// How to delete it.
     Delete,
+    /// How to get a copy of it.
     Copy,
+    /// What is kept beside the thing that was named.
     WhatElse,
     Why,
 }
 
-/// How things are right now.
+/// How things are right now: the settings, whether Paco sees the terminal, and
+/// how many there are of each thing that is kept.
 pub(super) struct Now<'a> {
     pub settings: &'a Settings,
     pub sees_the_terminal: bool,
@@ -68,7 +87,12 @@ pub(super) struct Now<'a> {
     pub plans: usize,
 }
 
-/// The words of a question, without the ways to write them in a hurry.
+// ============================================================================
+// Internal Helpers: Words and Subjects
+// ============================================================================
+
+/// Returns the words of a question, once as a text and once one by one. The
+/// ways to write them in a hurry are written out: "u" is "you".
 fn words_of(text: &str) -> (String, Vec<String>) {
     let low = text
         .to_lowercase()
@@ -104,7 +128,7 @@ fn words_of(text: &str) -> (String, Vec<String>) {
     (words.join(" "), words)
 }
 
-/// Who is asked, or talked about.
+/// Who is asked, or talked about: words for Paco and the computer.
 const HIM: &[&str] = &[
     "you",
     "your",
@@ -117,6 +141,7 @@ const HIM: &[&str] = &[
     "machine",
 ];
 
+/// Words for seeing, hearing and knowing.
 const LOOKING: &[&str] = &[
     "see",
     "sees",
@@ -150,6 +175,7 @@ const LOOKING: &[&str] = &[
     "monitoring",
 ];
 
+/// Words for keeping.
 const KEEPING: &[&str] = &[
     "keep",
     "keeps",
@@ -186,6 +212,7 @@ const KEEPING: &[&str] = &[
     "memory",
 ];
 
+/// Words for deleting.
 const DELETING: &[&str] = &[
     "delete",
     "deleted",
@@ -207,7 +234,8 @@ const DELETING: &[&str] = &[
     "nuke",
 ];
 
-/// Words that a question can be made of without saying what it is about.
+/// Words that a question can be made of without saying what it is about. If
+/// there are only such words, it goes on with the subject from before.
 const NO_SUBJECT: &[&str] = &[
     "a",
     "about",
@@ -360,7 +388,8 @@ const NO_SUBJECT: &[&str] = &[
     "keeping",
 ];
 
-/// What the words are about, when they say so.
+/// Returns what the words are about, when they say so. `low` is the whole text
+/// and `words` are its words. The first rule that fits wins.
 fn subject(low: &str, words: &[String]) -> Option<What> {
     let has = |any: &[&str]| words.iter().any(|w| any.contains(&w.as_str()));
     let said = |any: &[&str]| any.iter().any(|part| low.contains(part));
@@ -410,6 +439,8 @@ fn subject(low: &str, words: &[String]) -> Option<What> {
     if has(&["log", "logs"]) && to_him {
         return Some(What::Logs);
     }
+    // The subjects from here on are everyday words. They only count when
+    // something is seen, kept or deleted.
     if !handled && !low.contains("get rid of") {
         return None;
     }
@@ -460,7 +491,12 @@ fn subject(low: &str, words: &[String]) -> Option<What> {
     None
 }
 
-/// "Can my boss read our chats?" asks about someone else, not about Paco.
+// ============================================================================
+// Public API
+// ============================================================================
+
+/// Whether a question is about someone else and not about Paco, like "can my
+/// boss read our chats?"
 pub(super) fn is_about_others(text: &str) -> bool {
     let (_, words) = words_of(text);
     let someone = [
@@ -476,14 +512,18 @@ pub(super) fn is_about_others(text: &str) -> bool {
             .any(|two| starts.contains(&two[0].as_str()) && someone.contains(&two[1].as_str()))
 }
 
-/// What the subject of these words is, for the question after them.
+/// Returns the subject of these words, for the question that may come after
+/// them.
 pub(super) fn is_about(text: &str) -> Option<What> {
     let (low, words) = words_of(text);
     subject(&low, &words)
 }
 
+/// Reads a question about what TalkOS sees or keeps. Returns its subject and
+/// what is asked about it, or None if it is about something else.
+///
 /// `before` is the subject of what was said just before, when that was about
-/// what TalkOS sees or keeps: "and who can see it?"
+/// such things too: "and who can see it?"
 pub(super) fn understand(text: &str, before: Option<What>) -> Option<(What, Wants)> {
     let (low, words) = words_of(text);
     if words.is_empty() || words.len() > 40 {
@@ -576,6 +616,8 @@ pub(super) fn understand(text: &str, before: Option<What>) -> Option<(What, Want
         return None;
     }
 
+    // What is asked. The order counts, because one question can fit several of
+    // these: how long goes before where, and that before how many.
     let wants = if (said(&["how long", "until when", "till when", "how many days"])
         && (keeps || loose || has(&["gone", "before"])))
         || (keeps && has(&["forever", "permanently"]))
@@ -709,11 +751,13 @@ pub(super) fn understand(text: &str, before: Option<What>) -> Option<(What, Want
     clear.then_some((what, wants))
 }
 
+/// Whether a text ends with a question mark.
 fn question_mark(text: &str) -> bool {
     text.trim_end().ends_with('?')
 }
 
-/// The answer to a question that `understand` read.
+/// Returns the answer to a question that `understand` read. `now` is how
+/// things are at the moment. Names in braces are filled in at the end.
 pub(super) fn answer((what, wants): (What, Wants), now: &Now) -> String {
     let settings = now.settings;
     let local = settings.ai.mode == AiMode::Local && !settings.voice.cloud;
@@ -769,7 +813,12 @@ pub(super) fn answer((what, wants): (What, Wants), now: &Now) -> String {
     fill_in(says, settings)
 }
 
-/// Where a subject differs from all the others.
+// ============================================================================
+// Internal Helpers: Answers of Their Own
+// ============================================================================
+
+/// Returns the answer where a subject differs from all the others, or None
+/// where the general answer fits.
 fn of_its_own(what: What, wants: Wants, now: &Now) -> Option<String> {
     use crate::core::undo::KEPT as CHANGES;
     let keep = now.settings.terminal.keep;
@@ -892,10 +941,16 @@ fn of_its_own(what: What, wants: Wants, now: &Now) -> Option<String> {
     })
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A question about what a boss or a neighbor can see is told from one
+    /// about Paco.
     #[test]
     fn someone_else_is_not_him() {
         for others in [
@@ -919,6 +974,8 @@ mod tests {
     use crate::core::assistant::engine::is_built_in;
     use std::collections::BTreeSet;
 
+    /// The same subject gets another answer for each question word, and other
+    /// questions are left alone.
     #[test]
     fn the_question_word_decides() {
         use {Wants::*, What::*};
@@ -979,6 +1036,7 @@ mod tests {
         }
     }
 
+    /// Returns the answer to a question, with made-up numbers for what is kept.
     fn answer(text: &str, settings: &Settings) -> Option<String> {
         let now = Now {
             settings,
@@ -993,6 +1051,8 @@ mod tests {
         Some(super::answer(understand(text, None)?, &now))
     }
 
+    /// "And who can see them?" is about the subject from before, and a question
+    /// with a subject of its own is not.
     #[test]
     fn a_short_question_stays_with_the_subject() {
         use {Wants::*, What::*};
@@ -1066,6 +1126,7 @@ mod tests {
         (first, second, lines)
     }
 
+    /// Most of the questions that a model made up are understood.
     #[test]
     fn made_up_people_ask_what_is_kept() {
         let seen = include_str!("../../../tests/people/about_talkos_seen.tsv");
@@ -1080,6 +1141,8 @@ mod tests {
         assert!(second * 10 >= all * 4);
     }
 
+    /// The numbers in an answer are those from the settings and from what is
+    /// kept.
     #[test]
     fn numbers_are_the_ones_in_the_code() {
         use crate::core::settings::Keep;
@@ -1094,6 +1157,8 @@ mod tests {
         assert!(long.starts_with("Until you delete them"), "{long}");
     }
 
+    /// Eight questions about chats have eight answers, without names of files
+    /// or models, and what they tell people to say works.
     #[test]
     fn no_two_questions_share_an_answer() {
         let settings = Settings::default();
@@ -1122,6 +1187,8 @@ mod tests {
         assert_eq!(answers.len(), 8);
     }
 
+    /// Who can see it, and whether it leaves, is answered differently when the
+    /// cloud is on.
     #[test]
     fn with_the_cloud_on_it_doesn_t_say_only_you() {
         let mut settings = Settings::default();
@@ -1132,3 +1199,5 @@ mod tests {
         assert!(leaves.starts_with("Some of it can"), "{leaves}");
     }
 }
+
+// END OF FILE

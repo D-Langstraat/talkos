@@ -1,10 +1,23 @@
-//! Keeps the promise in the README true: code that can reach another computer
-//! lives in a handful of named files, and a new one has to be added here on
-//! purpose, where a reviewer will see it.
+// ============================================================================
+// File: talkos-service/tests/privacy.rs
+// Module: Privacy (test of the source code)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Keeps the promise in the README true: code that can reach another computer
+// lives in a handful of named files, and a new one has to be added here on
+// purpose, where a reviewer will see it.
+//
+//   - How: every Rust file of the project is read as text and searched for the
+//     names of what can open a connection. Comments count too.
+//   - Limit: programs that TalkOS starts, like a browser, are not covered.
+// ============================================================================
 
 use std::path::Path;
 
 /// Who may open connections, and why.
+///
+/// The path is from the root of the project.
 const MAY_CONNECT: &[(&str, &str)] = &[
     (
         "talkos-core/tests/people/mod.rs",
@@ -59,6 +72,8 @@ const MAY_CONNECT: &[(&str, &str)] = &[
     ),
 ];
 
+/// Collects all Rust files under `folder` into `found`. What the compiler made
+/// and hidden folders are left out.
 fn rust_files(folder: &Path, found: &mut Vec<std::path::PathBuf>) {
     for entry in std::fs::read_dir(folder).unwrap().flatten() {
         let path = entry.path();
@@ -71,6 +86,7 @@ fn rust_files(folder: &Path, found: &mut Vec<std::path::PathBuf>) {
     }
 }
 
+/// No file outside of MAY_CONNECT names anything that can open a connection.
 #[test]
 fn only_named_files_can_reach_the_network() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
@@ -106,6 +122,8 @@ fn only_named_files_can_reach_the_network() {
     }
 }
 
+/// A permit for the cloud can be made in one place only, the gate. Whoever has
+/// one has therefore been through it.
 #[test]
 fn a_permit_is_only_made_in_the_gate() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
@@ -119,3 +137,5 @@ fn a_permit_is_only_made_in_the_gate() {
     assert_eq!(makers.len(), 1);
     assert!(makers[0].ends_with("assistant/gate.rs"));
 }
+
+// END OF FILE

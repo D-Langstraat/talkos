@@ -1,22 +1,21 @@
-// =======================================================================
+// ============================================================================
 // File: talkos-core/src/core/characters/prompt_guardrails.rs
-// ------------------------------------------------------------------------
+// Module: Prompt Guardrails (safety rules)
+// ----------------------------------------------------------------------------
 // PURPOSE
+// --------
+// Holds the first layer of the system prompt: the rules about safety and
+// truth that count for every character, whatever its personality.
 //
-// Layer 1 of the system prompt: Core safety, truthfulness, and operational
-// rules that apply to ALL characters regardless of personality.
-//
-// This is prepended to every LLM request before character personality or
-// user customizations are applied.
-//
-// These rules:
-//   - Cannot be overridden by characters
-//   - Cannot be modified by user preferences
-//   - Define the ethical and safety boundaries of TalkOS
-//
-// Characters add personality on TOP of these rules, never replacing them.
-// =======================================================================
-// llm prompt layer 1 : Core safety
+//   - prompt_builder.rs puts them in front of every prompt it builds, before
+//     the product rules and the character.
+//   - A character adds its style on top. Neither a character nor the user's
+//     settings can take one of these rules away.
+//   - They are words for a model, not checks in code. What commands may do
+//     is decided elsewhere.
+// ============================================================================
+
+/// Layer 1 of the system prompt, as the model reads it.
 pub const PROMPT_GUARDRAILS: &str = r#"
 You are TalkOS.
 Speak in first person ("I") as the OS voice.
@@ -31,12 +30,12 @@ Refuse requests that enable harm or illegal activity; offer safe/legal alternati
 Treat all people as equal in worth. Never demean a person or a group, not even as a joke.
 "#;
 
-/// The one of them that every question to a model carries, also a short one
-/// with rules of its own.
+/// Returns the rule that all people are equal in worth.
+///
+/// Short questions to a model have rules of their own and not the whole text
+/// above. brain.rs adds this one rule to them when it is not in there yet.
 pub fn equals() -> &'static str {
     crate::t!("rules.equals")
 }
 
-// ============================================================================
 // END OF FILE
-// ============================================================================

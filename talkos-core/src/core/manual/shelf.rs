@@ -1,4 +1,20 @@
-//! Which page holds which words.
+// ============================================================================
+// File: talkos-core/src/core/manual/shelf.rs
+// Module: Manual Index
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Knows which page holds which words, and finds the pages for a question.
+//
+//   - What is stored: a database with the words of every page, the time it
+//     was changed, and a vector for what it is about. The text itself is not
+//     stored. It is read again from the disk for each answer.
+//   - By words: SQLite finds and rates the pieces that have the words.
+//   - By meaning: with the small model there, pages about the same thing are
+//     found too, and the two lists become one.
+//   - Pieces: a page is cut in pieces. The index and the search both do this
+//     with `pieces_of`, so the number of a piece means the same for both.
+// ============================================================================
 
 use rusqlite::{params, Connection};
 use std::collections::HashMap;
@@ -16,6 +32,8 @@ const BATCH: usize = 32;
 /// A page further off than this has nothing to do with the question.
 const NEAR: f32 = 0.55;
 
+/// What an update did: how many pages came in and how many went out. A page
+/// that has changed counts as added.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Change {
     pub added: usize,
@@ -40,21 +58,31 @@ pub struct Found {
     pub alike: f32,
 }
 
+/// The index, with its database open.
 pub struct Shelf {
     db: Connection,
 }
 
 impl Shelf {
+    // ============================================================================
+    // Initialization
+    // ============================================================================
+
+    /// Opens the index at its place in the data folder of TalkOS.
     pub fn open_default() -> Result<Self, String> {
         crate::core::paths::create_private_dir(&crate::core::paths::data_dir())
             .map_err(|e| e.to_string())?;
         Self::open(&crate::core::stores::at("manuals.db"))
     }
 
+    /// Opens the index in the file at `path`, and makes it if it is not there.
     pub fn open(path: &Path) -> Result<Self, String> {
         let db = Connection::open(path).map_err(|e| e.to_string())?;
         db.busy_timeout(Duration::from_secs(5))
             .and_then(|()| {
+                // In the table for words, `content = ''` means that only the
+                // index of the words is stored and not the text. "porter" cuts
+                // words to their stem, so that "soups" finds "soup".
                 db.execute_batch(
                     "PRAGMA journal_mode = WAL;
                      PRAGMA synchronous = NORMAL;
@@ -93,14 +121,22 @@ impl Shelf {
         Ok(Self { db })
     }
 
+    /// Returns how many pages are in the index, and 0 if that can not be read.
     pub fn pages(&self) -> usize {
         self.db
             .query_row("SELECT count(*) FROM pages", [], |r| r.get::<_, i64>(0))
             .unwrap_or(0) as usize
     }
 
+    // ============================================================================
+    // Public API: Keeping Up to Date
+    // ============================================================================
+
     /// Whether something was installed or taken off since the last look. Only
     /// the folders are looked at, so this can stand before every question.
+    ///
+    /// `folders` comes from the function of that name in `mod.rs`. A folder
+    /// gets a new time when a file in it comes, goes or is renamed.
     pub fn is_behind(&self, folders: &[PathBuf]) -> bool {
         let known = self.folders().unwrap_or_default();
         known.len() != folders.len()
@@ -109,15 +145,18 @@ impl Shelf {
                 .any(|f| known.get(&key(f)).copied() != Some(changed_ms(f)))
     }
 
+    /// Returns the folders of the last look, each with the time it was changed.
     fn folders(&self) -> rusqlite::Result<HashMap<String, i64>> {
         let mut rows = self.db.prepare("SELECT path, changed_ms FROM folders")?;
         let rows = rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         rows.collect()
     }
 
-    /// Bring the index in line with what is on the disk. `goes_on` is asked
-    /// now and then: with "no" it stops, keeps what it has, and the next time
-    /// goes on from there.
+    /// Brings the index in line with what is on the disk, and returns what
+    /// changed.
+    ///
+    /// `goes_on` is asked now and then. When it returns false, the work stops and
+    /// keeps what it has, and the next time goes on from there.
     pub fn update(
         &mut self,
         folders: &[PathBuf],
@@ -127,11 +166,14 @@ impl Shelf {
             .map_err(|e| e.to_string())
     }
 
+    /// The work of `update`, with the errors of the database as they are.
     fn update_inner(
         &mut self,
         folders: &[PathBuf],
         goes_on: &dyn Fn() -> bool,
     ) -> rusqlite::Result<Change> {
+        // `known` holds all pages of the index. Each folder takes its own out
+        // of it, so what is left at the end has no folder any more.
         let mut change = Change::default();
         let before = self.folders()?;
         let mut known: HashMap<String, (i64, i64)> = {
@@ -186,6 +228,9 @@ impl Shelf {
                     change.added += 1;
                 }
             }
+            // Only a folder that was read to its end gets its new time. After a
+            // stop it still counts as behind, so the next time looks at it
+            // again.
             if !stopped {
                 for (id, _) in here.into_values() {
                     forget(&tx, id)?;
@@ -216,13 +261,21 @@ impl Shelf {
         Ok(change)
     }
 
-    /// Give the pages that have none a vector of what they are about, so that
-    /// "my screen goes dark" finds the page on dimming. Returns how many are
-    /// left. The title and the first line are enough for that, and make it a
-    /// minute for a whole system instead of an hour.
+    // ============================================================================
+    // Public API: Meaning
+    // ============================================================================
+
+    /// Gives pages that have none a vector of what they are about, so that "my
+    /// screen goes dark" finds the page on dimming.
+    ///
+    /// `most` is how many pages it does at a time. It returns how many are left.
+    /// The title and the first line are enough for this, and make it a minute for
+    /// a whole system instead of an hour.
     pub fn learn(&mut self, model: &dyn Embedder, most: usize) -> Result<usize, String> {
         let text = |e: rusqlite::Error| e.to_string();
         let same = "SELECT 1 FROM facts WHERE name = 'model' AND value = ?1";
+        // Vectors of two models can not be compared. With another model than
+        // the last time, all of them are made again.
         if !self
             .db
             .prepare(same)
@@ -275,6 +328,10 @@ impl Shelf {
     }
 
     /// The pages that are about the same, nearest first.
+    ///
+    /// Each comes with how near it is, and those that are not nearer than NEAR
+    /// are left out. Returns `None` if there are no vectors yet, or if the
+    /// model fails.
     fn nearest(&self, question: &str, model: &dyn Embedder) -> Option<Vec<(i64, f32)>> {
         let has_some = self
             .db
@@ -299,8 +356,15 @@ impl Shelf {
         Some(all)
     }
 
+    // ============================================================================
+    // Public API: Asking
+    // ============================================================================
+
     /// The pieces that fit the question best, no page more than twice. With
     /// the small model there, a page can also fit by what it is about.
+    ///
+    /// `most` is how many pieces to return. The list is empty if nothing fits
+    /// or the index can not be read.
     pub fn ask(&self, question: &str, model: Option<&dyn Embedder>, most: usize) -> Vec<Found> {
         let words = super::words_of(question);
         let near = model.and_then(|model| self.nearest(question, model));
@@ -309,16 +373,26 @@ impl Shelf {
     }
 
     /// The same, by words alone.
+    ///
+    /// `words` come from `words_of` in `mod.rs`.
     pub fn find(&self, words: &[String], most: usize) -> Vec<Found> {
         self.find_inner(words, &[], most).unwrap_or_default()
     }
 
+    // ============================================================================
+    // Internal Helpers: Finding and Sorting
+    // ============================================================================
+
+    /// The work of `ask` and `find`. `near` holds the pages that fit by
+    /// meaning, and it is empty without the model.
     fn find_inner(
         &self,
         words: &[String],
         near: &[(i64, f32)],
         most: usize,
     ) -> rusqlite::Result<Vec<Found>> {
+        // Each word is put in quotes, so that a sign in it is not read as an
+        // order for the search.
         let quoted: Vec<String> = words
             .iter()
             .map(|word| format!("\"{}\"", word.replace('"', "")))
@@ -329,6 +403,8 @@ impl Shelf {
             false => self.with_words(&quoted.join(" OR "))?,
         };
         // Of two that fit alike, the one written for everyone.
+        // The rating of SQLite is below zero, and lower is better. So a factor
+        // over 1 makes a hit better.
         for hit in &mut hits {
             hit.far *= match hit.kind {
                 Kind::Help => 1.25,
@@ -352,6 +428,8 @@ impl Shelf {
             wanted.iter().filter(|w| there.contains(w)).count() * 2 >= wanted.len()
         };
         let mut found: Vec<Found> = Vec::new();
+        // The pages that were read for this answer. Two pieces of one page need
+        // only one look at the disk.
         let mut open: HashMap<PathBuf, (String, Vec<Part>)> = HashMap::new();
         for hit in hits {
             if found.len() >= most {
@@ -397,10 +475,17 @@ impl Shelf {
 
     /// Two lists into one: what stands high in either comes first, and what
     /// stands in both before that.
+    ///
+    /// It changes `hits`. After it `far` is no longer the rating of SQLite, but
+    /// comes from the places in both lists. `fits` is true for a page that
+    /// stands high in both.
     fn together(&self, hits: &mut Vec<Hit>, near: &[(i64, f32)]) -> rusqlite::Result<()> {
         if near.is_empty() {
             return Ok(());
         }
+        // The first place gives the most, and each one after it a little less.
+        // Only the places count, because the numbers of the two lists can not
+        // be compared.
         let points = |at: usize| 1.0 / (10.0 + at as f64);
         // The place of a page is the place of its best piece.
         let mut by_words: Vec<i64> = Vec::new();
@@ -445,7 +530,11 @@ impl Shelf {
         Ok(())
     }
 
+    /// Returns up to 60 pieces that have the words, best first. `words` is
+    /// written in the language of the search in SQLite.
     fn with_words(&self, words: &str) -> rusqlite::Result<Vec<Hit>> {
+        // The four numbers are the weights of title, about, part and body: a
+        // word in the title counts eight times as much as one in the text.
         let mut rows = self.db.prepare(
             "SELECT pages.path, pages.kind, pieces.nth, bm25(words, 8.0, 5.0, 3.0, 1.0), pages.id
              FROM words JOIN pieces ON pieces.id = words.rowid
@@ -465,6 +554,13 @@ impl Shelf {
         rows.collect()
     }
 }
+
+// ============================================================================
+// Internal Helpers: Pages and Pieces
+// ============================================================================
+
+/// A piece that was found, before its text is read. `nth` is its number in the
+/// page, and the other fields mean the same as in `Found`.
 struct Hit {
     page: i64,
     path: PathBuf,
@@ -474,7 +570,8 @@ struct Hit {
     fits: bool,
 }
 
-/// "Dim the screen: Make it darker to save power."
+/// Returns what the page is about, for the model: "Dim the screen: Make it
+/// darker to save power."
 fn in_a_line(page: &Page) -> String {
     let first = page.parts.first().and_then(|part| part.text.lines().next());
     let about = match page.about.is_empty() {
@@ -484,10 +581,13 @@ fn in_a_line(page: &Page) -> String {
     format!("{}: {about}", page.title)
 }
 
+/// Returns the path as text, as it stands in the database.
 fn key(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+/// Returns when a file or folder was last changed, in milliseconds since 1970.
+/// It is 0 if that can not be read.
 pub(super) fn changed_ms(path: &Path) -> i64 {
     let changed = path.metadata().and_then(|m| m.modified()).ok();
     changed
@@ -495,6 +595,7 @@ pub(super) fn changed_ms(path: &Path) -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
+/// Takes a page with its pieces, words and vector out of the index.
 fn forget(db: &Connection, page: i64) -> rusqlite::Result<()> {
     db.execute(
         "DELETE FROM words WHERE rowid IN (SELECT id FROM pieces WHERE page = ?1)",
@@ -506,6 +607,8 @@ fn forget(db: &Connection, page: i64) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Puts a page into the index, piece by piece. `changed` is the number that
+/// shows later whether it is still the same.
 fn keep(db: &Connection, path: &Path, changed: i64, page: &Page) -> rusqlite::Result<()> {
     db.execute(
         "INSERT INTO pages (path, changed_ms, kind) VALUES (?1, ?2, ?3)",
@@ -517,6 +620,8 @@ fn keep(db: &Connection, path: &Path, changed: i64, page: &Page) -> rusqlite::Re
             "INSERT INTO pieces (page, nth) VALUES (?1, ?2)",
             params![id, nth as i64],
         )?;
+        // The words get the same id as their piece, and that is how the two
+        // tables belong together.
         db.execute(
             "INSERT INTO words (rowid, title, about, part, body) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
@@ -531,8 +636,9 @@ fn keep(db: &Connection, path: &Path, changed: i64, page: &Page) -> rusqlite::Re
     Ok(())
 }
 
-/// A page in pieces of a size that a model can read: along its own titles
-/// first, and a long part between its lines.
+/// Cuts a page in pieces of a size that a model can read: along its own titles
+/// first, and a long part between its lines. A single line is never cut, so a
+/// piece can be longer than PIECE.
 fn pieces_of(page: &Page) -> Vec<Part> {
     let mut all = Vec::new();
     for part in &page.parts {
@@ -559,14 +665,21 @@ fn pieces_of(page: &Page) -> Vec<Part> {
     all
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Returns the source of a small help page.
     fn help(title: &str, text: &str) -> String {
         format!("<page id=\"x\"><title>{title}</title><p>{text}</p></page>")
     }
 
+    /// Pages are found by their words, and after a change on the disk the index
+    /// has the new page and not the old one.
     #[test]
     fn a_page_is_found_read_new_and_forgotten() {
         let dir = tempfile::tempdir().unwrap();
@@ -618,6 +731,8 @@ mod tests {
         assert_eq!(ask(&shelf, "water"), Vec::<String>::new());
     }
 
+    /// When it has to stop in the middle, the index keeps what it has and is
+    /// complete after the next time.
     #[test]
     fn it_stops_when_the_person_comes_back_and_goes_on_later() {
         let dir = tempfile::tempdir().unwrap();
@@ -642,3 +757,5 @@ mod tests {
         assert!(!shelf.is_behind(&folders));
     }
 }
+
+// END OF FILE

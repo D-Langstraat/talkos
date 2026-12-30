@@ -1,12 +1,25 @@
-//! What people call the parts of this window: the line they type in, the
-//! conversation, and the window as a whole. One list, for everything that can
-//! be asked about them.
+// ============================================================================
+// File: talkos-core/src/core/assistant/own_parts.rs
+// Module: Own Parts (of the window)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// What people call the parts of this window: the line they type in, the
+// conversation, and the window as a whole.
+//
+//   - One list, for everything that can be asked about them.
+//   - `put` reads "move the chat bar to the bottom", and `put_own_part` does
+//     it.
+//   - Some names fit two parts. Then the likelier one is taken, and the other
+//     one is offered on a button.
+// ============================================================================
 
 use super::engine::Assistant;
 use super::place::Place;
 use super::reply::Reply;
 use crate::t;
 
+/// The parts of the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Part {
     /// Where someone types.
@@ -16,6 +29,7 @@ pub(super) enum Part {
     Window,
 }
 
+/// The part that a name stands for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Named {
     pub part: Part,
@@ -23,6 +37,7 @@ pub(super) struct Named {
     pub or: Option<Part>,
 }
 
+/// Returns the part for a name that can only mean that one.
 const fn sure(part: Part) -> Named {
     Named { part, or: None }
 }
@@ -43,7 +58,8 @@ const TALK_OR_WINDOW: Named = Named {
     or: Some(Part::Window),
 };
 
-/// Made of a word for what it is for, and one for what it looks like.
+/// A name for the line can be made of two words: one for what it is for, and
+/// one for what it looks like. "Text box" and "search bar" are both the line.
 const FOR_TYPING: &[&str] = &[
     "typing", "type", "input", "text", "entry", "prompt", "command", "message", "question",
     "search", "ask", "writing",
@@ -52,6 +68,8 @@ const LOOKS_LIKE: &[&str] = &[
     "bar", "box", "line", "field", "area", "row", "prompt", "strip",
 ];
 
+/// All other names, looked for from top to bottom. The longer ones stand first
+/// where one is part of another.
 const NAMES: &[(&str, Named)] = &[
     ("where i type", LINE),
     ("where i write", LINE),
@@ -91,8 +109,14 @@ const NAMES: &[(&str, Named)] = &[
     ("chat", TALK_OR_WINDOW),
 ];
 
-/// The part that is named in here, and where its name begins and ends. A name
-/// that says more wins: "the TalkOS chat bar" is about the bar.
+// ============================================================================
+// Public API: Reading the Request
+// ============================================================================
+
+/// Finds the part that is named in these words. Returns it with the place of
+/// its first word and the place after its last one, or None.
+///
+/// A name that says more wins: "the TalkOS chat bar" is about the bar.
 pub(super) fn named_in(words: &[&str]) -> Option<(Named, usize, usize)> {
     for at in 0..words.len() {
         if let Some([what, looks]) = words.get(at..at + 2) {
@@ -108,6 +132,7 @@ pub(super) fn named_in(words: &[&str]) -> Option<(Named, usize, usize)> {
     })
 }
 
+/// A part and where it should go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Put {
     pub what: Named,
@@ -115,11 +140,14 @@ pub(super) struct Put {
     pub side: &'static str,
 }
 
+/// Words that ask for it to go somewhere.
 const MOVES: &[&str] = &[
     "move", "put", "place", "set", "stick", "shift", "pin", "dock", "snap", "drop", "bring",
     "have", "want", "like", "keep", "make", "get", "slide", "push", "send", "flip", "switch",
     "show", "relocate", "should", "be", "go", "sit", "need",
 ];
+/// Words that change nothing about what is meant. With any other word, the
+/// sentence is about something else.
 const SMALL: &[&str] = &[
     "the", "to", "at", "on", "of", "a", "my", "your", "it", "its", "in", "side", "edge", "screen",
     "please", "can", "you", "could", "i", "i'd", "id", "would", "that", "this", "down", "up",
@@ -128,7 +156,8 @@ const SMALL: &[&str] = &[
     "there", "here", "back", "with", "above", "below", "corner", "half", "how", "do",
 ];
 
-/// "Move the TalkOS chat bar to the bottom."
+/// Reads an order like "move the TalkOS chat bar to the bottom". Returns None
+/// for a question, and when not exactly one side is named.
 pub(super) fn put(text: &str) -> Option<Put> {
     let low = text.trim().to_lowercase().replace('\u{2019}', "'");
     let words: Vec<&str> = low
@@ -151,6 +180,7 @@ pub(super) fn put(text: &str) -> Option<Put> {
             _ => None,
         })
         .collect();
+    // This pattern only fits when there is exactly one side.
     let [side] = sides[..] else {
         return None;
     };
@@ -170,8 +200,15 @@ pub(super) fn put(text: &str) -> Option<Put> {
     (moves && !asks && rest.iter().all(known)).then_some(Put { what, side })
 }
 
+// ============================================================================
+// Integration Points
+// ============================================================================
+
 impl Assistant {
-    /// The likelier one is done and named, and the other one is a button.
+    /// Puts a part of the window where the text says, and returns the answer.
+    /// None means that the text is about something else.
+    ///
+    /// The likelier part is moved and named, and the other one is a button.
     /// What is so already can't be what they meant, when there is another.
     pub(super) fn put_own_part(&mut self, text: &str) -> Option<Reply> {
         let put = put(text)?;
@@ -243,10 +280,16 @@ impl Assistant {
     }
 }
 
+// ============================================================================
+// Testing
+// ============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Runs the sentences of a file through `put`. Returns how many there are,
+    /// and a line for each one that is wrong.
     fn right_of(cases: &str) -> (usize, Vec<String>) {
         let cases: Vec<&str> = cases
             .lines()
@@ -268,6 +311,8 @@ mod tests {
         (cases.len(), wrong)
     }
 
+    /// Names from everyday talk lead to the right part and side. All of the
+    /// known ones, and three in four of those that nobody looked at.
     #[test]
     fn its_own_parts_have_everyday_names() {
         let (_, wrong) = right_of(include_str!("../../../tests/people/own_parts.tsv"));
@@ -282,3 +327,5 @@ mod tests {
         );
     }
 }
+
+// END OF FILE
