@@ -183,6 +183,11 @@ export class OwnDesktop {
         return this.on && this._ways.on;
     }
 
+    // Which of the two this button of the mouse opens on the time.
+    opensCalendar(right) {
+        return this._ways.opensCalendar(right);
+    }
+
     // His desktop, the one for the web, and the usual one. Without one for the
     // web, web pages open where everything else does.
     role(name) {

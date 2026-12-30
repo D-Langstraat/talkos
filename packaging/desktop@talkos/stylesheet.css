@@ -136,3 +136,53 @@
     font-size: 13px;
     padding: 5px 11px;
 }
+
+/* The line over whatever is on the screen, and the mark on the taco. */
+.talkos-prompt {
+    background-color: rgba(29, 34, 41, 0.97);
+    border: 1px solid rgba(236, 239, 244, 0.18);
+    border-radius: 18px;
+    color: #eceff4;
+    padding: 10px 14px;
+    spacing: 12px;
+}
+
+.talkos-prompt-entry {
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+    color: #eceff4;
+    font-size: 16px;
+}
+
+.talkos-prompt-files {
+    spacing: 8px;
+}
+
+.talkos-prompt-what {
+    color: rgba(236, 239, 244, 0.72);
+    font-size: 13px;
+    max-width: 190px;
+}
+
+.talkos-mark {
+    border-radius: 99px;
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: bold;
+    min-width: 18px;
+    padding: 1px 4px;
+    text-align: center;
+}
+
+.talkos-mark-works {
+    background-color: #5b8ec9;
+}
+
+.talkos-mark-done {
+    background-color: #3f9c5a;
+}
+
+.talkos-mark-asks {
+    background-color: #d08a1d;
+}

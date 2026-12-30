@@ -24,6 +24,7 @@ import {Arrivals} from './arrivals.js';
 import {Arrow} from './arrow.js';
 import {Desktops} from './desktops.js';
 import {OwnDesktop} from './own.js';
+import {Prompt, Taco} from './taco.js';
 import {ScreenSize} from './size.js';
 
 const SIGTERM = 15;
@@ -181,6 +182,15 @@ export default class TalkosDesktop extends Extension {
         this._placeOurs();
         this._dockMenu();
         this._appIcons();
+        this._prompt = new Prompt({
+            send: what => this._ask(what),
+            says: (key, usual) =>
+                Shell.AppSystem.get_default().lookup_app(OUR_APP)?.get_app_info()?.get_string(key) || usual,
+        });
+        this._taco = new Taco({
+            icons: () => this._ourIcons(),
+            seen: () => !!global.display.focus_window && isOurs(global.display.focus_window),
+        });
         this._takeDrops();
         this._iconsClear();
         this._size = new ScreenSize(this._settings);
@@ -253,6 +263,10 @@ export default class TalkosDesktop extends Extension {
         if (this._waking)
             GLib.source_remove(this._waking);
         this._waking = 0;
+        this._prompt.close();
+        this._prompt = null;
+        this._taco.destroy();
+        this._taco = null;
         if (this._soon)
             GLib.source_remove(this._soon);
         this._soon = 0;
@@ -386,7 +400,7 @@ export default class TalkosDesktop extends Extension {
     // another way, stays as it is.
     _dockMenu() {
         this._injected = new InjectionManager();
-        const paste = run => this._paste(run);
+        const paste = how => this._paste(how);
         this._injected.overrideMethod(PopupMenu.PopupMenu.prototype, 'open', original =>
             function (...args) {
                 try {
@@ -400,23 +414,31 @@ export default class TalkosDesktop extends Extension {
 
     // What was copied goes into the line of our window, which comes here for
     // it. Files count as if they were dropped. Only a press in the menu does
-    // this, and it runs only when that is what was pressed.
-    _paste(run) {
+    // this, and it runs only when that is what was pressed. With 'prompt' it
+    // waits in a line of its own over whatever is on the screen, and so do
+    // files and pictures that are to run: by themselves they say nothing.
+    _paste(how) {
         const clipboard = St.Clipboard.get_default();
         const kind = St.ClipboardType.CLIPBOARD;
         const kinds = clipboard.get_mimetypes(kind);
+        const staysHere = how !== 'paste';
+        const take = files => staysHere ? this._prompt.open({files}) : this._drop(files);
         if (kinds.includes(FILES)) {
             clipboard.get_content(kind, FILES, (_, bytes) => {
                 const names = new TextDecoder().decode(bytes.get_data());
-                this._drop(names.split(/\r?\n/).filter(l => l && !l.startsWith('#')).slice(0, 500));
+                take(names.split(/\r?\n/).filter(l => l && !l.startsWith('#')).slice(0, 500));
             });
             return;
         }
         clipboard.get_text(kind, (_, text) => {
-            if (!text && this._pastePicture())
+            if (!text && this._pastePicture(take))
                 return;
+            if (how === 'prompt') {
+                this._prompt.open({text: text ?? ''});
+                return;
+            }
             const picture = kinds.some(k => k.startsWith('image/'));
-            const what = text ? run ? 'run' : 'paste' : picture ? 'a picture' : 'nothing';
+            const what = text ? how : picture ? 'a picture' : 'nothing';
             const words = [what, text ?? ''].join('\n');
             this._tellTalkos(words, () => {
                 this._openTalkos();
@@ -426,10 +448,28 @@ export default class TalkosDesktop extends Extension {
         });
     }
 
+    // Typed over whatever is on the screen: it goes to our window, wherever
+    // that is, and whoever typed it stays here.
+    _ask({files = [], text = '', words}) {
+        const said = ['ask', files.length, ...files, words.replace(/\s+/g, ' '), text].join('\n');
+        this._tellTalkos(said, () => {
+            const here = global.workspace_manager.get_active_workspace();
+            const window = global.display.focus_window;
+            this._start([]);
+            this._tellSoon(said, 100, () => {
+                here.activate(global.get_current_time());
+                if (window && !window.is_override_redirect() && window.get_workspace() === here)
+                    window.activate(global.get_current_time());
+                else
+                    this._ours()?.minimize();
+            });
+        });
+    }
+
     // A copied picture counts as if a file was dropped. It lies where nothing
     // is written to a disk and only its owner can read, the last few of them,
     // until they log out. False when none is copied.
-    _pastePicture() {
+    _pastePicture(take = files => this._drop(files)) {
         const clipboard = St.Clipboard.get_default();
         const kind = St.ClipboardType.CLIPBOARD;
         const type = PICTURES.find(k => clipboard.get_mimetypes(kind).includes(k));
@@ -456,7 +496,7 @@ export default class TalkosDesktop extends Extension {
                 Gio.FileCreateFlags.PRIVATE, null, (to, wrote) => {
                     try {
                         to.replace_contents_finish(wrote);
-                        this._drop([to.get_uri()]);
+                        take([to.get_uri()]);
                     } catch (e) {
                         logError(e, 'the copied picture was not pasted');
                     }
@@ -466,10 +506,10 @@ export default class TalkosDesktop extends Extension {
     }
 
     // The window is on its way, and listens as soon as it is there.
-    _tellSoon(words, tries) {
+    _tellSoon(words, tries, wasTold = () => {}) {
         GLib.timeout_add_once(GLib.PRIORITY_DEFAULT, 200, () => {
             if (this._settings && tries > 0)
-                this._tellTalkos(words, () => this._tellSoon(words, tries - 1));
+                this._tellTalkos(words, () => this._tellSoon(words, tries - 1, wasTold), wasTold);
         });
     }
 
@@ -489,7 +529,9 @@ export default class TalkosDesktop extends Extension {
                 const lets = this._drag && !(held & Clutter.ModifierType.BUTTON1_MASK);
                 const ours = lets && this._isOverUs(x, y);
                 const drag = this._dragEnds(ours);
-                if (ours)
+                if (ours && this._iconAt(x, y) && !this._settings.get_boolean('drop-goes'))
+                    this._prompt.open({files: drag.files});
+                else if (ours)
                     this._drop(drag.files);
                 return;
             }
@@ -544,12 +586,11 @@ export default class TalkosDesktop extends Extension {
     // An open window gets it at once, and else a new one opens for it.
     _drop(files) {
         this._tellTalkos(['here', ...files].join('\n'), () => this._openTalkos(files));
-        if (this._settings.get_boolean('drop-goes'))
-            this._toFront();
+        this._toFront();
     }
 
     // To the window that is open, by the same way that its program uses.
-    _tellTalkos(words, isntThere = () => {}) {
+    _tellTalkos(words, isntThere = () => {}, wasTold = () => {}) {
         const place = GLib.build_filenamev([GLib.get_user_runtime_dir(), WINDOW]);
         const said = new TextEncoder().encode(words);
         const address = Gio.UnixSocketAddress.new(place);
@@ -564,8 +605,9 @@ export default class TalkosDesktop extends Extension {
             line.output_stream.write_bytes_async(said, GLib.PRIORITY_DEFAULT, null, (to, wrote) => {
                 try {
                     to.write_bytes_finish(wrote);
+                    wasTold();
                 } catch (e) {
-                    logError(e, 'TalkOS was not told about a drag');
+                    logError(e, 'TalkOS was not told');
                 }
                 line.close_async(GLib.PRIORITY_DEFAULT, null, null);
             });
@@ -599,19 +641,19 @@ export default class TalkosDesktop extends Extension {
     }
 
     // Our icon in the dock, or in each of them on several screens.
+    _ourIcons() {
+        return Main.layoutManager.uiGroup.get_children()
+            .filter(dock => dock.get_name() === DOCK_NAME && dock.mapped)
+            .map(dock => dock.dash?.getAppIcons?.().find(icon => icon.app?.get_id() === OUR_APP))
+            .filter(icon => icon?.mapped);
+    }
+
     _iconAt(x, y) {
-        for (const dock of Main.layoutManager.uiGroup.get_children()) {
-            if (dock.get_name() !== DOCK_NAME || !dock.mapped)
-                continue;
-            const ours = dock.dash?.getAppIcons?.().find(icon => icon.app?.get_id() === OUR_APP);
-            if (!ours?.mapped)
-                continue;
+        return this._ourIcons().find(ours => {
             const [left, top] = ours.get_transformed_position();
             const [width, height] = ours.get_transformed_size();
-            if (holds({x: left, y: top, width, height}, x, y))
-                return ours;
-        }
-        return null;
+            return holds({x: left, y: top, width, height}, x, y);
+        }) ?? null;
     }
 
     // -- the screen -------------------------------------------------------
@@ -966,10 +1008,19 @@ export default class TalkosDesktop extends Extension {
         if (!this._clock) {
             // The same clock as the top bar's, with the same settings.
             this._wallClock = new GnomeDesktop.WallClock();
-            this._clock = new St.Button({style_class: 'talkos-clock'});
+            this._clock = new St.Button({
+                style_class: 'talkos-clock',
+                button_mask: St.ButtonMask.ONE | St.ButtonMask.THREE,
+            });
             this._wallClock.bind_property('clock', this._clock, 'label',
                 GObject.BindingFlags.SYNC_CREATE);
-            this._clock.connect('clicked', () => this._quickSettings(this._clock));
+            // The same two as on the time in the bar.
+            this._clock.connect('clicked', (_, which) => {
+                if (this._own.opensCalendar(which === Clutter.BUTTON_SECONDARY))
+                    this._calendarBeside(this._clock);
+                else
+                    this._openSettings();
+            });
             // Behind the windows, like something on the wall.
             Main.layoutManager._backgroundGroup.add_child(this._clock);
             this._placeWhenItGrows(this._clock, () => this._placeClock());
@@ -978,14 +1029,13 @@ export default class TalkosDesktop extends Extension {
         this._placeClock();
     }
 
-    // The network, the sound and the power button, which are in the top bar
-    // otherwise. The menu is GNOME's own and opens beside the clock.
-    _quickSettings(beside) {
-        const menu = Main.panel.statusArea.quickSettings?.menu;
+    // GNOME's own calendar, which hangs on the top bar otherwise.
+    _calendarBeside(beside) {
+        const menu = Main.panel.statusArea.dateMenu?.menu;
         if (!menu)
             return;
         if (!this._barHidden || menu.isOpen) {
-            menu.toggle();
+            menu.isOpen ? menu.close() : menu.open();
             return;
         }
         const home = menu.sourceActor;
@@ -1127,15 +1177,18 @@ export default class TalkosDesktop extends Extension {
         return numbers;
     }
 
-    // Number, app, title, and "hidden" or "".
+    // Number, app, title, and "hidden", "elsewhere" for one on another desktop,
+    // or "".
     Windows(key) {
         this._check(key);
         const tracker = Shell.WindowTracker.get_default();
+        const here = global.workspace_manager.get_active_workspace();
+        const away = window => window.located_on_workspace(here) ? '' : 'elsewhere';
         return this._windows().map(window => [
             window.get_id(),
             tracker.get_window_app(window)?.get_name() ?? '',
             window.get_title() ?? '',
-            window.minimized ? 'hidden' : '',
+            window.minimized ? 'hidden' : away(window),
         ]);
     }
 
@@ -1538,11 +1591,20 @@ export default class TalkosDesktop extends Extension {
                 Main.activateWindow(menu);
             return !!menu;
         }
+        // How far he is with what he was asked, for whoever is elsewhere.
+        if (how.startsWith('taco-')) {
+            this._taco.is(how.slice('taco-'.length));
+            return true;
+        }
         // Something was pasted in his window, and it isn't text.
         if (how === 'picture')
             return this._pastePicture();
         if (how === 'calendar') {
             const {menu} = Main.panel.statusArea.dateMenu ?? {};
+            if (menu && !Main.panel.visible && this._clock?.visible) {
+                this._calendarBeside(this._clock);
+                return true;
+            }
             if (!menu || !Main.panel.visible)
                 return false;
             menu.open();
@@ -1860,8 +1922,9 @@ function ourMenu(menu, paste) {
         return;
     menu.removeAll();
     const name = (key, usual) => info.get_string(key) || usual;
-    menu.addAction(name('X-TalkOS-PasteAndRun', 'Paste and run'), () => paste(true));
-    menu.addAction(name('X-TalkOS-Paste', 'Paste'), () => paste(false));
+    menu.addAction(name('X-TalkOS-PasteAndPrompt', 'Paste and prompt'), () => paste('prompt'));
+    menu.addAction(name('X-TalkOS-PasteAndRun', 'Paste and run'), () => paste('run'));
+    menu.addAction(name('X-TalkOS-Paste', 'Paste'), () => paste('paste'));
     menu.addAction(info.get_action_name('restart'), () => {
         info.launch_action('restart', global.create_app_launch_context(0, -1));
     });

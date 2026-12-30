@@ -1,24 +1,28 @@
 // One bar on every desktop: Ubuntu's own, dressed like TalkOS. The ways to the
 // desktops beside this one stand at its two ends, so they are in the same spot
 // wherever someone is, and they go round: what is left of the first is the
-// last. The time is in the middle and opens the settings.
+// last. The time is in the middle: one button of the mouse opens the calendar on
+// it, the other one the settings.
 //
 // It stays Ubuntu's bar. The icons of other programs, the menus of the system
 // and the way through it by keyboard are as they were, and taking this out
 // leaves nothing of it.
 
 import Clutter from 'gi://Clutter';
-import GLib from 'gi://GLib';
 import St from 'gi://St';
 
 import {InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-// Two clicks within this many milliseconds are one double click, as in every
-// other window. By when they were made, since a busy computer hears them late.
-const twice = () => Clutter.Settings.get_default()?.double_click_time ?? 400;
-
 const COLOR = /^#[0-9a-f]{6}$/i;
+
+// Whether what is being heard right now is the right button of the mouse.
+function byTheRight() {
+    const event = Clutter.get_current_event();
+    const pressed = [Clutter.EventType.BUTTON_PRESS, Clutter.EventType.BUTTON_RELEASE];
+    return !!event && pressed.includes(event.type()) &&
+        event.get_button() === Clutter.BUTTON_SECONDARY;
+}
 
 // Whether dark letters are what can be read on it.
 function isLight(paper) {
@@ -65,16 +69,6 @@ export class Ways {
             one.connect('key-focus-in', () => this._nameIt(one));
             one.connect('key-focus-out', () => this._nameIt(one));
         });
-        // Where the time opens the calendar, the settings are beside the sound.
-        this._gear = new St.Button({
-            style_class: 'panel-button talkos-gear',
-            can_focus: true,
-            visible: false,
-            accessible_name: 'TalkOS',
-            child: new St.Icon({
-                icon_name: 'emblem-system-symbolic', style_class: 'system-status-icon'}),
-        });
-        this._gear.connect('clicked', () => this._openSettings());
         // Another program that comes later would push it out of its corner.
         const {_rightBox: right} = Main.panel;
         right.connectObject('child-added', (_, child) => {
@@ -82,9 +76,9 @@ export class Ways {
                 right.set_child_above_sibling(this._buttons[1], null);
         }, this);
         this._stand();
+        this._hearTheTime();
         settings.connectObject(
             'changed::bar-look', () => this._dress(),
-            'changed::time-opens', () => this._placeGear(),
             'changed::way-color', () => this._color(),
             'changed::way-look', () => {
                 this._stand();
@@ -92,58 +86,9 @@ export class Ways {
             }, this);
     }
 
-    get _opensCalendar() {
-        return this._settings.get_string('time-opens') === 'calendar';
-    }
-
-    _placeGear() {
-        const system = Main.panel.statusArea.quickSettings?.container;
-        const box = system?.get_parent();
-        this._gear.visible = !!(this._ours && box && this._opensCalendar);
-        if (!this._gear.visible)
-            return;
-        this._gear.get_parent()?.remove_child(this._gear);
-        box.insert_child_below(this._gear, system);
-    }
-
-    // One click opens what they chose, and two of them the other one, where
-    // they want that.
-    _pressedTime(menu, usual) {
-        const two = this._settings.get_boolean('time-twice');
-        if (this._opensCalendar) {
-            this._opened = two ? global.get_current_time() : 0;
-            usual.call(menu);
-            return;
-        }
-        if (!two) {
-            this._openSettings();
-            return;
-        }
-        // The settings wait for as long as a second click may come.
-        if (this._soon) {
-            this._notSoon();
-            usual.call(menu);
-            return;
-        }
-        this._soon = GLib.timeout_add(GLib.PRIORITY_DEFAULT, twice(), () => {
-            this._soon = 0;
-            this._openSettings();
-            return GLib.SOURCE_REMOVE;
-        });
-    }
-
-    // An open calendar closes at a second click, whoever hears that one.
-    _closedAgain() {
-        const second = this._opened && global.get_current_time() - this._opened < twice();
-        this._opened = 0;
-        if (second)
-            this._openSettings();
-    }
-
-    _notSoon() {
-        if (this._soon)
-            GLib.source_remove(this._soon);
-        this._soon = 0;
+    // The left button opens the one that was chosen, the right one the other.
+    opensCalendar(right) {
+        return right !== (this._settings.get_string('time-opens') === 'calendar');
     }
 
     // 'names', 'arrows' or 'dots'.
@@ -217,7 +162,7 @@ export class Ways {
         this._takeOver(false);
         this._buttons.forEach(one => one.destroy());
         this._buttons = [];
-        this._gear.destroy();
+        this._leaveTheTime();
     }
 
     // The bar is there on every desktop, and it is ours to dress.
@@ -282,40 +227,43 @@ export class Ways {
         const clock = Main.panel.statusArea.dateMenu;
         if (on) {
             Main.panel.add_style_class_name('talkos-bar');
-            this._injected = new InjectionManager();
-            const ours = this;
-            // The key for the calendar and the messages still opens those.
-            this._injected.overrideMethod(Main.panel, 'toggleCalendar', usual => function () {
-                ours._calendar = true;
-                try {
-                    usual.call(this);
-                } finally {
-                    ours._calendar = false;
-                }
-            });
-            if (clock?.menu) {
-                this._injected.overrideMethod(clock.menu, 'toggle', usual => function () {
-                    if (ours._calendar || this.isOpen)
-                        usual.call(this);
-                    else
-                        ours._pressedTime(this, usual);
-                });
-                clock.menu.connectObject('open-state-changed', (_, open) => {
-                    if (!open)
-                        this._closedAgain();
-                }, this);
-            }
             clock?._clockDisplay?.connectObject('notify::text', () => this._dress(), this);
         } else {
-            this._injected?.clear();
-            this._injected = null;
             clock?._clockDisplay?.disconnectObject(this);
-            clock?.menu?.disconnectObject(this);
-            this._notSoon();
             Main.panel.remove_style_class_name('talkos-bar');
         }
-        this._placeGear();
         this._dress();
+    }
+
+    // Wherever the time stands, in the bar or on the dock.
+    _hearTheTime() {
+        const clock = Main.panel.statusArea.dateMenu;
+        if (!clock?.menu)
+            return;
+        this._injected = new InjectionManager();
+        const ours = this;
+        // The key for the calendar and the messages still opens those.
+        this._injected.overrideMethod(Main.panel, 'toggleCalendar', usual => function () {
+            ours._byKey = true;
+            try {
+                usual.call(this);
+            } finally {
+                ours._byKey = false;
+            }
+        });
+        this._injected.overrideMethod(clock.menu, 'toggle', usual => function () {
+            const settings = !ours._byKey && !ours.opensCalendar(byTheRight());
+            // An open calendar goes away for the settings too.
+            if (!settings || this.isOpen)
+                usual.call(this);
+            if (settings)
+                ours._openSettings();
+        });
+    }
+
+    _leaveTheTime() {
+        this._injected?.clear();
+        this._injected = null;
     }
 
     // The colors of his window: the paper, the letters, and the parts of the

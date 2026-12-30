@@ -166,12 +166,8 @@
         <choice value="settings"/>
         <choice value="calendar"/>
       </choices>
-      <default>'settings'</default>
-      <summary>What a click on the time opens. With the calendar, the settings get a button of their own beside the sound</summary>
-    </key>
-    <key name="time-twice" type="b">
-      <default>false</default>
-      <summary>Two quick clicks on the time open the other one of the two</summary>
+      <default>'calendar'</default>
+      <summary>What a click on the time opens. The right button of the mouse opens the other one</summary>
     </key>
     <key name="dock-before" type="as">
       <default>[]</default>
@@ -182,8 +178,8 @@
       <summary>And in that order, to see whether someone changed it since</summary>
     </key>
     <key name="drop-goes" type="b">
-      <default>true</default>
-      <summary>A file that is let go over the taco brings someone to TalkOS</summary>
+      <default>false</default>
+      <summary>A file that is let go over the taco brings someone to TalkOS, and otherwise a line opens for what to do with it</summary>
     </key>
     <key name="desktop-arrow" type="b">
       <default>true</default>
