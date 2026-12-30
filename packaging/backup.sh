@@ -39,10 +39,17 @@ percent() {
 # The last one that worked stays known.
 fail() {
     local kept
-    kept=$(grep -E '^(done|at|skipped|hidden|missed|names|size)=' "$state" 2>/dev/null)
+    kept=$(grep -E '^(done|at|id|skipped|hidden|missed|names|size)=' "$state" 2>/dev/null)
     say "$(printf '%s\n' "$kept" "failed=$1" | sed '/^$/d')"
     echo "$1" >&2
     exit 1
+}
+
+# What tells one drive from every other, whatever it's called. Nothing for a
+# folder on the network.
+id_of() {
+    [ -n "${TALKOS_DRIVES:-}" ] && { cat "$1/.id" 2>/dev/null; return; }
+    findmnt -nro UUID -T "$1" 2>/dev/null | tail -n 1
 }
 
 # The hardware something is on, also through encryption and the like.
@@ -61,16 +68,42 @@ is_another() {
     [ -z "$its" ] || [ "$mine" != "$its" ]
 }
 
+# What never goes into a backup, and so never comes back out of one either.
+out=(
+    --one-file-system
+    --exclude=/.cache/
+    --exclude=/.local/share/Trash/
+    --exclude=/snap/*/*/.cache/
+    --exclude=/.ollama/models/
+    --exclude=/.thumbnails/
+    --exclude=/.gvfs/
+    # What Paco knows and what was said to him stays on this computer.
+    --exclude=/.local/share/talkos/
+    # Keys open doors, so they stay on this computer too.
+    --exclude=/.ssh/id_*
+    --exclude=/.gnupg/
+    --exclude=/.local/share/keyrings/
+    --exclude=cloud.key --exclude=cloud.key.new
+    --exclude=search.key --exclude=search.key.new
+    # Saved passwords of the browsers, with what opens them.
+    --exclude=logins.json --exclude=logins-backup.json --exclude=key4.db
+    "--exclude=Login Data" "--exclude=Login Data For Account"
+)
+
 drives() {
     local -a all=(/media/"$me"/* /run/media/"$me"/* /mnt/*)
     [ -n "${TALKOS_DRIVES:-}" ] && all=("$TALKOS_DRIVES"/*)
-    local one has
+    local one has last
+    last=$(sed -n 's/^id=//p' "$state" 2>/dev/null)
     for one in "${all[@]}"; do
         [ -d "$one" ] && [ -w "$one" ] || continue
         [ -n "${TALKOS_DRIVES:-}" ] || mountpoint -q "$one" || continue
         is_another "$one" || continue
         has=new
         [ -d "$one/$own/Files" ] && has=has
+        # A folder can have the right name on any drive, so the drive itself
+        # has to be the one that was used the last time.
+        [ "$has" = has ] && [ -n "$last" ] && [ "$(id_of "$one")" = "$last" ] && has=last
         printf 'drive=%s\t%s\t%s\n' "$has" "$(df -Pk "$one" | awk 'NR == 2 { print $4 }')" "$one"
     done
 }
@@ -143,25 +176,6 @@ make() {
     mkdir -p "$files" "$base/Older" "$base/Programs" || fail "I couldn't make a folder on the drive."
     now=$(date '+%Y-%m-%d %H.%M')
     how_to_copy "$drive"
-    local -a out=(
-        --one-file-system
-        --exclude=/.cache/
-        --exclude=/.local/share/Trash/
-        --exclude=/snap/*/*/.cache/
-        --exclude=/.ollama/models/
-        --exclude=/.thumbnails/
-        --exclude=/.gvfs/
-        # What Paco knows and what was said to him stays on this computer.
-        --exclude=/.local/share/talkos/
-        # Keys open doors, so they stay on this computer too.
-        --exclude=/.ssh/id_*
-        --exclude=/.gnupg/
-        --exclude=/.local/share/keyrings/
-        --exclude=cloud.key
-        # Saved passwords of the browsers, with what opens them.
-        --exclude=logins.json --exclude=logins-backup.json --exclude=key4.db
-        "--exclude=Login Data" "--exclude=Login Data For Account"
-    )
     need=$(rsync "${keep[@]}" "${out[@]}" --dry-run --stats "$home/" "$files/" 2>/dev/null |
         sed -nE 's/^Total transferred file size: ([0-9,.]+).*/\1/p' | tr -d ',.')
     need=$((${need:-0} / 1024 + spare))
@@ -210,6 +224,7 @@ make() {
     {
         printf 'done=%s\nskipped=%s\nhidden=%s\nat=%s\n' \
             "$(date -Iseconds)" "$skipped" "$hidden" "$drive"
+        printf 'id=%s\n' "$(id_of "$drive")"
         printf 'size=%s\n' "$(timeout 60 du -sk "$base" 2>/dev/null | cut -f1)"
         [ -z "$missed" ] || head -n 3 <<<"$missed" | sed 's/^/missed=/'
         # Those drives don't take every name.
@@ -226,7 +241,7 @@ bring_back() {
     files=$drive/$own/Files
     [ -n "$(ls -A "$files" 2>/dev/null)" ] || { echo "There is no backup of this computer on that drive." >&2 && exit 1; }
     how_to_copy "$drive"
-    said=$(rsync "${keep[@]}" "${plain[@]}" --ignore-existing --stats "$files/" "$home/" 2>&1)
+    said=$(rsync "${keep[@]}" "${plain[@]}" "${out[@]}" --ignore-existing --stats "$files/" "$home/" 2>&1)
     how=$?
     case $how in
     0 | 23 | 24) ;;

@@ -7,6 +7,7 @@
 use super::engine::{out_of_the_trash, Assistant, Session};
 use crate::core::exec::copies::{self, Targets, Without};
 use crate::core::exec::floor::Reach;
+use crate::core::exec::lexer;
 use crate::core::exec::plan::{quote, Plan};
 use crate::core::exec::safety::{Assessment, Risk};
 use crate::core::exec::unwrap;
@@ -58,6 +59,11 @@ pub(super) struct Before {
     copy: Option<String>,
     /// What goes to the trash, where it can be fetched from again.
     trashed: Vec<PathBuf>,
+    /// What the command names, by its real place. Nothing when that couldn't be
+    /// told.
+    about: Vec<PathBuf>,
+    /// A part of it goes on after the command has come back, with "&".
+    goes_on: bool,
 }
 
 impl Before {
@@ -164,6 +170,8 @@ impl Assistant {
             witness,
             copy,
             trashed,
+            about: files.iter().filter_map(in_place).collect(),
+            goes_on: commands.iter().any(|line| goes_on_behind(line)),
         };
         match self.parts.copies.keep(&targets, self.is_private()) {
             Ok(copy) => Ok(before(copy)),
@@ -194,9 +202,10 @@ impl Assistant {
                 ["mkdir -p -- ", &quote(&folder.to_string_lossy())].concat(),
             );
         }
+        // Nothing is gone yet when it goes on behind, so all of it stays kept.
         let copied = before
             .copy
-            .filter(|name| self.parts.copies.settle(name, moved));
+            .filter(|name| before.goes_on || self.parts.copies.settle(name, moved));
         let lost = traces.as_ref().map_or(&[][..], |t| t.lost.as_slice());
         let in_the_trash = |file: &PathBuf| {
             let whole = before.trashed.iter().find(|one| file.starts_with(one));
@@ -206,7 +215,17 @@ impl Assistant {
         let went = went.filter(|one| in_the_trash(one));
         back.extend(went.map(|one| out_of_the_trash(one)));
         // Each other one that is gone or changed has to be in the copy.
-        let files: Vec<PathBuf> = lost.iter().filter(|f| !in_the_trash(f)).cloned().collect();
+        // Another program can write in the same folder at that time. What it
+        // changed is no reason to give up the way back for this.
+        let somebody_elses = |file: &PathBuf| {
+            let named = before.about.iter().any(|one| file.starts_with(one));
+            !before.about.is_empty() && !named && file.symlink_metadata().is_ok()
+        };
+        let files: Vec<PathBuf> = lost
+            .iter()
+            .filter(|file| !in_the_trash(file) && !somebody_elses(file))
+            .cloned()
+            .collect();
         let lost = !files.is_empty()
             && !copied
                 .as_ref()
@@ -216,6 +235,14 @@ impl Assistant {
         }
         After { traces, back, lost }
     }
+}
+
+/// Whether a part of this line is sent to the background. One that can't be
+/// read may well do so.
+fn goes_on_behind(line: &str) -> bool {
+    lexer::parse(line).map_or(true, |script| {
+        script.commands.iter().any(|one| one.background)
+    })
 }
 
 /// Where the command names the trash, a file is seen to arrive there. It comes
@@ -236,6 +263,16 @@ fn seen_in_the_trash(traces: &mut Traces, trashed: &[PathBuf]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_runs_on_behind_is_seen() {
+        for line in ["rm -r big &", "(rm -r big) & echo ok", "sleep 1 & rm a"] {
+            assert!(goes_on_behind(line), "{line}");
+        }
+        for line in ["rm -r big && echo ok", "rm 'a & b'", "rm a 2>&1"] {
+            assert!(!goes_on_behind(line), "{line}");
+        }
+    }
 
     #[test]
     fn what_went_to_the_trash_isnt_lost() {

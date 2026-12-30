@@ -235,6 +235,23 @@ fn it_says_why_and_still_knows_the_last_one() {
     assert!(!p.look().contains("failed="));
 }
 
+/// A stick of somebody else can have a folder of that name too.
+#[test]
+fn only_the_drive_from_the_last_time_counts() {
+    let p = Pretend::new();
+    p.write("home/note.txt", "mine");
+    p.write("drives/Blue Stick/.id", "77-A");
+    p.run(&["make", &p.drive()]);
+    assert!(p.look().contains("drive=last\t"), "{}", p.look());
+    // The same folder, and another drive.
+    p.write("drives/Blue Stick/.id", "88-B");
+    let look = p.look();
+    assert!(
+        look.contains("drive=has\t") && look.contains("id=77-A"),
+        "{look}"
+    );
+}
+
 /// The one that is running is the one that everybody hears about.
 #[test]
 fn a_second_one_at_the_same_time_says_nothing_about_the_first() {

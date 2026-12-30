@@ -29,7 +29,9 @@ case $1 in
     echo $n > "$ROOT/../clock"
     one=$all/$(date +%Y-%m-%d)_00-00-$n
     mkdir -p "$one/localhost"
-    for part in usr etc home; do cp -a "$ROOT/$part" "$one/localhost/"; done
+    for part in usr etc home boot; do
+        [ ! -e "$ROOT/$part" ] || cp -a "$ROOT/$part" "$one/localhost/"
+    done
     rm -rf "$one"/localhost/home/*/*
     printf '%s\n' '/home/*/**' '/timeshift/*' > "$one/exclude.list"
     echo "{ \"comments\" : \"$4\" }" > "$one/info.json"
@@ -98,6 +100,7 @@ impl Pretend {
             .env("TALKOS_ROOT", self.at("root"))
             .env("TALKOS_STATE", self.at("state"))
             .env("TALKOS_TIMESHIFT", self.at("set"))
+            .env("TALKOS_MOUNTS", self.at("mounts"))
             .output()
             .unwrap()
     }
@@ -251,6 +254,42 @@ fn the_system_goes_back_and_the_home_folders_stay() {
     p.write("root/usr/bin/tool", "newer");
     assert!(p.run(&["go-back"]).status.success());
     assert_eq!(p.read("root/usr/bin/tool"), "newer");
+}
+
+/// A drive for photos that got a place in the system after the snapshot was
+/// made. Going back would have taken everything on it.
+#[test]
+fn a_drive_that_came_later_keeps_all_that_is_on_it() {
+    let p = Pretend::new();
+    p.write("mounts", "/dev/sda2 / ext4 rw 0 0\n");
+    fs::create_dir_all(p.at("root/boot")).unwrap();
+    p.write("root/boot/kernel", "old");
+    assert!(p.run(&["make", "asked"]).status.success());
+    let old = p.snapshots()[0].clone();
+    for folder in ["root/photos/2026", "root/my data [old]", "root/away"] {
+        fs::create_dir_all(p.at(folder)).unwrap();
+    }
+    p.write("root/photos/2026/sea", "blue");
+    p.write("root/my data [old]/letter", "dear");
+    p.write("root/boot/kernel", "newer and broken");
+    p.write("root/boot/extra", "new");
+    let mounts = "/dev/sda2 / ext4 rw 0 0\n/dev/sda1 /boot ext4 rw 0 0\n\
+        /dev/sdb1 /photos ext4 rw 0 0\n/dev/sdc1 /my\\040data\\040[old] ext4 rw 0 0\n";
+    p.write("mounts", mounts);
+    // Known to the system, and just not there.
+    p.write(
+        "root/etc/fstab",
+        "# drives\nUUID=77 /away ext4 nofail 0 2\n",
+    );
+
+    assert!(p.run(&["back", &old]).status.success());
+    assert!(p.run(&["go-back"]).status.success());
+    assert_eq!(p.read("root/photos/2026/sea"), "blue");
+    assert_eq!(p.read("root/my data [old]/letter"), "dear");
+    assert!(p.at("root/away").is_dir());
+    // This one is a drive of its own too, and part of the system.
+    assert_eq!(p.read("root/boot/kernel"), "old");
+    assert!(!p.at("root/boot/extra").exists());
 }
 
 #[test]

@@ -22,6 +22,7 @@ export LC_ALL=C
 state=${TALKOS_STATE:-/var/lib/talkos/snapshots}
 settings=${TALKOS_TIMESHIFT:-/etc/timeshift}
 root=${TALKOS_ROOT:-/}
+mounts=${TALKOS_MOUNTS:-/proc/self/mounts}
 flag=${root%/}/system-update
 # As many of its own as stay before the oldest goes.
 most=3
@@ -242,10 +243,25 @@ go_back() {
         echo "$name missing" > "$state/went"
         exit 1
     fi
+    # Another drive that has a place in here, now or whenever it's there, and
+    # wasn't part of the system when this snapshot was made. All on it stays.
+    local -a others=()
+    local place
+    while read -r place; do
+        place=$(printf '%b' "$place")
+        [ "$place" != / ] || continue
+        case $place in
+        /boot | /usr | /usr/* | /var | /var/* | /opt)
+            [ -z "$(ls -A "$at/$name/localhost$place" 2>/dev/null)" ] || continue
+            ;;
+        esac
+        # What rsync would read as a pattern is meant as it stands here.
+        others+=("--exclude=$(sed 's/[][*?\\]/\\&/g' <<< "$place")/***")
+    done < <(awk '$1 !~ /^#/ && $2 ~ /^\// { print $2 }' "$mounts" "${root%/}/etc/fstab" 2>/dev/null | sort -u)
     # The folder of someone who came later stays, also while it's empty.
     rsync -a --force --delete --delete-before "--filter=protect /home/*" \
         --exclude="$state/***" --exclude=/boot/efi/*** --exclude=/timeshift/*** \
-        --exclude=/home/*/** --exclude=/root/** \
+        --exclude=/home/*/** --exclude=/root/** "${others[@]}" \
         --exclude-from="$at/$name/exclude.list" \
         "$at/$name/localhost/" "$root" > "$state/last.log" 2>&1
     local how=$?

@@ -320,6 +320,8 @@ struct Drive {
     place: PathBuf,
     /// There is a backup of this computer on it.
     has_one: bool,
+    /// And it is the very drive that the last one went to.
+    is_the_last: bool,
     free: u64,
 }
 
@@ -341,6 +343,9 @@ pub(super) struct State {
     drives: Vec<Drive>,
     done: Option<DateTime<Local>>,
     at: Option<PathBuf>,
+    /// What tells that drive from every other one. Drives on the network have
+    /// nothing like it.
+    id: Option<String>,
     /// Files that couldn't be read.
     skipped: usize,
     /// Not in there either: what programs keep for themselves.
@@ -356,19 +361,23 @@ pub(super) struct State {
 }
 
 impl State {
-    /// Each line is "name=value", for a drive "has", KiB and the folder.
+    /// Each line is "name=value", for a drive "has" or "last", KiB and the
+    /// folder.
     fn read(said: &str) -> Self {
         let mut state = Self::default();
         for (name, value) in said.lines().filter_map(|line| line.split_once('=')) {
             match name {
                 "drive" => {
                     let mut parts = value.splitn(3, '\t');
-                    let has_one = parts.next() == Some("has");
+                    let kind = parts.next();
+                    let is_the_last = kind == Some("last");
+                    let has_one = is_the_last || kind == Some("has");
                     let free: u64 = parts.next().and_then(|n| n.parse().ok()).unwrap_or(0);
                     if let Some(place) = parts.next() {
                         state.drives.push(Drive {
                             place: place.into(),
                             has_one,
+                            is_the_last,
                             free: free * 1024,
                         });
                     }
@@ -378,6 +387,7 @@ impl State {
                     state.done = time.map(|t| t.with_timezone(&Local));
                 }
                 "at" => state.at = Some(value.into()),
+                "id" => state.id = Some(value.to_string()).filter(|id| !id.is_empty()),
                 "skipped" => state.skipped = value.parse().unwrap_or(0),
                 "hidden" => state.hidden = value.parse().unwrap_or(0),
                 "missed" => state.missed.push(value.to_string()),
@@ -401,6 +411,7 @@ impl State {
         }
         match self.drives.as_slice() {
             [only] => Some(only),
+            all if self.id.is_some() => all.iter().find(|d| d.is_the_last),
             all => {
                 let mut used = all.iter().filter(|d| d.has_one);
                 used.next().filter(|_| used.next().is_none())
@@ -408,7 +419,13 @@ impl State {
         }
     }
 
+    /// The drive with the backup. When it's known which one that is, no other
+    /// takes its place, whatever lies on it: files brought back from there
+    /// could be anyone's.
     fn with_one(&self) -> Option<&Drive> {
+        if self.id.is_some() {
+            return self.drives.iter().find(|d| d.is_the_last);
+        }
         let last = self.at.as_ref();
         let same = self
             .drives
@@ -1070,6 +1087,23 @@ mod tests {
         assert_eq!((state.skipped, state.failed.as_deref()), (2, Some("a=b")));
         let two = State::read("drive=new\t1\t/media/sam/A\ndrive=new\t1\t/media/sam/B\n");
         assert_eq!(two.pick(None), None);
+        // Another drive with a folder of the same name is another drive.
+        let said = |red: &str, blue: &str| {
+            let drives =
+                format!("drive={red}\t1\t/media/sam/Red\ndrive={blue}\t1\t/media/sam/Blue");
+            State::read(
+                &[
+                    &drives,
+                    "\ndone=2026-12-24T10:00:00+00:00\nid=77-A\nat=/media/sam/Blue\n",
+                ]
+                .concat(),
+            )
+        };
+        let away = said("has", "has");
+        assert!(away.with_one().is_none() && away.pick(None).is_none());
+        let there = said("last", "has");
+        assert_eq!(there.with_one().unwrap().name(), "Red");
+        assert_eq!(there.pick(None).unwrap().name(), "Red");
     }
 
     #[test]
