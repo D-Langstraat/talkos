@@ -103,7 +103,6 @@ const EVERY_WAY: &[&str] = &[
     "zcat",
     "zipgrep",
     "zipinfo",
-    "zstdcat",
 ];
 
 /// The options of one program that only look.
@@ -127,6 +126,14 @@ enum Rest {
 }
 
 const LOOKS: &[Looks] = &[
+    // It takes the options of the program that packs, and some of them write.
+    Looks {
+        names: &["zstdcat"],
+        alone: "cqv",
+        valued: "",
+        long: &["quiet", "verbose", "stdout"],
+        rest: Rest::Anything,
+    },
     Looks {
         names: &["date"],
         alone: "uR",
@@ -1259,6 +1266,53 @@ fn tar(texts: &[&str]) -> bool {
     lists && here
 }
 
+/// Whether the answer of [`only_looks`] rests on having understood a program
+/// that stands in this command, and not on something that can be told without.
+pub fn is_read(name: &str, args: &[Word]) -> bool {
+    match name {
+        // Without these signs and this word awk has no way out at all.
+        "awk" | "gawk" | "mawk" => args
+            .iter()
+            .any(|w| w.text.contains(['>', '|', '@']) || w.text.contains("system")),
+        "sed" => {
+            let texts: Vec<&str> = args.iter().map(|w| w.text.as_str()).collect();
+            script_of(&texts).is_none_or(|script| !script.lines().all(is_one_plain_step))
+        }
+        // It could be the option that sets a variable.
+        "printf" => args.first().is_some_and(|w| w.expands),
+        _ => false,
+    }
+}
+
+/// One step of a sed script that can be read in one way only: lines that are
+/// printed, left out or ended with, or one replacement.
+fn is_one_plain_step(step: &str) -> bool {
+    let step = step.trim();
+    let step = step.trim_start_matches(|c: char| c.is_ascii_digit() || c == ',' || c == '$');
+    let mut chars = step.chars();
+    match (chars.next(), chars.next()) {
+        (None, _) | (Some('p' | 'd' | 'q' | '='), None) => true,
+        (Some('s'), Some(sign)) if "/|,#:!".contains(sign) => {
+            let (mut signs, mut flags) = (0, String::new());
+            while let Some(c) = chars.next() {
+                match c {
+                    // What stands behind it could be the sign, or nothing.
+                    '\\' if chars.next().is_none_or(|c| c == sign) => return false,
+                    '\\' => {}
+                    c if c == sign => signs += 1,
+                    c if signs == 2 => flags.push(c),
+                    _ => {}
+                }
+            }
+            signs == 2
+                && flags
+                    .chars()
+                    .all(|c| "gpI".contains(c) || c.is_ascii_digit())
+        }
+        _ => false,
+    }
+}
+
 /// Numbers, texts and patterns, and nothing that reaches out of the program.
 fn awk(args: &[Word]) -> bool {
     let mut words = args.iter().peekable();
@@ -1388,6 +1442,12 @@ fn only_prints(program: &str) -> bool {
 
 /// Options that only choose what is printed, and a script that only prints.
 fn sed(texts: &[&str]) -> bool {
+    script_of(texts).is_some_and(|script| prints_only(&script))
+}
+
+/// The script that sed is given, all parts of it. `None` when there is an
+/// option that does more than choose what is printed.
+fn script_of(texts: &[&str]) -> Option<String> {
     let mut script = String::new();
     let mut given = false;
     let mut rest: Vec<&str> = Vec::new();
@@ -1408,13 +1468,11 @@ fn sed(texts: &[&str]) -> bool {
                 given = true;
                 add(texts.next().copied().unwrap_or_default());
             }
-            long if long.starts_with("--") => match long.strip_prefix("--expression=") {
-                Some(part) => {
-                    given = true;
-                    add(part);
-                }
-                None => return false,
-            },
+            long if long.starts_with("--") => {
+                let part = long.strip_prefix("--expression=")?;
+                given = true;
+                add(part);
+            }
             short if short.len() > 1 && short.starts_with('-') => {
                 for (at, letter) in short.char_indices().skip(1) {
                     match letter {
@@ -1427,7 +1485,7 @@ fn sed(texts: &[&str]) -> bool {
                             }
                             break;
                         }
-                        _ => return false,
+                        _ => return None,
                     }
                 }
             }
@@ -1437,10 +1495,10 @@ fn sed(texts: &[&str]) -> bool {
     if !given {
         match rest.first() {
             Some(first) => add(first),
-            None => return true,
+            None => return Some(script),
         }
     }
-    prints_only(&script)
+    Some(script)
 }
 
 /// Reads a sed script the way sed does, as far as that goes. `false` for all

@@ -251,7 +251,8 @@ fn place(word: &str, cwd: &Path, home: &Path) -> Option<PathBuf> {
         None => cwd.join(word),
     };
     let text = path.to_string_lossy();
-    if text.contains(['$', '*', '`', '~']) {
+    // Bash can make the name of another file out of these, of one that is there.
+    if text.contains(['$', '*', '`', '~', '?', '[', ']', '{', '}', '\\']) {
         return None;
     }
     let inside = path.strip_prefix(home).ok()?;
@@ -456,6 +457,10 @@ mod tests {
             "curl -o ~/Desktop/x.desktop https://example.com/x",
             "curl -o ~/Desktop/x.sh https://example.com/x",
             "curl -o ~/Desktop/there.jpg https://example.com/x",
+            // Bash makes "there.jpg" of each of these.
+            "curl -o ~/Desktop/ther?.jpg https://example.com/x",
+            "curl -o ~/Desktop/[t]here.jpg https://example.com/x",
+            "curl -o ~/Desktop/{there,other}.jpg https://example.com/x",
             "curl -o /tmp/x.jpg https://example.com/x",
             "curl -o ~/Desktop/../../x.jpg https://example.com/x",
             "curl -O https://example.com/x.jpg",

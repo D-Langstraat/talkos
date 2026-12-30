@@ -961,8 +961,9 @@ mod tests {
             &["open sesame"],
         );
         assert_eq!(asked.len(), 1, "{asked:?}");
-        assert!(asked[0].hidden && asked[0].password);
-        assert_eq!(asked[0].text, "Your password");
+        // Anybody can write these words, so it isn't put as sudo's question.
+        assert!(asked[0].hidden && !asked[0].password);
+        assert!(asked[0].text.contains("\"bash\" asks"), "{asked:?}");
         assert!(out.stdout.contains("right"), "{out:?}");
         assert!(!format!("{out:?}").contains("sesame"), "{out:?}");
     }

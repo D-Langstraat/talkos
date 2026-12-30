@@ -79,6 +79,7 @@ fn read(home: &Path) -> Option<Theirs> {
         .args(["5", "bash", "-ic", &ask])
         .current_dir(home)
         .env("TERM", "dumb")
+        .env_remove(crate::core::keys::IN_THE_ENVIRONMENT)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()

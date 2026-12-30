@@ -19,7 +19,8 @@ use std::os::unix::net::UnixStream;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 /// Where the helper listens.
 pub const SOCKET: &str = "/run/talkos-lock.sock";
@@ -43,6 +44,10 @@ pub struct Folders {
 
 /// The rules are in place in this session.
 static HOLDS: AtomicBool = AtomicBool::new(false);
+/// The folders of the last try, and when that was.
+static LAST: Mutex<Option<(Folders, Instant)>> = Mutex::new(None);
+/// The program behind [`SOCKET`].
+const HELPER: &str = "/usr/lib/talkos/lock";
 
 thread_local! {
     static WHOSE: Cell<For> = const { Cell::new(For::Them) };
@@ -207,9 +212,22 @@ pub fn gets_around(command: &str) -> Option<For> {
     later.then_some(For::ForLater)
 }
 
+/// Starts a little program of ours under the rules for a look: it reads what
+/// it was given, changes nothing and talks to nobody. Without the rules on
+/// this computer it starts as it is.
+pub fn only_a_look(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    let Some(rules) = as_one_of(For::ALook, wanted) else {
+        return;
+    };
+    // SAFETY: only system calls that are allowed between fork and exec.
+    unsafe { command.pre_exec(move || enter(&rules)) };
+}
+
 /// The rules for what is started now, if it gets any.
 pub(super) fn wanted() -> Option<CString> {
-    WHOSE.get().mine().filter(|_| holds())
+    let rules = WHOSE.get().mine()?;
+    (holds() || try_again()).then_some(rules)
 }
 
 /// The same, for a process that goes under them itself. A look takes away its
@@ -238,7 +256,32 @@ pub fn holds() -> bool {
 pub fn set(folders: &Folders) -> std::io::Result<()> {
     let done = ask(folders).and_then(|()| try_them());
     HOLDS.store(done.is_ok(), Ordering::Relaxed);
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    *last = Some((folders.clone(), Instant::now()));
     done
+}
+
+/// Whether this computer has the helper at all. A program that runs from
+/// somewhere else than its package has none, and then nothing is missing.
+pub fn is_installed() -> bool {
+    Path::new(HELPER).exists()
+}
+
+/// The rules didn't go into place the last time, for instance because this
+/// program started before the helper could answer. So a command that would run
+/// without them asks for them once more, and at most every half minute.
+///
+/// Out: whether they hold now.
+fn try_again() -> bool {
+    const PAUSE: Duration = Duration::from_secs(30);
+    if !is_installed() {
+        return false;
+    }
+    let last = LAST.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    match last {
+        Some((folders, tried)) if tried.elapsed() > PAUSE => set(&folders).is_ok(),
+        _ => false,
+    }
 }
 
 /// Whether a program really starts with them. When it doesn't, none would, and

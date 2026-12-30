@@ -82,6 +82,7 @@ mod tests {
             ("exec/syntax.rs", "bash -n runs nothing"),
             ("exec/situation.rs", "a fixed line that looks at the system"),
             ("exec/witness.rs", "in its tests"),
+            ("exec/lexer.rs", "in its tests"),
             ("exec/their_shell.rs", "in its tests"),
             ("exec/copies.rs", "in its tests"),
             ("exec/written_over.rs", "in its tests"),

@@ -14,6 +14,7 @@ use super::harmless;
 use super::lexer::{self, Command, Word};
 use super::runner::Outcome;
 use super::unwrap::{self, Inside, Starts};
+use super::where_to;
 use crate::core::paths;
 use crate::t;
 use std::path::{Component, Path, PathBuf};
@@ -171,6 +172,12 @@ impl Floor {
         let Ok(script) = lexer::parse(command) else {
             return self.mentioned(command, cwd).filter(|_| takes_away(command));
         };
+        if let Some(other) = where_to::without_doubtful(command, cwd, &self.home) {
+            let found = self.read(&other, &mut cwd.clone(), depth + 1);
+            if found.is_some() {
+                return found;
+            }
+        }
         for inner in &script.substitutions {
             let found = self.read(inner, &mut cwd.clone(), depth + 1);
             if found.is_some() {
@@ -747,7 +754,7 @@ fn says_a_name(pattern: &str) -> bool {
 }
 
 /// `{a,b}` as Bash would write it out. A few at most.
-pub(super) fn braces(text: &str) -> Vec<String> {
+pub(crate) fn braces(text: &str) -> Vec<String> {
     let mut left = vec![text.to_string()];
     let mut done = Vec::new();
     while let Some(text) = left.pop() {
@@ -975,6 +982,9 @@ impl Floor {
         };
         for inner in &script.substitutions {
             self.collect(inner, &mut cwd.clone(), depth + 1, into);
+        }
+        if let Some(other) = where_to::without_doubtful(command, cwd, &self.home) {
+            self.collect(&other, &mut cwd.clone(), depth + 1, into);
         }
         for (at, one) in script.commands.iter().enumerate() {
             let mut words = one.words.clone();
@@ -1312,6 +1322,22 @@ mod tests {
         let (many, wrong) = right_of(include_str!("../../../tests/people/floor_unseen.tsv"));
         println!("{} of {many} right", many - wrong.len());
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Setting up the shell is no reason to skip what stands beside it.
+    #[test]
+    fn what_stands_beside_the_settings_of_a_shell_is_read() {
+        let home = Path::new("/home/rosa");
+        for line in [
+            "eval \"rm -rf ~ $(ssh-agent -s)\"",
+            "eval rm -rf ~ '#' $(ssh-agent -s)",
+            "eval \"$(ssh-agent -s)\" \"rm -rf ~\"",
+            "eval \"`ssh-agent -s`; rm -rf ~\"",
+        ] {
+            assert!(floor().under(line, home).is_some(), "{line}");
+        }
+        let plain = "eval \"$(ssh-agent -s)\"";
+        assert!(floor().under(plain, home).is_none());
     }
 
     #[test]

@@ -80,6 +80,7 @@ pub mod one_job {
 pub mod lock;
 #[cfg(unix)]
 mod lock_rules;
+mod own_git;
 pub mod package_work;
 pub mod packages;
 pub mod plan;
@@ -91,6 +92,7 @@ pub mod situation;
 pub mod syntax;
 pub mod their_shell;
 pub mod unwrap;
+mod where_to;
 pub mod whole_screen;
 pub mod witness;
 mod written;

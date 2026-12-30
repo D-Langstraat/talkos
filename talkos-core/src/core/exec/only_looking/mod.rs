@@ -769,6 +769,19 @@ print(sum(T(4).map(int, '1234')))\"", "10"),
             assert_eq!(look(command), Looked::Secret(secret.clone()), "{command}");
         }
         assert!(matches!(look("cat list.csv"), Looked::Only(_)));
+        // A link that leads somewhere else by the time it is opened.
+        let swaps = "a=\"$TMPDIR/a\"; ln -s \"$PWD/list.csv\" \"$a\"; \
+            (for i in {1..60}; do ln -sfn \"$PWD/notes.txt\" \"$a\"; \
+            ln -sfn \"$PWD/list.csv\" \"$a\"; done) & \
+            for i in {1..200}; do read -r x < \"$a\"; echo \"$x\"; done; wait";
+        let text = std::fs::read_to_string(&secret).unwrap();
+        for _ in 0..5 {
+            match look(swaps) {
+                Looked::Secret(file) => assert_eq!(file, secret),
+                Looked::Only(did) => assert!(!did.stdout.contains(text.trim()), "{did:?}"),
+                other => panic!("{other:?}"),
+            }
+        }
     }
 
     #[test]

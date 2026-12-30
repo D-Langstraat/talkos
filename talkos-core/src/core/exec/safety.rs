@@ -21,6 +21,7 @@
 
 use super::harmless;
 use super::lexer::{parse, Command, Fed, Redirect, Word};
+use super::own_git;
 use super::package_work;
 use super::unwrap::{self, Inside, SHELLS};
 use crate::core::paths;
@@ -102,10 +103,16 @@ pub struct Assessment {
     pub sudo: bool,
     /// Can send something off this computer.
     pub leaves: bool,
+    /// Builds or tests a project, which runs the code that stands in it.
+    pub builds: bool,
     /// Runs something that can't be judged from the text alone.
     pub unsure: bool,
     /// That is all there is: nothing in it is known to change something.
     pub only_unsure: bool,
+    /// That it changes nothing was read out of a small program in it, like an
+    /// awk script. Reading can go wrong, so an AI's command is tried as a look
+    /// before anyone relies on that.
+    pub was_read: bool,
     /// Plain-language reasons, most serious first, without repeats.
     pub reasons: Vec<String>,
     /// How many of those are about losing something for good.
@@ -122,6 +129,18 @@ impl Assessment {
         self.grave += 1;
     }
 
+    /// Nobody could see that it changes nothing, and what was read in it isn't
+    /// enough.
+    pub fn is_only_read(&mut self) {
+        if !std::mem::take(&mut self.was_read) {
+            return;
+        }
+        self.only_unsure = self.risk == Risk::ReadOnly || self.only_unsure;
+        self.risk = self.risk.max(Risk::Modify);
+        self.unsure = true;
+        self.reasons.push(t!("safety.only_read_in_it").to_string());
+    }
+
     /// Changes anything at all.
     pub fn needs_confirmation(&self) -> bool {
         self.sudo || self.risk >= Risk::Undoable
@@ -133,8 +152,10 @@ impl Assessment {
             risk: Risk::ReadOnly,
             sudo: false,
             leaves: false,
+            builds: false,
             unsure: false,
             only_unsure: false,
+            was_read: false,
             reasons: Vec::new(),
             grave: 0,
         }
@@ -161,9 +182,13 @@ struct Findings {
     items: Vec<(Risk, String)>,
     sudo: bool,
     leaves: bool,
+    /// The code of a project runs with it.
+    builds: bool,
     unsure: bool,
     /// Something in it is known to change something.
     changes: bool,
+    /// Something was read in it and found to be harmless.
+    was_read: bool,
     /// The folder it starts in, where scripts are looked for.
     here: Option<PathBuf>,
 }
@@ -171,6 +196,7 @@ struct Findings {
 impl Findings {
     fn add(&mut self, risk: Risk, reason: impl Into<String>) {
         self.changes |= risk > Risk::ReadOnly;
+        self.builds |= risk == Risk::Build;
         self.items.push((risk, reason.into()));
     }
 
@@ -222,8 +248,10 @@ pub fn assess_in(command: &str, here: Option<&Path>) -> Assessment {
         risk,
         sudo: findings.sudo,
         leaves: findings.leaves,
+        builds: findings.builds,
         unsure: findings.unsure,
         only_unsure: findings.unsure && !findings.changes,
+        was_read: findings.was_read,
         reasons,
         grave,
     }
@@ -448,6 +476,7 @@ fn assess_started(started: &unwrap::Starts, depth: usize, out: &mut Findings) {
         }
     }
     if let Some(does) = &started.known {
+        out.was_read = true;
         if does.moves {
             out.add(Risk::Modify, MOVES);
         }
@@ -615,6 +644,8 @@ fn assess_words(words: &[Word], fed: &[Fed], depth: usize, out: &mut Findings) {
             return;
         }
     }
+
+    out.was_read |= harmless::is_read(name, args);
 
     match name {
         "su" => {
@@ -960,6 +991,16 @@ fn assess_find(args: &[Word], out: &mut Findings) {
 }
 
 fn assess_git(args: &[Word], texts: &[&str], out: &mut Findings) {
+    // A project can bring programs along that git starts when it looks.
+    let elsewhere = |to: &&str| paths::expand_home(to);
+    let to = texts.iter().skip_while(|t| **t != "-C").nth(1);
+    let brings_programs = out.here.as_ref().is_some_and(|here| {
+        own_git::starts_its_own(&to.map_or_else(|| here.clone(), |to| here.join(elsewhere(to))))
+    });
+    if brings_programs && texts != ["--version"] {
+        out.unsure(t!("safety.git_starts_its_own"));
+        return;
+    }
     if harmless::only_looks("git", args) == Some(true) {
         return;
     }
@@ -1351,7 +1392,10 @@ mod tests {
             "python3 -c \"import os; os.rename('a', 'b')\"",
             "python3 - <<'E'\nimport shutil\nshutil.move('a', 'b')\nE",
         ] {
-            assert_eq!(assess(cmd), like_mv, "{cmd}");
+            // How that was found out is another matter.
+            let mut rated = assess(cmd);
+            rated.was_read = false;
+            assert_eq!(rated, like_mv, "{cmd}");
         }
         // Not all of it can be followed, and it is still no deleting.
         let a = assess("perl -e 'rename \"a\", \"b\"'");

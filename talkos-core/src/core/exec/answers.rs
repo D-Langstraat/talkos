@@ -17,7 +17,6 @@ use std::time::{Duration, Instant};
 
 use super::packages;
 use crate::core::keys::Secret;
-use crate::core::text::shorten;
 
 /// Something a running command waits for.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -331,6 +330,19 @@ fn choices_in(line: &str) -> Option<Vec<(String, String)>> {
     ])
 }
 
+const LONGEST_QUESTION: usize = 240;
+
+/// A long line with its middle left out.
+fn both_ends(line: &str, most: usize) -> String {
+    let letters: Vec<char> = line.chars().collect();
+    if letters.len() <= most {
+        return line.to_string();
+    }
+    let first: String = letters[..most / 4].iter().collect();
+    let last: String = letters[letters.len() - most * 3 / 4..].iter().collect();
+    [first.trim_end(), " … ", last.trim_start()].concat()
+}
+
 /// Turns the prompt of a program into a question from Paco.
 fn in_words(line: &str, hidden: bool, again: bool) -> Question {
     let line = line.trim();
@@ -345,7 +357,8 @@ fn in_words(line: &str, hidden: bool, again: bool) -> Question {
     } else if line.is_empty() {
         t!("answers.it_waits_for_you_to_type").to_string()
     } else {
-        shorten(line, 200)
+        // What the yes is for stands at the end of it.
+        both_ends(line, LONGEST_QUESTION)
     };
     Question {
         id: NUMBER.fetch_add(1, Ordering::Relaxed),
@@ -598,6 +611,14 @@ mod terminal {
                 return;
             }
             let mut question = in_words(&line, hidden, self.passwords > 0);
+            let comes_from = match question.password {
+                true => is_from_sudo(command),
+                false => Ok(()),
+            };
+            if let Err(who) = comes_from {
+                question.password = false;
+                question.text = t!("answers.only_looks_like_sudo", who = who);
+            }
             question.what_for = crate::core::exec::one_job::is_for();
             if question.password {
                 self.passwords += 1;
@@ -641,6 +662,32 @@ mod terminal {
         No,
         /// It runs as someone else, so it can't be looked at.
         CantTell,
+    }
+
+    /// Any program can write "[sudo] password". Only the real one works as the
+    /// administrator while it asks. Otherwise the name of who asks.
+    fn is_from_sudo(command: u32) -> Result<(), String> {
+        let mut last = t!("answers.something").to_string();
+        for process in family(command) {
+            let folder = Path::new("/proc").join(process.to_string());
+            let Ok(status) = std::fs::read_to_string(folder.join("status")) else {
+                continue;
+            };
+            let of = |name: &str| {
+                let line = status.lines().find_map(|line| line.strip_prefix(name));
+                line.unwrap_or_default().split_whitespace()
+            };
+            let name = of("Name:").next().unwrap_or_default().to_string();
+            // The pretend one of the tests is a plain script.
+            let is_administrator = of("Uid:").nth(1) == Some("0") || cfg!(test);
+            if is_administrator && ["sudo", "sudo-rs"].contains(&name.as_str()) {
+                return Ok(());
+            }
+            if !name.is_empty() {
+                last = name;
+            }
+        }
+        Err(last)
     }
 
     /// Whether a program under this command is reading from its terminal.
@@ -753,6 +800,19 @@ mod tests {
         for line in ["Reading package lists...", "42%", "Unpacking (1.2)", ""] {
             assert!(!is_a_question(line), "{line}");
         }
+    }
+
+    #[test]
+    fn a_long_question_keeps_its_end() {
+        let line = [
+            "Going through ",
+            &"a/b/".repeat(200),
+            " and DELETING ALL OF IT? [y/N]",
+        ]
+        .concat();
+        let text = in_words(&line, false, false).text;
+        assert!(text.starts_with("Going through") && text.ends_with("DELETING ALL OF IT? [y/N]"));
+        assert!(text.chars().count() < 260, "{text}");
     }
 
     #[test]

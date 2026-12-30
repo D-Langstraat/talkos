@@ -297,13 +297,25 @@ fn exactly(command: &str, folder: &Path) -> String {
                     && all.iter().all(|words| {
                         let name = words.first().map(super::unwrap::name_of);
                         let files = ["cp", "mv", "ln", "chmod", "chown", "tee", "rsync"];
-                        name.is_some_and(|name| {
+                        // `./apt` is somebody's own program with that name.
+                        let first = words.first().map_or("", |word| word.text.as_str());
+                        let own = first.contains('/') && !safety::in_system_bin(first);
+                        name.filter(|_| !own).is_some_and(|name| {
                             ANYWHERE.contains(&name)
                                 || files.contains(&name) && words[1..].iter().all(whole)
                         })
                     })
             })
     });
+    let marks = scripts_in(command, folder);
+    if !marks.is_empty() {
+        return t!(
+            "always.as_it_is_now",
+            command = command,
+            folder = crate::core::paths::friendly(folder),
+            mark = marks.join(" ")
+        );
+    }
     match anywhere {
         true => command.to_string(),
         false => t!(
@@ -312,6 +324,43 @@ fn exactly(command: &str, folder: &Path) -> String {
             folder = crate::core::paths::friendly(folder)
         ),
     }
+}
+
+/// A short mark for what stands in each file that this command runs. With
+/// something else in it, it is another program. One that can't be read has no
+/// mark that ever fits again.
+fn scripts_in(command: &str, folder: &Path) -> Vec<String> {
+    let Ok(script) = lexer::parse(command) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut add = |name: &str| {
+        let path = folder.join(crate::core::paths::expand_home(name));
+        if !files.contains(&path) {
+            files.push(path);
+        }
+    };
+    for one in &script.commands {
+        for words in super::unwrap::all_inside(&one.words).unwrap_or_default() {
+            if let Some(first) = words.first().map(|word| word.text.as_str()) {
+                if first.contains('/') && !safety::in_system_bin(first) {
+                    add(first);
+                }
+            }
+            for file in super::unwrap::starts(&words, &[]).unwrap_or_default().files {
+                add(&file.text);
+            }
+            // `python3 tidy.py`, and the same with Perl and the others.
+            if let Some(file) = super::unwrap::code_file(&words) {
+                add(&file.text);
+            }
+        }
+    }
+    let mark = |file: &PathBuf| match std::fs::read(file) {
+        Ok(text) => blake3::hash(&text).to_hex()[..12].to_string(),
+        Err(_) => uuid::Uuid::new_v4().simple().to_string()[..12].to_string(),
+    };
+    files.iter().map(mark).collect()
 }
 
 /// What is gone for good is worth a question every time, whoever typed it.
@@ -762,6 +811,43 @@ mod tests {
     /// Made up by a model for four people, and never looked at one by one: a
     /// yes to one of them never lets another run that a person would call
     /// something else.
+    /// The same words, and another program by now.
+    #[test]
+    fn a_yes_to_a_script_is_for_the_script_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+        write("tidy.sh", "echo tidy");
+        write("tidy.py", "print(1)");
+        let place = Spot {
+            folder: dir.path(),
+            home: Path::new(SAM),
+            kept: true,
+        };
+        for command in [
+            "./tidy.sh",
+            "bash tidy.sh",
+            "env bash ./tidy.sh",
+            "python3 tidy.py",
+        ] {
+            write("tidy.sh", "echo tidy");
+            write("tidy.py", "print(1)");
+            let always = Always::at(dir.path().join("always.json"));
+            let all = [command.to_string()];
+            let Some(allowed) = meaning(&all, Author::User, &place) else {
+                continue;
+            };
+            always.add(allowed).unwrap();
+            assert!(always.covers(&all, Author::User, &place), "{command}");
+            write("tidy.sh", "echo something else");
+            write("tidy.py", "print(2)");
+            assert!(!always.covers(&all, Author::User, &place), "{command}");
+        }
+        assert_ne!(
+            exactly("./apt x", Path::new("/a")),
+            exactly("./apt x", Path::new("/b"))
+        );
+    }
+
     #[test]
     fn a_yes_to_one_command_is_no_yes_to_the_next() {
         let all = include_str!("../../../tests/people/always_unseen.tsv");
@@ -808,7 +894,8 @@ mod tests {
         use Author::Paco;
         assert!(covers("git push", Paco, "git push", Paco));
         assert!(!covers("git push", Paco, "git push other", Paco));
-        assert!(covers("./setup.sh", Paco, "./setup.sh", Paco));
+        // One that isn't there to be read has no mark that fits again.
+        assert!(!covers("./setup.sh", Paco, "./setup.sh", Paco));
         assert!(!covers("./setup.sh", Paco, "./other.sh", Paco));
     }
 }

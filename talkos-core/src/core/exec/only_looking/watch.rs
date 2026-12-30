@@ -8,7 +8,7 @@
 use std::ffi::CStr;
 use std::fs::FileType;
 use std::io;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Component, Path, PathBuf};
 
@@ -18,9 +18,12 @@ use super::super::runner::{Looked, MayRead, Reads};
 use super::rules::{FCHMODAT2, FILE_SETATTR, REMOVEXATTRAT, SETXATTRAT};
 
 /// What becomes of one call.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 enum Verdict {
     GoesOn,
+    /// It gets this file, opened here. What its own words lead to could be
+    /// another file by the time the kernel reads them.
+    Gets(OwnedFd, c_int),
     /// It is told that it worked. Only for what nobody will ever see.
     Pretends,
     /// It fails, and that is no loss.
@@ -30,7 +33,7 @@ enum Verdict {
     /// So it does here, at a secret.
     Shuts(PathBuf),
 }
-use Verdict::{Fails, GoesOn, Pretends, Shuts, Stops};
+use Verdict::{Fails, Gets, GoesOn, Pretends, Shuts, Stops};
 
 pub(super) struct Watch<'a> {
     pub listener: OwnedFd,
@@ -109,6 +112,10 @@ impl Watch<'_> {
                 GoesOn => answer.flags = libc::SECCOMP_USER_NOTIF_FLAG_CONTINUE as u32,
                 Pretends => {}
                 Fails(why) => answer.error = -why,
+                Gets(file, how) => match hand_over(fd, asked.id, &file, how) {
+                    Ok(()) => return None,
+                    Err(why) => answer.error = -why,
+                },
                 Stops(what) => return self.unless_gone(asked.id, Looked::StoppedAt(what)),
                 Shuts(file) => return self.unless_gone(asked.id, Looked::Secret(file)),
             }
@@ -213,7 +220,42 @@ impl Watch<'_> {
             let goes = self.is_own(&place) || goes_nowhere(&place) || is_a_pipe(&place);
             return Ok(if goes { GoesOn } else { Stops(shown(&place)) });
         }
-        Ok(self.read(call, &named))
+        // Nothing can be read with one of these. Whatever is opened by way of it
+        // comes here again. The kernel wouldn't hand it over either.
+        let is_only_a_place = flags & libc::O_PATH != 0;
+        Ok(match self.read(call, &named) {
+            GoesOn if call.asks_for_a_file() && !is_only_a_place => {
+                self.opened(call, &named, flags)
+            }
+            verdict => verdict,
+        })
+    }
+
+    /// Opened here, and then looked at once more: a link on the way there can
+    /// be changed at any time.
+    fn opened(&self, call: &Call, named: &Path, flags: c_int) -> Verdict {
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(name) = std::ffi::CString::new(named.as_os_str().as_bytes()) else {
+            return Fails(libc::ENOENT);
+        };
+        // SAFETY: the name ends with a zero, and nobody else has the file yet.
+        let file = unsafe {
+            match libc::open(name.as_ptr(), flags | libc::O_CLOEXEC) {
+                -1 => return Fails(last_error()),
+                file => OwnedFd::from_raw_fd(file),
+            }
+        };
+        let place = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()));
+        let verdict = match place {
+            // A pipe has no place, and it was found by its number.
+            Ok(place) if !place.is_absolute() && is_a_pipe(named) => GoesOn,
+            Ok(place) if place.is_absolute() => self.read(call, &place),
+            _ => Fails(libc::EACCES),
+        };
+        match verdict {
+            GoesOn => Gets(file, flags & libc::O_CLOEXEC),
+            verdict => verdict,
+        }
     }
 
     fn read(&self, call: &Call, named: &Path) -> Verdict {
@@ -291,6 +333,28 @@ impl Watch<'_> {
             false => GoesOn,
         }
     }
+}
+
+/// Puts the file into the hands of who asked, as the answer to that call.
+fn hand_over(watch: c_int, id: u64, file: &OwnedFd, how: c_int) -> Result<(), c_int> {
+    let hands = libc::seccomp_notif_addfd {
+        id,
+        flags: libc::SECCOMP_ADDFD_FLAG_SEND as u32,
+        srcfd: file.as_raw_fd() as u32,
+        newfd: 0,
+        newfd_flags: how as u32,
+    };
+    // SAFETY: the kernel only reads it.
+    match unsafe { libc::ioctl(watch, libc::SECCOMP_IOCTL_NOTIF_ADDFD, &raw const hands) } {
+        -1 => Err(last_error()),
+        _ => Ok(()),
+    }
+}
+
+fn last_error() -> c_int {
+    io::Error::last_os_error()
+        .raw_os_error()
+        .unwrap_or(libc::EACCES)
 }
 
 const HERE: c_int = libc::AT_FDCWD;
@@ -382,11 +446,7 @@ fn is_there(who: pid_t) -> Verdict {
     // SAFETY: plain system call that sends nothing.
     match unsafe { libc::kill(who, 0) } {
         0 => Pretends,
-        _ => Fails(
-            io::Error::last_os_error()
-                .raw_os_error()
-                .unwrap_or(libc::EPERM),
-        ),
+        _ => Fails(last_error()),
     }
 }
 
@@ -479,6 +539,16 @@ fn shown(place: &Path) -> String {
 }
 
 impl Call {
+    /// And not only for where a link leads.
+    fn asks_for_a_file(&self) -> bool {
+        match self.number {
+            libc::SYS_readlinkat => false,
+            #[cfg(target_arch = "x86_64")]
+            libc::SYS_readlink => false,
+            _ => true,
+        }
+    }
+
     fn tells_who_runs(&self) -> bool {
         let is = std::fs::read_to_string(format!("/proc/{}/comm", self.who));
         is.is_ok_and(|is| TELL_WHO_RUNS.contains(&is.trim_end()))

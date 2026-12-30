@@ -56,10 +56,11 @@ pub(super) fn with_written(mut script: Script) -> Script {
             .iter()
             .all(|inside| prints_settings(inside));
     if settings {
+        let inside = &script.substitutions;
         let evals = script
             .commands
             .iter_mut()
-            .filter(|one| one.name() == Some("eval"));
+            .filter(|one| one.name() == Some("eval") && is_only_that(one, inside));
         evals.for_each(|one| one.words = vec![word(":")]);
     }
     // Names that get a line from somewhere else: `read c`.
@@ -202,6 +203,19 @@ fn fill(one: &mut Command, given: &[Word]) {
         }
     }
     one.words = words;
+}
+
+/// Whether this runs what those programs print and nothing beside it. In
+/// `eval "ls $(ssh-agent -s)"` there is an "ls" that Bash runs as well.
+fn is_only_that(one: &Command, inside: &[String]) -> bool {
+    one.words.iter().skip(1).all(|word| {
+        let mut rest = word.text.clone();
+        for each in inside {
+            rest = rest.replace(&["$(", each, ")"].concat(), "");
+            rest = rest.replace(&["`", each, "`"].concat(), "");
+        }
+        rest.trim().is_empty()
+    })
 }
 
 /// `eval "$(ssh-agent -s)"`: programs that print lines for exactly this.

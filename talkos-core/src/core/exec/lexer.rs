@@ -458,6 +458,8 @@ struct Lexer {
 }
 
 struct Awaited {
+    /// Variables are filled in, so lines go together too.
+    joins: bool,
     command: usize,
     text: usize,
     end: String,
@@ -502,7 +504,7 @@ impl Lexer {
     fn run(mut self) -> Result<Script, &'static str> {
         while let Some(c) = self.peek() {
             match c {
-                ' ' | '\t' | '\r' => self.pos += 1,
+                ' ' | '\t' => self.pos += 1,
                 '\\' if self.peek_at(1) == Some('\n') => self.pos += 2,
                 '#' => {
                     while self.peek().is_some_and(|c| c != '\n') {
@@ -529,7 +531,15 @@ impl Lexer {
                 }
                 '&' => {
                     self.pos += 1;
-                    self.current.background = true;
+                    match self.current.is_empty() {
+                        false => self.current.background = true,
+                        // "(a; b) &": what stood in the brackets goes there.
+                        true => {
+                            if let Some(last) = self.script.commands.last_mut() {
+                                last.background = true;
+                            }
+                        }
+                    }
                     self.finish_command(After::Whatever);
                 }
                 '|' => {
@@ -578,10 +588,7 @@ impl Lexer {
         for one in std::mem::take(&mut self.awaited) {
             let mut text = String::new();
             while self.pos < self.chars.len() {
-                let end = self.chars[self.pos..].iter().position(|c| *c == '\n');
-                let end = end.map_or(self.chars.len(), |at| self.pos + at);
-                let line: String = self.chars[self.pos..end].iter().collect();
-                self.pos = (end + 1).min(self.chars.len());
+                let line = self.whole_line(one.joins);
                 let line = match one.without_tabs {
                     true => line.trim_start_matches('\t'),
                     false => &line,
@@ -603,6 +610,23 @@ impl Lexer {
             }
         }
         Ok(())
+    }
+
+    /// One line of a here-document. Where Bash fills in variables, a backslash
+    /// at the end takes the next line along, and the end may be written so.
+    fn whole_line(&mut self, joins: bool) -> String {
+        let mut line = String::new();
+        loop {
+            let end = self.chars[self.pos..].iter().position(|c| *c == '\n');
+            let end = end.map_or(self.chars.len(), |at| self.pos + at);
+            line.extend(&self.chars[self.pos..end]);
+            self.pos = (end + 1).min(self.chars.len());
+            let slashes = line.chars().rev().take_while(|c| *c == '\\').count();
+            if !joins || slashes % 2 == 0 || self.pos >= self.chars.len() {
+                return line;
+            }
+            line.pop();
+        }
     }
 
     /// `$(rm x)` in a here-document runs, as it does between double quotes.
@@ -634,8 +658,12 @@ impl Lexer {
         }
         if self.peek() == Some('&') {
             self.pos += 1;
-            if self.peek().is_some_and(|c| c.is_ascii_digit() || c == '-') {
-                self.pos += 1;
+            // `>&2`, `>&-` and `>&2-` name no file, and `>&2025.txt` does.
+            let rest = self.chars[self.pos..].iter().copied();
+            let word: Vec<char> = rest.take_while(|c| !" \t\n;&|()<>".contains(*c)).collect();
+            let number = word.strip_suffix(&['-']).unwrap_or(&word);
+            if !word.is_empty() && number.iter().all(char::is_ascii_digit) {
+                self.pos += word.len();
                 return Ok(());
             }
         }
@@ -686,6 +714,7 @@ impl Lexer {
                     text: self.current.fed.len(),
                     end: end.text,
                     without_tabs,
+                    joins: !quoted,
                 });
                 self.current.fed.push(Fed {
                     text: String::new(),
@@ -834,7 +863,7 @@ impl Lexer {
         loop {
             let (c, next) = (self.peek().ok_or(CANT)?, self.peek_at(1));
             let sign = match (c, next) {
-                (' ' | '\t' | '\r' | '\n', _) => {
+                (' ' | '\t' | '\n', _) => {
                     self.pos += 1;
                     continue;
                 }
@@ -874,7 +903,7 @@ impl Lexer {
         let mut quoted = false;
         while let Some(c) = self.peek() {
             match c {
-                ' ' | '\t' | '\r' | '\n' | ';' | '&' | '|' | '(' | ')' | '<' | '>' => break,
+                ' ' | '\t' | '\n' | ';' | '&' | '|' | '(' | ')' | '<' | '>' => break,
                 '\\' => {
                     quoted = true;
                     self.pos += 1;
@@ -976,6 +1005,12 @@ impl Lexer {
     /// At `$`: a variable, `${...}`, `$(...)` or a literal dollar sign.
     fn dollar(&mut self, text: &mut String, expands: &mut bool) -> Result<(), &'static str> {
         self.pos += 1;
+        // `h$` and the rest of the name in the next line, which Bash joins.
+        let rest = self.chars[self.pos..].iter();
+        let mut rest = rest.skip_while(|c| c.is_alphanumeric() || **c == '_');
+        if rest.next() == Some(&'\\') && rest.next() == Some(&'\n') {
+            return Err("a name in it goes on in the next line");
+        }
         match self.peek() {
             Some('(') if self.peek_at(1) == Some('(') => {
                 self.arithmetic()?;
@@ -1000,6 +1035,11 @@ impl Lexer {
                 if inner.contains('(') || inner.contains('`') {
                     return Err("it runs a command inside a variable");
                 }
+                // The bracket that was found may be a quoted one.
+                let odd = |quote: char| inner.matches(quote).count() % 2 == 1;
+                if odd('\'') || odd('"') || inner.ends_with("\\}") {
+                    return Err("a bracket isn't closed");
+                }
                 if works_something_out(&inner) {
                     return Err("it works something out inside a variable");
                 }
@@ -1009,7 +1049,14 @@ impl Lexer {
                 *expands = true;
             }
             Some('\'') => return Err("it uses escaped characters"),
-            Some(c) if c.is_alphanumeric() || "_@*#?!$-".contains(c) => {
+            // One letter, and what comes after it is no part of the name.
+            Some(c) if c.is_ascii_digit() || "@*#?!$-".contains(c) => {
+                text.push('$');
+                text.push(c);
+                self.pos += 1;
+                *expands = true;
+            }
+            Some(c) if c.is_alphabetic() || c == '_' => {
                 text.push('$');
                 *expands = true;
             }
@@ -1084,7 +1131,12 @@ impl Lexer {
                 (_, c) if c == close => {
                     depth -= 1;
                     if depth == 0 {
-                        let inner = self.chars[start..self.pos].iter().collect();
+                        let inner: String = self.chars[start..self.pos].iter().collect();
+                        // Bash takes one layer of backslashes off first.
+                        let layers = ["\\`", "\\$", "\\\\"];
+                        if close == '`' && layers.iter().any(|one| inner.contains(one)) {
+                            return Err("it runs a command inside a command");
+                        }
                         self.script.substitutions.push(inner);
                         self.pos += 1;
                         return Ok(());
@@ -1350,6 +1402,108 @@ mod tests {
             parse("bash <<< 'rm x'").unwrap().commands[0].fed[0].text,
             "rm x"
         );
+    }
+
+    /// Whether `h` is among the commands of a text. What can't be read is
+    /// asked about as a whole, and so is a command that nobody knows yet.
+    fn finds_h(text: &str) -> bool {
+        let Ok(script) = parse(text) else {
+            return true;
+        };
+        let is_it = |c: &Command| c.words.first().is_some_and(|w| w.expands || w.text == "h");
+        script.defines_function
+            || script.commands.iter().any(is_it)
+            || script.substitutions.iter().any(|inner| finds_h(inner))
+    }
+
+    /// What this file finds, held against what Bash runs. `h` stands for a
+    /// command that somebody would want to be asked about, and it only makes
+    /// an empty file that says that it ran.
+    #[test]
+    fn nothing_that_bash_runs_is_missed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut count = 0;
+        let mut runs = |text: &str| {
+            count += 1;
+            let ran = dir.path().join(format!("ran {count}"));
+            let _ = std::process::Command::new("/bin/bash")
+                .args(["-c", text])
+                .env_clear()
+                .env("PATH", "/nowhere")
+                .env(
+                    "BASH_FUNC_h%%",
+                    format!("() {{ : > '{}'; }}", ran.display()),
+                )
+                .env("BASH_FUNC_a%%", "() { :; }")
+                .current_dir(dir.path())
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+            ran.exists()
+        };
+        assert!(runs("h") && !runs("a"));
+        const PARTS: &[&str] = &[
+            " h ", " h ", " a ", "h", "a", " ", "\t", "\r", "\n", "\n", ";", "&", "|", "&&", "||",
+            " #", "#", "'", "'", "\"", "\"", "\\", "$", "$$", "$x", "${", "${x:-", "${x#", "}",
+            "{", "{ ", "`", "`", "(", ")", "$(", "((", "))", "<(", "a <<E", "a <<'E'", "a <<-E",
+            "E", "\nE\n", "\\\n", ">&", ">&2", "2>", ">", "<", "&>", "!", "~", "*", "[", "[[",
+            "]]", "x=1", "x=", "if ", "; then ", "; fi", "$'", "$\"", "\u{a0}", "\u{b}", "\u{c}",
+        ];
+        // The same lines each time, and thousands of them.
+        let mut seed = 0x2545_F491_4F6C_DD1D_u64;
+        let mut next = |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as usize % below
+        };
+        let mut missed = Vec::new();
+        for _ in 0..20_000 {
+            let long = 3 + next(9);
+            let text: String = (0..long).map(|_| PARTS[next(PARTS.len())]).collect();
+            // Only what isn't found has to be tried.
+            if text.contains('h') && !finds_h(&text) && runs(&text) {
+                missed.push(text);
+            }
+        }
+        for text in [
+            "a \r# h\nh",
+            "a \r#\\\nh",
+            "a <<E\nx\nE\\\n\nh",
+            "a <<EF\nx\nE\\\nF\nh\nEF",
+            "a `a \\`h\\``",
+            "a $${; h; a }",
+            "a ${x:-\"}\"}; h #\"",
+            "a $$\"\" ; h",
+        ] {
+            if !finds_h(text) && runs(text) {
+                missed.push(text.to_string());
+            }
+        }
+        assert!(missed.is_empty(), "{missed:#?}");
+    }
+
+    #[test]
+    fn a_number_after_an_and_can_be_the_name_of_a_file() {
+        let to = |text: &str| -> Vec<String> {
+            let script = parse(text).unwrap();
+            let all = script.commands.into_iter().flat_map(|c| c.redirects);
+            all.map(|r| r.target.text).collect()
+        };
+        for none in [
+            "a 2>&1",
+            "a >&2",
+            "a >&-",
+            "a 2>&1-",
+            "a 2>&1 | b",
+            "a >&10;b",
+        ] {
+            assert!(to(none).is_empty(), "{none}");
+        }
+        assert_eq!(to("a >&2026-plan.txt"), ["2026-plan.txt"]);
+        assert_eq!(to("a >&2x"), ["2x"]);
+        assert_eq!(to("a >& 7up"), ["7up"]);
     }
 
     #[test]

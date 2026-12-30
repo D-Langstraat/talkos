@@ -18,12 +18,13 @@ use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::floor::{find_parts, Reach};
+use super::floor::{braces, find_parts, Reach};
 use super::harmless;
 use super::lexer::{self, Fed, Script, Word};
 use super::safety::{assess, Risk};
 use super::situation::free_bytes;
 use super::unwrap::{self, Inside};
+use super::where_to;
 use super::written_over;
 use crate::core::paths;
 
@@ -631,6 +632,11 @@ pub fn targets(commands: &[String], cwd: &Path, home: &Path) -> Targets {
     };
     let mut here = cwd.to_path_buf();
     for command in commands {
+        // Where a `cd` may not work, it is about both folders.
+        let other = where_to::without_doubtful(command, &here, home);
+        if let Some(Ok(script)) = other.map(|other| lexer::parse(&other)) {
+            read_into(&script, &mut here.clone(), &mut found);
+        }
         match lexer::parse(command) {
             Ok(script) => read_into(&script, &mut here, &mut found),
             Err(_) => found.sure = false,
@@ -1270,6 +1276,20 @@ impl Targets {
 
 /// The paths a word stands for, or `None` when only Bash can tell.
 fn filled(word: &Word, here: &Path) -> Option<Vec<PathBuf>> {
+    // `{a,b}.txt` is two of them.
+    if word.expands && word.text.contains('{') {
+        let each = braces(&word.text);
+        if each.iter().any(|text| *text != word.text) {
+            let all = each.into_iter().map(|text| {
+                let word = Word {
+                    text,
+                    ..word.clone()
+                };
+                filled(&word, here)
+            });
+            return Some(all.collect::<Option<Vec<_>>>()?.concat());
+        }
+    }
     let at = here.join(paths::expand_home(&word.text));
     if !word.expands
         || !at

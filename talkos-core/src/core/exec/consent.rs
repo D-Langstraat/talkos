@@ -155,6 +155,10 @@ pub fn must_ask(
     if author == Author::User {
         return false;
     }
+    // The code of a project is a program that somebody wrote, like any script.
+    if rating.builds && asking == Asking::Normal && !agreed.covers(command) {
+        return true;
+    }
     if rating.risk <= Risk::Undoable && !rating.sudo {
         return false;
     }
@@ -337,19 +341,20 @@ mod tests {
 
     #[test]
     fn making_something_new_just_happens() {
-        for command in [
-            "mkdir -p a/b",
-            "touch x",
-            "ls -la",
-            "gio trash -- a.txt",
-            "cargo build",
-        ] {
+        for command in ["mkdir -p a/b", "touch x", "ls -la", "gio trash -- a.txt"] {
             assert!(
                 !asks(command, Author::Paco, Asking::Normal, &[]),
                 "{command}"
             );
         }
         assert!(asks("mkdir a", Author::Paco, Asking::More, &[]));
+        // What a project is built with runs its code. One yes in a job is
+        // enough, and whoever types it has said so already.
+        let build = |author, asking, after| asks("cargo build", author, asking, after);
+        assert!(build(Author::Paco, Asking::Normal, &[]));
+        assert!(!build(Author::Paco, Asking::Normal, &["cargo build"]));
+        assert!(!build(Author::Paco, Asking::Less, &[]));
+        assert!(!build(Author::User, Asking::Normal, &[]));
         assert!(asks("sudo mkdir /opt/a", Author::Paco, Asking::Normal, &[]));
     }
 

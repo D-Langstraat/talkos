@@ -208,8 +208,10 @@ impl Plan {
             risk: Risk::ReadOnly,
             sudo: false,
             leaves: false,
+            builds: false,
             unsure: false,
             only_unsure: false,
+            was_read: false,
             reasons: Vec::new(),
             grave: 0,
         };
@@ -220,7 +222,9 @@ impl Plan {
             total.risk = total.risk.max(one.risk);
             total.sudo |= one.sudo;
             total.leaves |= one.leaves;
+            total.builds |= one.builds;
             total.unsure |= one.unsure;
+            total.was_read |= one.was_read;
             // The worst of all of them stay in front.
             for (at, reason) in one.reasons.into_iter().enumerate() {
                 if total.reasons.contains(&reason) {
