@@ -35,6 +35,7 @@ mod computer_name;
 pub mod conversation;
 mod copying;
 mod cut_off;
+mod day_sums;
 pub mod defaults;
 mod desktop_words;
 mod desktops;

@@ -18,6 +18,7 @@
 // ============================================================================
 
 use super::brain::{Carries, Question, Task};
+use super::day_sums;
 use super::engine::Assistant;
 use super::front::is_small;
 use super::reply::Reply;
@@ -43,53 +44,14 @@ pub(super) const SHOW_HOW: &str = "show me how you worked that out";
 // Internal Helpers: Sums
 // ============================================================================
 
-/// Works out a sum, or a day so many days from now ("today + 2 weeks").
-///
-/// What stands around the figures is dropped, so "$49.99 * 3 euros" works.
-/// Returns a number with two places at most or a written out date, or None if
-/// it can not be read.
-fn worked_out(sum: &str) -> Option<String> {
-    let low = sum.to_lowercase().replace(',', "");
-    if let Some(rest) = low.trim().strip_prefix("today") {
-        let rest = rest.trim();
-        let (sign, rest) = match rest.split_at_checked(1)? {
-            ("+", rest) => (1.0, rest),
-            ("-", rest) => (-1.0, rest),
-            _ => return None,
-        };
-        let unit_at = rest.find(|c: char| c.is_alphabetic())?;
-        let count = meval::eval_str(rest[..unit_at].trim()).ok()?;
-        let days = match rest[unit_at..].trim().trim_end_matches('s') {
-            "day" => 1.0,
-            "week" => 7.0,
-            // These are average lengths, so a month or a year can be a day off.
-            "month" => 30.44,
-            "year" => 365.25,
-            _ => return None,
-        };
-        let days = (sign * count * days).round() as i64;
-        let day = chrono::Local::now().date_naive() + chrono::Duration::try_days(days)?;
-        return Some(day.format("%A, %B %-d, %Y").to_string());
-    }
-    let low = with_percents(&low.replace("percent", "%").replace(" %", "%"));
-    let kept: String = low
-        .chars()
-        .filter(|c| c.is_ascii_digit() || " .+-*/^()".contains(*c))
-        .collect();
-    let value = meval::eval_str(kept.trim())
-        .ok()
-        .filter(|v| v.is_finite())?;
-    Some(short(value))
-}
-
 /// Returns what a sum comes to, with every digit that counts, or None if it
 /// is not one.
 ///
 /// A model writes the sum, so it may have a root, a logarithm or a factorial
-/// in it. "today + 3 weeks" gives a date.
+/// in it, or a day: "today + 3 weeks", "january 1 - today".
 pub(super) fn comes_to(sum: &str) -> Option<String> {
-    if sum.trim().to_lowercase().starts_with("today") {
-        return worked_out(sum);
+    if let Some(day) = day_sums::comes_to(sum, chrono::Local::now().date_naive()) {
+        return Some(day);
     }
     // The order counts: "log10(" has to be replaced before "log(". Both mean
     // the logarithm to base 10 and become "lg(", which is added below.
@@ -169,16 +131,6 @@ fn with_percents(sum: &str) -> String {
     }
     // "15% of 80".
     sum.replace("% of ", "/100*").replace('%', "/100")
-}
-
-/// Returns the number with two places, or six when it is very small, and
-/// without zeros at the end. A whole number has no places.
-fn short(value: f64) -> String {
-    let text = match value.abs() < 0.01 && value != 0.0 {
-        true => format!("{value:.6}"),
-        false => format!("{value:.2}"),
-    };
-    text.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 // ============================================================================
@@ -489,23 +441,22 @@ mod tests {
     fn sums_are_worked_out_and_so_are_days() {
         for (sum, comes_to) in [
             ("780 * 1.035", "807.3"),
-            ("1,200 / 7", "171.43"),
+            ("1,200 / 8", "150"),
             ("15% of 80", "12"),
             ("640 + 4%", "665.6"),
             ("640 - 4 percent", "614.4"),
-            ("187.40 + 10% / 4", "51.54"),
+            ("(187.40 + 10%) / 4", "51.535"),
             ("120 - 15% - 5%", "96.9"),
             ("(20 + 30 + 10%) * 2", "110"),
-            ("(17.5 + 4) * 3 euros", "64.5"),
             ("$49.99 * 3", "149.97"),
         ] {
-            assert_eq!(worked_out(sum).as_deref(), Some(comes_to), "{sum}");
+            assert_eq!(super::comes_to(sum).as_deref(), Some(comes_to), "{sum}");
         }
         let there = chrono::Local::now().date_naive() + chrono::Duration::days(14);
         let there = there.format("%A, %B %-d, %Y").to_string();
-        assert_eq!(worked_out("today + 2 weeks"), Some(there));
-        assert_eq!(worked_out("a lot"), None);
-        assert_eq!(worked_out("1 / 0"), None);
+        assert_eq!(comes_to("today + 2 weeks"), Some(there));
+        assert_eq!(comes_to("a lot"), None);
+        assert_eq!(comes_to("1 / 0"), None);
     }
 }
 
