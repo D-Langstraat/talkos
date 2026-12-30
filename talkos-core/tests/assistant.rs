@@ -8706,7 +8706,10 @@ fn an_update_says_hello_once() {
     let memory = MemoryCache::new().unwrap();
     memory.set("version that said hello", "0.1.0").unwrap();
     let told = |s: &mut Setup| {
-        let new = format!("I got an update, this is {}", talkos_core::core::this_version());
+        let new = format!(
+            "I got an update, this is {}",
+            talkos_core::core::this_version()
+        );
         // On top, where it is seen, and in the chat, where it stays.
         assert!(s.assistant.hello().0.contains(&new));
         let all = s.assistant.so_far(20);

@@ -764,6 +764,8 @@ pub struct Assistant {
     /// What was found on the web for the answer that is being written, and
     /// whether nothing was.
     pub(super) on_pages: Vec<super::from_pages::OnAPage>,
+    /// The question is about TalkOS or about him, and no page knows that.
+    pub(super) about_himself: bool,
     pub(super) looked_in_vain: bool,
     /// The updates run, or did a moment ago.
     pub(super) keeps_house: bool,
@@ -960,6 +962,7 @@ impl Assistant {
             page_read: None,
             may_look_up: None,
             on_pages: Vec::new(),
+            about_himself: false,
             looked_in_vain: false,
             keeps_house: false,
             has_seen_the_house: false,
@@ -7714,9 +7717,10 @@ impl Assistant {
             facts.push_str(&abilities::for_prompt(text));
         }
         facts.push_str(&same_name::for_prompt(text).unwrap_or_default());
-        if let Some(About::WithCanon(canon)) = &about {
+        if let Some(About::Known(canon) | About::WithCanon(canon)) = &about {
             facts.push_str(&t!("tools.canon", facts = canon));
         }
+        self.about_himself = about.is_some();
         self.on_pages.clear();
         self.looked_in_vain = false;
         let reply = self.converse(session, text, &facts, progress);

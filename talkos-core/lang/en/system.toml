@@ -1304,7 +1304,7 @@ checks = [
 
 [what_is_a_web_search_key]
 asks = ["what is a web search key", "how do i add a web search key", "what does a web search key do"]
-says = "With a key of your own I can search the whole web, not only Wikipedia. Tavily gives 1,000 searches a month away without a card, and one from Brave works too. In my settings it's under Privacy, Web search: press \"Add a web search key\", and there is a button to the page where you get one. The key stays on this computer. I count the searches and stop before they cost anything. It has nothing to do with the key for the AI in the cloud."
+says = "With a key of your own I can search the whole web, not only Wikipedia. Tavily gives 1,000 searches a month away without a card, and one from Brave works too. In my settings it's under Privacy, Web search: press \"Add a web search key\", and there is a button to the page where you get one. The key stays on this computer. I count the searches and stop before they cost anything. It has nothing to do with the key for the AI in the cloud. {web_key}"
 words = "search web key add whole tavily brave free paste internet online"
 checks = [
     ["talkos-core/src/core/assistant/search_key.rs", "start_searching"],

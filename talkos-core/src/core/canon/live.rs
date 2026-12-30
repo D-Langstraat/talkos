@@ -89,6 +89,13 @@ pub fn fill_in(text: &str, settings: &Settings) -> String {
             "{settings}",
             preferences::names().split(", ").count().to_string(),
         ),
+        (
+            "{web_key}",
+            match crate::core::keys::search_key() {
+                Some((site, _)) => t!("live.a_web_key_is_in", site = site.name()),
+                None => t!("live.no_web_key_is_in").into(),
+            },
+        ),
         ("{version}", crate::core::this_version().into()),
     ];
     values.iter().fold(text.to_string(), |text, (name, value)| {

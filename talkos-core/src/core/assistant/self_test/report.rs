@@ -139,14 +139,16 @@ fn of_the_web(kept: &Kept) -> String {
                 true => t!("self_test.from_nowhere").to_string(),
                 false => turn.from.join(", "),
             };
-            lines.push(format!(
-                "   {}: {verdict} | {} s | {} | {from}",
-                match side {
+            lines.push(t!(
+                "self_test.web_line",
+                who = match side {
                     0 => t!("self_test.bare_one"),
                     _ => "Paco",
                 },
-                seconds(turn.ms),
-                shorten(&says, 400),
+                verdict = verdict,
+                time = seconds(turn.ms),
+                says = shorten(&says, 400),
+                from = from
             ));
         }
         let source = known.source;

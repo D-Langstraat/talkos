@@ -1242,7 +1242,7 @@ impl Assistant {
                 let doubt = match was_sent_back || tools.is_empty() || no_more || stopping() {
                     true => None,
                     false => doubts(&answer.text, &used)
-                        .or_else(|| Self::may_look_again(&answer.text, &used))
+                        .or_else(|| self.may_look_again(&answer.text, &used))
                         .or_else(|| {
                             let alone = used.is_empty();
                             alone

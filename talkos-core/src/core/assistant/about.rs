@@ -318,7 +318,8 @@ pub fn read(
         .find(|start| low.starts_with(&format!("{start} ")));
         let fits = wants.is_none_or(|start| best.question.starts_with(start));
         if best.how && best.covers == telling.len() && fits {
-            return Some(About::Known(fill_in(best.answer, settings)));
+            let whole = in_a_line(best.system, best.question, best.answer, settings);
+            return Some(About::Known(whole));
         }
     }
     let known = telling.len() - unknown;
@@ -364,6 +365,22 @@ mod tests {
             &initialize_paco_canon(),
             &Settings::default(),
         )
+    }
+
+    #[test]
+    fn one_that_fits_is_told_without_its_neighbors() {
+        for question in [
+            "can you search the web if i add a key?",
+            "can u serch the web if i add a key",
+        ] {
+            let about = ask(question).unwrap();
+            assert!(
+                about.is_first("what is a web search key"),
+                "{question}: {about:?}"
+            );
+            let (About::Known(facts) | About::WithCanon(facts)) = about;
+            assert!(!facts.contains("voice"), "{question}: {facts}");
+        }
     }
 
     fn known(question: &str) -> String {

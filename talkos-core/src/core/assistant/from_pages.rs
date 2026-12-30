@@ -25,6 +25,7 @@ use crate::core::web_page::{self, Follow, MOST_BYTES};
 use crate::core::web_search::Hit;
 use crate::t;
 use serde_json::{json, Value};
+use std::cmp::Ordering;
 use std::time::Duration;
 
 pub(super) const LOOK: &str = "look_it_up";
@@ -141,6 +142,112 @@ fn is_secret(word: &str) -> bool {
         || a_file
         || only_numbers && parts.len() == 4
         || digits > 6 && !word.contains(',')
+}
+
+/// "350 million", "18.8M" or "$2,540" as a number and what it counts in.
+fn figures(text: &str) -> Vec<(f64, String)> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let each = words.iter().enumerate().filter_map(|(at, word)| {
+        let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+        let end = word.find(|c: char| !(c.is_ascii_digit() || [',', '.'].contains(&c)));
+        let (number, scale) = word.split_at(end.unwrap_or(word.len()));
+        let number: f64 = number.replace(',', "").parse().ok()?;
+        let next = words.get(at + 1).copied().unwrap_or_default();
+        let next = next
+            .trim_matches(|c: char| !c.is_alphanumeric())
+            .to_lowercase();
+        let counts_in = match (scale.to_lowercase().as_str(), next.as_str()) {
+            ("m", _) | ("", "million") => "million".to_string(),
+            ("b" | "bn", _) | ("", "billion") => "billion".to_string(),
+            ("k", _) | ("", "thousand") => "thousand".to_string(),
+            _ => return None,
+        };
+        Some((number, counts_in))
+    });
+    each.collect()
+}
+
+/// Asked for the most, somebody names one, and another one with more.
+fn isnt_the_most(asked: &str, answer: &str) -> bool {
+    const MOST: &[&str] = &[
+        "most",
+        "top",
+        "biggest",
+        "largest",
+        "highest",
+        "greatest",
+        "bestselling",
+        "best",
+        "number",
+        "leading",
+    ];
+    let asked = asked.to_lowercase();
+    let mut asked = asked.split(|c: char| !c.is_alphanumeric());
+    let all = figures(answer);
+    let Some((first, counts_in)) = all.first() else {
+        return false;
+    };
+    asked.any(|word| MOST.contains(&word))
+        && all
+            .iter()
+            .any(|(more, unit)| unit == counts_in && more > first)
+}
+
+/// A table with its columns in order, for whoever can't sort one while
+/// reading. Three of each are enough.
+fn in_order(text: &str) -> String {
+    let cells = |line: &str| -> Vec<String> {
+        let line = line.trim().trim_matches('|');
+        line.split('|')
+            .map(|cell| cell.trim().to_string())
+            .collect()
+    };
+    let number = |cell: &str| -> Option<f64> {
+        let cell = cell.trim_start_matches(['$', '\u{20ac}', '\u{a3}']);
+        let (bare, times) = match cell.chars().last()? {
+            'K' | 'k' => (&cell[..cell.len() - 1], 1e3),
+            'M' => (&cell[..cell.len() - 1], 1e6),
+            'B' => (&cell[..cell.len() - 1], 1e9),
+            '%' => (&cell[..cell.len() - 1], 1.0),
+            _ => (cell, 1.0),
+        };
+        Some(bare.trim().replace(',', "").parse::<f64>().ok()? * times)
+    };
+    let is_row = |line: &&str| line.matches('|').count() >= 2;
+    let is_a_line = |line: &str| line.chars().all(|c| ['|', '-', ':', ' '].contains(&c));
+    let mut lines = text.lines().skip_while(|line| !is_row(line));
+    let Some(head) = lines.next().map(cells) else {
+        return String::new();
+    };
+    let rows = lines.take_while(is_row).filter(|line| !is_a_line(line));
+    let rows: Vec<Vec<String>> = rows.map(cells).filter(|r| r.len() == head.len()).collect();
+    if rows.len() < 3 {
+        return String::new();
+    }
+    let is_number = |at: usize| rows.iter().all(|row| number(&row[at]).is_some());
+    let Some(name) = (0..head.len()).find(|at| !is_number(*at)) else {
+        return String::new();
+    };
+    let mut says = Vec::new();
+    for at in (name + 1..head.len()).filter(|at| is_number(*at)).take(4) {
+        let mut all: Vec<&Vec<String>> = rows.iter().collect();
+        all.sort_by(|a, b| {
+            number(&b[at])
+                .partial_cmp(&number(&a[at]))
+                .unwrap_or(Ordering::Equal)
+        });
+        let first: Vec<String> = all
+            .iter()
+            .take(3)
+            .map(|row| [row[name].as_str(), " ", &row[at]].concat())
+            .collect();
+        says.push(t!(
+            "from_pages.in_order",
+            column = head[at],
+            first = first.join(", ")
+        ));
+    }
+    says.join("\n")
 }
 
 /// "... set by her in late 2024", where no page has a 2024: small models add a
@@ -395,7 +502,7 @@ impl Assistant {
                 pages: self.read_before(question).into_iter().collect(),
                 // The web was asked and knew nothing. That the encyclopedia
                 // can't be reached either tells nobody anything.
-                trouble: trouble.or(Some(why).filter(|_| !had_nothing)),
+                trouble: trouble.or((!had_nothing).then_some(*why)),
             },
         }
     }
@@ -423,7 +530,7 @@ impl Assistant {
         question: &str,
         searches: &[String],
         room: usize,
-    ) -> Result<Vec<OnAPage>, Reply> {
+    ) -> Result<Vec<OnAPage>, Box<Reply>> {
         let site = self.site();
         let mut titles: Vec<String> = Vec::new();
         let mut each = Vec::new();
@@ -436,7 +543,7 @@ impl Assistant {
             match hits {
                 Ok(hits) => each.push(looked_up::likeliest(&hits, question)),
                 Err(_) if each.iter().any(|hits: &Vec<_>| !hits.is_empty()) => break,
-                Err(trouble) => return Err(self.no_encyclopedia(&trouble)),
+                Err(trouble) => return Err(Box::new(self.no_encyclopedia(&trouble))),
             }
         }
         for place in 0..each.iter().map(Vec::len).max().unwrap_or(0) {
@@ -485,7 +592,7 @@ impl Assistant {
                 break;
             }
             match self.told_by(&question, &brought.pages, progress) {
-                Told::Said(reply) => return reply,
+                Told::Said(reply) => return *reply,
                 Told::NotThere(other) => match other {
                     Some(other) if !last && self.may_go_out(&other, &question) => words = other,
                     _ => break,
@@ -526,7 +633,12 @@ impl Assistant {
             // Nobody is there to read it, so the first page speaks for itself.
             Err(_) => {
                 let own = looked_up::in_its_own_words(&pages[0].text, &carrying(question));
-                return Told::Said(self.with_its_pages(Reply::say(own), question, &pages[..1]));
+                let first = &pages[..1];
+                return Told::Said(Box::new(self.with_its_pages(
+                    Reply::say(own),
+                    question,
+                    first,
+                )));
             }
         };
         if let Some(other) = said.text.trim().strip_prefix("NOTHING") {
@@ -538,7 +650,7 @@ impl Assistant {
             took_ms: said.took_ms,
             ..Reply::say(said.text)
         };
-        Told::Said(self.with_its_pages(reply, question, pages))
+        Told::Said(Box::new(self.with_its_pages(reply, question, pages)))
     }
 
     /// Takes the numbers out of an answer and puts the pages under it.
@@ -634,10 +746,15 @@ impl Assistant {
         }
     }
 
-    /// One look didn't bring it, and nobody tried other words yet.
-    pub(super) fn may_look_again(answer: &str, used: &[Used]) -> Option<&'static str> {
+    /// One look didn't bring it, and nobody tried other words yet. Or the
+    /// first in a row isn't the biggest.
+    pub(super) fn may_look_again(&self, answer: &str, used: &[Used]) -> Option<&'static str> {
         let looks = used.iter().filter(|one| one.name == LOOK).count();
-        (looks == 1 && says_it_isnt_there(answer)).then(|| t!("from_pages.other_words"))
+        if looks == 1 && says_it_isnt_there(answer) {
+            return Some(t!("from_pages.other_words"));
+        }
+        let asked = self.was_read.as_deref().unwrap_or_default();
+        (looks > 0 && isnt_the_most(asked, answer)).then(|| t!("from_pages.not_the_most"))
     }
 
     /// An answer with names or figures in it that came out of nobody's page,
@@ -648,7 +765,7 @@ impl Assistant {
         answer: &str,
         messages: &[LlmChatMessage],
     ) -> Option<&'static str> {
-        if self.settings.web.look_up == LookUp::Never {
+        if self.settings.web.look_up == LookUp::Never || self.about_himself {
             return None;
         }
         // "I couldn't find it", from somebody who never looked.
@@ -664,7 +781,7 @@ impl Assistant {
 }
 
 enum Told {
-    Said(Reply),
+    Said(Box<Reply>),
     /// And what else could be searched for.
     NotThere(Option<String>),
 }
@@ -728,7 +845,11 @@ fn as_read(question: &str, pages: &[OnAPage], from: usize) -> String {
         .map(|(at, page)| {
             let number = (from + at + 1).to_string();
             let head = ["[", &number, "] ", &page.title, " (", &page.host(), ")"].concat();
-            [head, page.text.clone()].join("\n")
+            let order = in_order(&page.text);
+            [head, page.text.clone(), order]
+                .join("\n")
+                .trim_end()
+                .to_string()
         })
         .collect();
     t!(
@@ -753,6 +874,40 @@ mod tests {
         ] {
             assert_eq!(says_it_isnt_there(says), is, "{says}");
         }
+    }
+
+    #[test]
+    fn a_table_comes_with_its_columns_in_order() {
+        let table = "Rank | Harbor | Boats, spring | Boats, 2023\n--- | --- | --- | ---\n\
+                     1 | Oslo | 4.5K | 17.9K\n2 | Visby | 4.4K | 18.8K\n3 | Turku | 3.7K | 18.4K";
+        let says = in_order(table);
+        assert!(says.contains("Oslo 4.5K, Visby 4.4K, Turku 3.7K"), "{says}");
+        assert!(
+            says.contains("Visby 18.8K, Turku 18.4K, Oslo 17.9K"),
+            "{says}"
+        );
+        assert_eq!(in_order("One | two\nand nothing | else"), "");
+        assert_eq!(in_order("No table at all."), "");
+    }
+
+    #[test]
+    fn the_most_has_nobody_above_it() {
+        let asked = "wich harbor has the most boats";
+        for (says, wrong) in [
+            (
+                "Oslo, with 17.9 million. Visby comes second with 18.8 million.",
+                true,
+            ),
+            ("Visby, with 18.8 million, then Oslo with 17.9M.", false),
+            ("Visby, with 18.8 million boats in 2023.", false),
+            ("Visby has 2 million, which is $3 billion.", false),
+        ] {
+            assert_eq!(isnt_the_most(asked, says), wrong, "{says}");
+        }
+        assert!(!isnt_the_most(
+            "how are they doing",
+            "From 2 million to 3 million."
+        ));
     }
 
     #[test]
