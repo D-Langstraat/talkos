@@ -1314,8 +1314,10 @@ impl Assistant {
             .collect();
         // Two at once is noise.
         self.look_up("playerctl -a pause 2>/dev/null");
+        // The one that shows a library is told by a program of its own, also
+        // when it's a single song. Open already, it wouldn't take it otherwise.
         let opens = |all: &mut Self| match targets.len() {
-            1 => all.launch_target(&name, &target),
+            1 if !is_a_library(&app) => all.launch_target(&name, &target),
             _ => all.launch_many(&name, &app, &targets),
         };
         let opened = opens(self);
@@ -1367,9 +1369,21 @@ impl Assistant {
         }
     }
 
+    /// Whether the player is there and does nothing. One that opens for the
+    /// first time of the day on a slow disk gets its time to be there at all.
     fn player_stands_still(&self) -> bool {
-        let says = self.look_up("playerctl -p rhythmbox status 2>&1");
-        ["Stopped", "Paused"].contains(&says.stdout.trim())
+        let started = Instant::now();
+        let patience = Duration::from_secs(25).min(self.patience * 4);
+        loop {
+            let says = self.look_up("playerctl -p rhythmbox status 2>&1");
+            if ["Stopped", "Paused"].contains(&says.stdout.trim()) {
+                return true;
+            }
+            if !says.stdout.starts_with("No ") || started.elapsed() >= patience {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
     }
 
     /// The player's own word for it. It may take a moment to begin.
@@ -1432,11 +1446,11 @@ impl Assistant {
         // now and the others wait behind it.
         if is_a_library(app) {
             let all: Vec<String> = targets.iter().map(|t| quote(t)).collect();
-            let command = format!(
-                "rhythmbox-client --clear-queue --play-uri={} --enqueue {}",
-                all[0],
-                all[1..].join(" ")
-            );
+            let mut command = format!("rhythmbox-client --clear-queue --play-uri={}", all[0]);
+            if all.len() > 1 {
+                command.push_str(" --enqueue ");
+                command.push_str(&all[1..].join(" "));
+            }
             return self.launch_own(name, app, &command);
         }
         if let Some(command) = apps::own_command_for(app, targets) {

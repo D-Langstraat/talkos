@@ -421,8 +421,8 @@ impl Assistant {
             (Some(("application", _)), Some(media::Kind::Video)) => (Some("video/mp4"), true),
             _ => (None, false),
         };
-        Some(kind)
-            .filter(|_| !says_nothing)
+        (!says_nothing)
+            .then_some(kind)
             .and_then(|kind| self.app_for_kind(&kind))
             .or_else(|| self.app_for_kind(like?))
     }

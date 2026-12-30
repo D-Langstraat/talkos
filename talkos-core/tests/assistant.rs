@@ -10064,6 +10064,40 @@ fn a_song_with_nothing_in_it_is_left_out() {
     );
 }
 
+/// "Play my music" is all of it, the third time too. One song goes to a player
+/// that is open already in the way that it takes it.
+#[test]
+fn all_of_the_music_is_all_of_it_each_time() {
+    let mut s = setup(&[]);
+    a_small_shelf(&mut s);
+    s.write(
+        ".apps/rhythmbox.desktop",
+        "[Desktop Entry]\nName=Rhythmbox\nExec=rhythmbox %U\n",
+    );
+    s.write(".apps.tsv", "Rhythmbox=AudioVideo\n");
+    s.write(".player", "rhythmbox");
+    s.restart();
+    let songs = |s: &mut Setup, ask: &str| {
+        let before = s.pretended().len();
+        let reply = s.order(ask);
+        let ran = s.pretended()[before..].join("\n");
+        assert!(ran.contains("--play-uri"), "{ask}: {reply:?}\n{ran}");
+        let mut all: Vec<&str> = ran
+            .split('\'')
+            .filter(|part| part.contains("/Music/"))
+            .collect();
+        all.sort_unstable();
+        all.dedup();
+        all.len()
+    };
+    let first = songs(&mut s, "play my music");
+    assert!(first > 2, "{first}");
+    for _ in 0..3 {
+        assert_eq!(songs(&mut s, "play my music"), first);
+    }
+    assert_eq!(songs(&mut s, "play a random song"), 1);
+}
+
 /// An order to play is an order for music: what was paused goes on, and with
 /// nothing there it is theirs that begins.
 #[test]

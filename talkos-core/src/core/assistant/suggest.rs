@@ -488,22 +488,24 @@ impl Assistant {
                 false => t!("suggest.none_of_theirs_here", what = what, of = any.of),
             }));
         }
-        let fresh = there
-            .iter()
-            .any(|i| !self.suggested.items.contains(&i.path));
-        match fresh {
-            true => there.retain(|i| !self.suggested.items.contains(&i.path)),
-            false => {
-                // Not the last one twice in a row.
-                let last = self.suggested.items.pop();
-                self.suggested.items.clear();
-                if there.len() > 1 {
-                    there.retain(|i| Some(&i.path) != last.as_ref());
-                }
-            }
-        }
         there.shuffle(&mut rand::thread_rng());
+        // Those that haven't had their turn come first, and the last one not
+        // twice in a row. Whoever wants many gets the others behind them.
         let count = any.count.unwrap_or(AT_ONCE).min(AT_ONCE);
+        let had = |i: &Item| {
+            self.suggested
+                .items
+                .iter()
+                .rposition(|path| *path == i.path)
+        };
+        let fresh = there.iter().filter(|i| had(i).is_none()).count();
+        there.sort_by_key(had);
+        if fresh == 0 {
+            self.suggested.items.clear();
+            there.truncate(count.max(there.len().saturating_sub(1)).max(1));
+        } else if count <= fresh {
+            there.truncate(fresh);
+        }
         if !any.like.is_empty() && count == 1 {
             there.truncate(LIST);
             let wish = Wish {
