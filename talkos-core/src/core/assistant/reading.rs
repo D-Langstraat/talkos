@@ -130,6 +130,7 @@ pub(super) fn of(text: &str) -> Option<Reading> {
         false one_color::understand(bare);
         false dress::understand(bare);
         false copying::newest_on_top(bare);
+        false super::players::on_the_line(bare);
         false own_parts::put(bare);
         false pieces::understand(bare);
         false browser::understand(text);

@@ -3,6 +3,7 @@
 use super::*;
 use talkos_core::testing::FakeServer;
 
+mod goes_on;
 mod pages;
 mod pictures;
 mod whole;
@@ -133,6 +134,8 @@ fn not_knowing_makes_it_look_and_nothing_found_is_said_shortly() {
     let all = [
         "I don't know who they are.".to_string(),
         looks("What is the florbleworm?"),
+        "I couldn't find a good answer.".into(),
+        looks("florbleworm animal or plant"),
         "I couldn't find a good answer.".into(),
     ];
     let reply = s.by_tools("what is a florbleworm", &all);
@@ -312,7 +315,11 @@ fn a_year_that_they_never_said_doesnt_go_out() {
         server.requests().into_iter().map(|r| r.line).collect()
     };
     // Where they said when, it is counted from today.
-    let asks = [looks("Pale Kites best album of 2019"), "Low Wind.".into()];
+    let asks = [
+        looks("Pale Kites best album of 2019"),
+        looks("Pale Kites best album of last year"),
+        "Low Wind.".into(),
+    ];
     let reply = s.by_tools("best album of the pale kites last yr", &asks);
     assert_eq!(from(&reply), ["Pale Kites"], "{reply:?}");
     // Where nothing says when, the model writes it once more.
