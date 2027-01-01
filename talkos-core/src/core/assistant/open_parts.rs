@@ -853,7 +853,7 @@ impl Assistant {
         Some(reply)
     }
 
-    fn usual_browser(&self, installed: &[App]) -> Option<App> {
+    pub(super) fn usual_browser(&self, installed: &[App]) -> Option<App> {
         let usual = self.look_up("xdg-settings get default-web-browser").stdout;
         let id = usual.trim().trim_end_matches(".desktop");
         installed

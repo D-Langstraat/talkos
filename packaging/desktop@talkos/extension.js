@@ -195,7 +195,8 @@ export default class TalkosDesktop extends Extension {
         this._iconsClear();
         this._size = new ScreenSize(this._settings);
         this._arrivals = new Arrivals((window, desktop, how) => {
-            const there = this._desktops.at(desktop);
+            const asked = this._desktops.at(desktop);
+            const there = asked < 0 ? asked : this._own.placeFor(window, asked);
             if (there >= 0)
                 window.change_workspace_by_index(there, false);
             // Bringing up what is elsewhere would take them along.
@@ -1170,6 +1171,9 @@ export default class TalkosDesktop extends Extension {
         if (!Number.isInteger(there) || there < 0)
             return [this._desktops.number(was), 0, this._desktops.number(here)];
         there = Math.min(there, last);
+        // A browser stays where it is when it would go on Paco's own desktop.
+        if (this._own.placeFor(window, there) !== there)
+            there = was;
         const numbers = [was, there, here].map(at => this._desktops.number(at));
         window.change_workspace_by_index(there, false);
         if (there === here)

@@ -191,6 +191,9 @@ pub(super) struct Found {
     pub(super) for_the_window: ForTheWindow,
     /// Nothing was done, and the facts say why, word for word.
     pub(super) nothing_done: bool,
+    /// `asks` is no question but the whole answer, which the AI may not put in
+    /// other words.
+    pub(super) word_for_word: bool,
 }
 
 /// What an answer has besides its words. Whoever answers can't say it again, so
@@ -274,6 +277,15 @@ impl Found {
     pub(super) fn asks(reply: Reply) -> Self {
         Self {
             asks: Some(Box::new(reply)),
+            ..Self::default()
+        }
+    }
+
+    /// An answer that they get as it stands here.
+    pub(super) fn word_for_word(reply: Reply) -> Self {
+        Self {
+            asks: Some(Box::new(reply)),
+            word_for_word: true,
             ..Self::default()
         }
     }
@@ -1615,12 +1627,26 @@ impl Assistant {
                 let mut read = Vec::new();
                 let result = match ran {
                     Ok(Found {
-                        asks: Some(asks), ..
+                        asks: Some(asks),
+                        word_for_word,
+                        ..
                     }) => {
                         self.open_job = None;
+                        let result = match word_for_word {
+                            true => asks.text.clone(),
+                            false => t!("tools.waits_for_them").to_string(),
+                        };
+                        if word_for_word {
+                            used.push(Used {
+                                name: call.name.clone(),
+                                input: call.input.clone(),
+                                result: result.clone(),
+                                went_well: asks.ok,
+                                pages: Vec::new(),
+                            });
+                        }
                         if here {
-                            let waits = t!("tools.waits_for_them");
-                            messages.push(LlmChatMessage::result(call.clone(), waits));
+                            messages.push(LlmChatMessage::result(call.clone(), result));
                             self.keep_as_read(&messages[begins..], "");
                         }
                         // What it found until here is there again after a yes.

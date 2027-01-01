@@ -114,6 +114,14 @@ fn is_this_one(said: &str) -> bool {
     .contains(&low.as_str())
 }
 
+/// Whether the answer says that a browser doesn't go on Paco's desktop. They
+/// get that sentence as it is.
+fn says_why_it_stays(reply: &Reply) -> bool {
+    reply
+        .text
+        .ends_with(&t!("own_desktop.not_on_mine", browser = ""))
+}
+
 /// Whether an order in words is one of the things of this folder. Minimizing,
 /// two side by side and closing a desktop have no blank here.
 pub(super) fn is_its(order: &str) -> bool {
@@ -324,6 +332,9 @@ impl Assistant {
             what: What::Window,
         };
         let reply = self.send_window(&wish);
+        if says_why_it_stays(&reply) {
+            return Ok(Found::word_for_word(reply));
+        }
         if let Some(what) = window.filter(|_| !reply.ok) {
             if self.named(&self.windows(), &what).is_empty() {
                 return Err(blanks::not_there(&what, &self.names_of_open()));
@@ -355,6 +366,7 @@ impl Assistant {
             Err(instead) => *instead,
         };
         match goes {
+            _ if says_why_it_stays(&reply) => Ok(Found::word_for_word(reply)),
             true => self.hands_on(session, reply),
             false => self.with_undo_below(session, reply),
         }

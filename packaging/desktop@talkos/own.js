@@ -195,6 +195,16 @@ export class OwnDesktop {
             (name === 'web' ? this._desktops.withRole('work') : null);
     }
 
+    // The number of the place where a window may really go. A browser never goes
+    // on his desktop: for that one it gets its own, or the usual one.
+    placeFor(window, there) {
+        const paco = this.on ? this._desktops.withRole('paco') : null;
+        if (!paco || there !== paco.index() ||
+            !isBrowser(Shell.WindowTracker.get_default().get_window_app(window)))
+            return there;
+        return this.role('web')?.index() ?? there;
+    }
+
     // -- one way or the other ----------------------------------------------
 
     _apply() {

@@ -12,13 +12,18 @@
 //     are.
 //   - Two halves: `understand` only reads the sentence, `send_window` does it
 //     through the TalkOS extension.
+//   - A browser never goes on Paco's own desktop. It has one for itself there,
+//     so it stays where it is and the answer says why.
 //   - Not here: going to a workspace oneself. A sentence that asks for that is
 //     left alone.
 // ============================================================================
 
+use super::browser::is_browser;
 use super::engine::Assistant;
 use super::reply::Reply;
+use super::so_now::Desktop;
 use super::windows::{call, Window};
+use crate::core::desktop::apps::App;
 use crate::core::exec::plan::quote;
 use crate::t;
 
@@ -330,6 +335,9 @@ impl Assistant {
             });
         };
         let (id, name) = (window.id, window.app.clone());
+        if let Some(says) = self.stays_off_his(&name, |now| lands_on(now, id, wish)) {
+            return Reply::sorry(says);
+        }
         let to = match &wish.to {
             To::Number(n) if wish.a_screen => format!("screen {n}"),
             To::Number(n) => n.to_string(),
@@ -379,6 +387,48 @@ impl Assistant {
             ),
             false => reply,
         }
+    }
+}
+
+/// Returns the number of the desktop that a window would go to, counted from
+/// where it is, or None for a monitor and for one that isn't there.
+fn lands_on(now: &Desktop, id: u64, wish: &Wish) -> Option<u32> {
+    if wish.a_screen && now.has_more_screens() {
+        return None;
+    }
+    let at = |number: u32| now.spaces.iter().position(|space| space.number == number);
+    let is_on = now.windows.iter().find(|one| one.id == id)?.desktop;
+    let (is_at, here) = (at(is_on)?, at(now.here)?);
+    let there = match wish.to {
+        To::Number(number) => return Some(number),
+        To::New => return None,
+        To::Here => here,
+        To::Next => is_at + 1,
+        To::Previous => is_at.checked_sub(1)?,
+        // The same as in extension.js.
+        To::Other if is_at != here => here,
+        To::Other if is_at > 0 => is_at - 1,
+        To::Other => is_at + 1,
+    };
+    now.spaces.get(there).map(|space| space.number)
+}
+
+impl Assistant {
+    /// Returns what Paco says when the program called `app` is a browser and is
+    /// to go on his own desktop. None when it may go there, also where he has no
+    /// desktop of his own.
+    pub(super) fn stays_off_his(
+        &self,
+        app: &str,
+        to: impl Fn(&Desktop) -> Option<u32>,
+    ) -> Option<String> {
+        let installed = (self.parts.apps)();
+        let is_it = |one: &&App| one.name.eq_ignore_ascii_case(app);
+        installed.iter().find(is_it).filter(|one| is_browser(one))?;
+        let now = self.desktop_now().filter(|now| now.own)?;
+        let number = to(&now)?;
+        let space = now.spaces.iter().find(|space| space.number == number)?;
+        (space.role == "paco").then(|| t!("own_desktop.not_on_mine", browser = app))
     }
 }
 

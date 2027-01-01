@@ -76,6 +76,13 @@ pub(super) struct Open {
     front: bool,
 }
 
+impl Desktop {
+    /// Whether there is another monitor, so that "screen 2" can be a real one.
+    pub(super) fn has_more_screens(&self) -> bool {
+        self.screens.len() > 1
+    }
+}
+
 /// Reads the answer of `gdbus call`, which looks like `('{"desktops":2}',)`.
 ///
 /// The JSON stands in quotes inside of that, with a backslash before some

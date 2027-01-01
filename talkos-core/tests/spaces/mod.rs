@@ -5,7 +5,7 @@
 use super::*;
 use serde_json::{json, Value};
 
-const FILE: &str = ".spaces";
+pub const FILE: &str = ".spaces";
 
 /// TalkOS on the first, Files on the second, and a third that someone made and
 /// called School, with nothing on it.

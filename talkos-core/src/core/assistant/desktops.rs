@@ -826,6 +826,26 @@ impl Assistant {
                 },
             },
         };
+        // A browser opens on its own desktop, and the answer says why.
+        if let [one] = what {
+            let name = match self.opens_by_name(now, one) {
+                Some(name) if name == "the browser" => {
+                    self.usual_browser(&(self.parts.apps)()).map(|app| app.name)
+                }
+                name => name,
+            };
+            let says = name.and_then(|name| {
+                let says = self.stays_off_his(&name, |_| Some(number))?;
+                Some((name, says))
+            });
+            if let Some((name, says)) = says {
+                let mut reply = self.do_the_order(session, &format!("open {name}"), progress);
+                if reply.ok {
+                    reply.text = [&reply.text, " ", &says].concat();
+                }
+                return Ok(reply);
+            }
+        }
         let follows = go.unwrap_or(!self.settings.window.stays_when_opening);
         // They said what they want in full, and this is the way to it.
         if follows && number != now.here {
