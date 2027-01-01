@@ -1,11 +1,11 @@
 // ============================================================================
 // File: talkos-overlay/src/what_he_read.rs
-// Module: What He Read (the small button under an answer)
+// Module: What He Read (the eye under an answer)
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
-// Under each answer of a model stands a small button. It folds open, right in
-// the chat, and shows exactly what the model got to read for that answer.
+// Under each answer of a model stands an eye. A press folds open, right in the
+// chat, exactly what the model got to read for that answer.
 //
 //   - Why: when an answer is odd, the reason is nearly always in what he read.
 //     Nobody should have to guess what that was.
@@ -14,10 +14,12 @@
 //     whether something came along from them.
 //   - It comes from the service when it is asked for, never before: most
 //     answers are never looked into.
-//   - "Save to a file" writes it to the desktop. Nothing is saved by itself.
+//   - "Save to a file" stands first and is there at once, so a file takes two
+//     presses. It goes to the desktop. Nothing is saved by itself.
+//   - The eye has no box around it and the color of the look, only quieter.
 // ============================================================================
 
-use iced::widget::{column, container, row, space};
+use iced::widget::{button, column, container, row, space, tooltip};
 use iced::{Element, Fill, Padding, Task};
 use talkos_core::core::assistant::window::{name_of, size_of, title_of};
 use talkos_core::core::paths;
@@ -26,6 +28,7 @@ use talkos_core::t;
 use talkos_service::client::Client;
 
 use crate::look::{self, text};
+use crate::pictures::{draw_at, Which, SIZE};
 use crate::{in_background, inset, small_button, Message};
 
 // ============================================================================
@@ -35,7 +38,7 @@ use crate::{in_background, inset, small_button, Message};
 /// What happens with it: a press, or something that came back.
 #[derive(Debug, Clone)]
 pub enum Step {
-    /// The button under the answer with this number.
+    /// The eye under the answer with this number.
     Fold(i64),
     /// What was read for it, from the service.
     Came(i64, Vec<Round>),
@@ -103,9 +106,8 @@ impl Opened {
         Task::none()
     }
 
-    /// Draws the button for the answer with this number, and below it what was
-    /// read when it is open. Without a number nothing was kept, and there is
-    /// no button.
+    /// Draws the eye for the answer with this number, and below it what was read
+    /// when it is open. Without a number nothing was kept, and there is no eye.
     pub fn view(&self, id: Option<i64>) -> Option<Element<'_, Message>> {
         let id = id?;
         let open = self.id == Some(id);
@@ -113,27 +115,26 @@ impl Opened {
             true => t!("what_he_read.fold"),
             false => t!("what_he_read.button"),
         };
-        let button = press(says, Step::Fold(id));
         let inside = open.then(|| self.inside());
-        Some(column![button].push(inside).spacing(8).into())
+        Some(column![eye(says, id)].push(inside).spacing(8).into())
     }
 
-    /// All rounds in order, and the way into a file.
+    /// The way into a file, and below it all rounds in order.
     fn inside(&self) -> Element<'_, Message> {
-        let Some(rounds) = &self.rounds else {
-            return faint("…".to_string());
-        };
-        if rounds.is_empty() {
+        let rounds = self.rounds.as_deref();
+        if rounds.is_some_and(<[Round]>::is_empty) {
             return faint(t!("what_he_read.gone").to_string());
         }
-        let many = rounds.len();
-        let each = rounds.iter().enumerate();
-        let each = each.map(|(nth, round)| self.round(nth, many, round));
         let save = row![press(t!("what_he_read.save"), Step::Save)]
             .push(self.saved.clone().map(faint))
             .spacing(10)
             .align_y(iced::Center);
-        let all = column(each).spacing(16).push(save);
+        // It is there before the rounds have come.
+        let waits = rounds.is_none().then(|| faint("…".to_string()));
+        let rounds = rounds.unwrap_or_default();
+        let each = rounds.iter().enumerate();
+        let each = each.map(|(nth, round)| self.round(nth, rounds.len(), round));
+        let all = column![save].push(waits).extend(each).spacing(16);
         container(all).padding(12).width(Fill).style(inset).into()
     }
 
@@ -176,6 +177,20 @@ fn section_line(section: &Section, at: (usize, usize), open: bool) -> Element<'_
         container(words).padding(Padding::from([4, 9])).width(Fill)
     });
     column![line].push(exact).spacing(4).into()
+}
+
+/// The eye itself. Its name comes with the mouse, and for whoever has the window
+/// read out.
+fn eye(name: &'static str, id: i64) -> Element<'static, Message> {
+    let eye = crate::aloud::button(draw_at(SIZE, Which::Eye, look::eye()))
+        .named(name)
+        .padding(Padding::from([1, 3]))
+        .on_press(Message::Read(Step::Fold(id)))
+        .style(|_, _| button::Style::default());
+    let name = container(text(look::word(name)).size(12))
+        .padding([4, 8])
+        .style(inset);
+    tooltip(eye, name, tooltip::Position::Right).into()
 }
 
 /// A small button like the others in the chat.

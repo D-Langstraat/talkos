@@ -46,6 +46,12 @@ fn opens(before: &Settings, after: &Settings) -> bool {
         })
         || is_open.iter().zip(was_open).any(|(new, old)| *new > old)
         || new.password_lasts > old.password_lasts
+        // A tool that they switched off comes back only by their own word.
+        || before
+            .paco
+            .tools_off
+            .iter()
+            .any(|tool| !after.paco.tools_off.contains(tool))
 }
 
 /// Each choice that he could go further with, as a number: 0 is the strictest.

@@ -19,6 +19,7 @@ mod music;
 mod paco;
 mod plans;
 mod programs;
+mod tools;
 mod windows;
 
 use super::*;

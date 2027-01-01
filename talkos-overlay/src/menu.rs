@@ -21,7 +21,7 @@ use super::look::{self, text};
 use super::more::more;
 use super::{pictures, Message};
 
-const WIDE: f32 = 660.0;
+const WIDE: f32 = 760.0;
 /// What the pieces are high, to know how big the window has to be.
 const HEAD: f32 = 42.0;
 const TABS: f32 = 40.0;
@@ -1082,10 +1082,16 @@ impl Open {
             Kind::Chat => return chat(setting, at),
         };
         let beside = setting.beside.as_ref().map(|choice| {
+            // The name of a page opens that page, and anything else is said.
+            let is_a_page = self.menu.tabs.iter().any(|tab| tab.name == choice.say);
+            let say = choice.say.clone();
             button(text(&choice.label).size(12))
                 .named(named(setting, &choice.label))
                 .padding(Padding::from([4, 9]))
-                .on_press(Message::Pick(choice.say.clone()))
+                .on_press(match is_a_page {
+                    true => Message::Page(say),
+                    false => Message::Pick(say),
+                })
                 .style(|_, status| super::choice_style(false, status))
         });
         let label = (!setting.label.is_empty()).then(|| text(look::word(&setting.label)).size(14));

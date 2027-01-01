@@ -23,6 +23,8 @@ pub enum Which {
     /// Out of the way, and it goes on.
     Dash,
     Cross,
+    /// To see what he read for an answer.
+    Eye,
 }
 
 struct Drawn(Which, Color);
@@ -138,6 +140,19 @@ impl Sheet {
         self.arc((12.0, 19.0), 2.4, 20.0, 160.0);
     }
 
+    /// Two lids that meet at both ends, and the pupil between them.
+    fn eye(&mut self) {
+        let lids = Path::new(|path| {
+            path.move_to(self.at(1.8, 12.0));
+            path.bezier_curve_to(self.at(6.5, 3.6), self.at(17.5, 3.6), self.at(22.2, 12.0));
+            path.bezier_curve_to(self.at(17.5, 20.4), self.at(6.5, 20.4), self.at(1.8, 12.0));
+            path.close();
+        });
+        self.stroke(&lids);
+        let pupil = Path::circle(self.at(12.0, 12.0), 3.5 * self.one);
+        self.filled(&pupil);
+    }
+
     fn speaker(&mut self) {
         let speaker = Path::new(|path| {
             path.move_to(self.at(2.5, 9.5));
@@ -226,6 +241,7 @@ impl<Message> canvas::Program<Message> for Drawn {
                 sheet.lines(&[(5.0, 5.0), (19.0, 19.0)]);
                 sheet.lines(&[(19.0, 5.0), (5.0, 19.0)]);
             }
+            Which::Eye => sheet.eye(),
             Which::Menu(Picture::Cable) => sheet.cable(),
             Which::Menu(Picture::Wireless) => sheet.wireless(),
             Which::Menu(Picture::Mobile) => {

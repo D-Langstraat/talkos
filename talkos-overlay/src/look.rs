@@ -210,6 +210,11 @@ pub fn accent() -> Color {
     color(|look| look.colors.accent)
 }
 
+/// The eye under an answer: the color of the look, halfway to the quiet gray.
+pub fn eye() -> Color {
+    color(|look| look.colors.accent.mix(look.colors.faint, 0.5))
+}
+
 /// The main button while the mouse is on it.
 pub fn accent_lit() -> Color {
     color(|look| look.colors.accent.mix(look.colors.text, 0.2))

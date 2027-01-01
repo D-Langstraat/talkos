@@ -70,16 +70,26 @@ fn only(rows: Vec<Row>) -> Vec<Section> {
     }]
 }
 
+/// A line for each group of skills, and the page that it opens. They stand in
+/// the help and in the settings, `inside` the one of both that is meant.
+pub(super) fn skill_pages(inside: &str) -> (Vec<Row>, Vec<Tab>) {
+    let groups = abilities::groups();
+    let lines = groups.iter().map(|(name, title, some)| Row {
+        about: Some(some.to_string()),
+        ..row(title, Kind::Opens, t!("help_menu.see"), name)
+    });
+    let pages = groups.iter().map(|(name, title, _)| {
+        let rows = abilities::to_try(name)
+            .map(|(what, say)| row(&what, Kind::Try, say, say))
+            .collect();
+        page(name, title, Some(inside), only(rows))
+    });
+    (lines.collect(), pages.collect())
+}
+
 impl Assistant {
     pub(super) fn help_menu(&self) -> Vec<Tab> {
-        let groups = abilities::groups();
-        let mut first: Vec<Row> = groups
-            .iter()
-            .map(|(name, title, some)| Row {
-                about: Some(some.to_string()),
-                ..row(title, Kind::Opens, t!("help_menu.see"), name)
-            })
-            .collect();
+        let (mut first, pages) = skill_pages(HELP);
         first.push(Row {
             about: Some(t!("help_menu.keys_in_short").to_string()),
             ..row(t!("help_menu.keys"), Kind::Opens, t!("help_menu.see"), KEYS)
@@ -93,12 +103,7 @@ impl Assistant {
                 only(self.what_this_is()),
             ),
         ];
-        for (name, title, _) in &groups {
-            let rows = abilities::to_try(name)
-                .map(|(what, say)| row(&what, Kind::Try, say, say))
-                .collect();
-            tabs.push(page(name, title, Some(HELP), only(rows)));
-        }
+        tabs.extend(pages);
         let keys = own_keys::pairs()
             .map(|(keys, does)| row(does, Kind::Fact, &keys, ""))
             .collect();

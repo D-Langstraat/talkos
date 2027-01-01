@@ -196,6 +196,7 @@ pub mod timer;
 mod to_do;
 mod to_him;
 mod told;
+mod tools_tab;
 mod trash_notes;
 pub mod trouble;
 mod typed_in;

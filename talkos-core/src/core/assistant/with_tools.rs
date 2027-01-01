@@ -784,6 +784,17 @@ pub(super) fn names() -> impl Iterator<Item = &'static str> {
     SKILLS.iter().map(|skill| skill.name)
 }
 
+/// What the AI gets to read about one tool, word for word.
+pub(super) fn as_the_ai_reads_it(tool: &str) -> Option<String> {
+    let skill = SKILLS.iter().find(|skill| skill.name == tool)?;
+    let all = json!({
+        "name": skill.name,
+        "description": (skill.purpose)(),
+        "parameters": (skill.inputs)(),
+    });
+    serde_json::to_string_pretty(&all).ok()
+}
+
 fn did_something(used: &[Used]) -> bool {
     used.iter()
         .any(|one| one.went_well && does_something(&one.name) && !blanks::only_shows(&one.input))
@@ -869,9 +880,15 @@ impl Assistant {
         !failed && self.brain.has_tools_here()
     }
 
+    /// Whether the AI has this one now: it is there, and they didn't switch it
+    /// off.
+    fn has_tool(&self, skill: &Skill) -> bool {
+        (skill.is_there)(self) && !self.is_switched_off(skill.name)
+    }
+
     pub(super) fn tools(&self) -> Vec<Tool> {
         let here = false;
-        let there = SKILLS.iter().filter(|skill| (skill.is_there)(self));
+        let there = SKILLS.iter().filter(|skill| self.has_tool(skill));
         let as_tool = |skill: &Skill| {
             let (purpose, inputs) = match here {
                 true => skill.here?,
@@ -1147,7 +1164,7 @@ impl Assistant {
         }
         // It has a tool of its own, where nothing has to be read out of words.
         if let Some(folder) = self.folder_for(&order) {
-            return blanks::as_ran(Err(blanks::use_the_tool(folder)));
+            return blanks::as_ran(Err(self.belongs_to(folder)));
         }
         if self.is_for_them_to_say(&order) {
             return Ok(Found {
@@ -1761,7 +1778,7 @@ impl Assistant {
 
     fn use_one(&mut self, session: &mut Session, call: &ToolCall, progress: OnProgress) -> Ran {
         let skill = SKILLS.iter().find(|skill| skill.name == call.name);
-        let Some(skill) = skill.filter(|skill| (skill.is_there)(self)) else {
+        let Some(skill) = skill.filter(|skill| self.has_tool(skill)) else {
             return Err(["there is no tool \"", &call.name, "\""].concat());
         };
         // Cut off in the middle, or never begun.

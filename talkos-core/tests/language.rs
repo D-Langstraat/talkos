@@ -275,7 +275,7 @@ fn everything_that_is_said_has_its_text() {
             "in_the_window" => code.contains(&format!("\"{}\"", name.split('.').next().unwrap())),
             // By the English name in a list, or a part of it.
             "can" | "skills" | "holds" | "boxes" | "boxes_more" | "kinds_of_files" | "file_is"
-            | "by_itself" | "same_name" => {
+            | "by_itself" | "same_name" | "tool_names" | "tool_about" | "tool_off" => {
                 let name = name.trim_end_matches("_in_short");
                 names_in_code.contains(name)
             }

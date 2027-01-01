@@ -6881,7 +6881,10 @@ fn what_a_page_says_to_say_is_understood() {
     s.say("hello");
     let tabs = s.assistant.menu().tabs;
     let mut missed = Vec::new();
-    for tab in tabs.iter().filter(|tab| tab.leads.is_none()) {
+    // A group of skills is full of things to say already.
+    let shows_more = |tab: &&Tab| tab.inside.as_deref() == Some("skills");
+    let tabs = tabs.iter().filter(|tab| !shows_more(tab));
+    for tab in tabs.filter(|tab| tab.leads.is_none()) {
         let example = tab.example.clone().expect("each page has one of its own");
         let reply = s.does(&example);
         if reply.missed || reply.source != Source::BuiltIn {
@@ -6893,9 +6896,10 @@ fn what_a_page_says_to_say_is_understood() {
     assert!(missed.is_empty(), "{missed:#?}");
 }
 
-/// Opens a page, or ticks a box there: nothing goes out of the window yet.
+/// Opens a page, ticks a box there or writes something in the line: nothing goes
+/// out of the window yet.
 fn in_the_window_alone(row: &Row) -> bool {
-    [Kind::Opens, Kind::Tick, Kind::DoTicked].contains(&row.kind)
+    [Kind::Opens, Kind::Tick, Kind::DoTicked, Kind::Try].contains(&row.kind)
 }
 
 /// What a press does, the same words typed by hand do too.
@@ -6930,12 +6934,17 @@ fn every_choice_in_the_menu_does_what_it_says() {
     s.write(".gets-updated", "snaps 3\nheld\nflatpaks 2\n");
     let names = ["chats", "paco", "look", "terminal", "permission", "privacy"];
     let menu = s.assistant.menu();
-    let tabs: Vec<&str> = menu.tabs.iter().map(|tab| tab.name.as_str()).collect();
+    // The pages of the skills and the tools have tests of their own.
+    let listed = |tab: &&Tab| matches!(tab.inside.as_deref(), Some("skills" | "tools"));
+    let tabs = menu.tabs.iter().filter(|tab| !listed(tab));
+    let tabs: Vec<&str> = tabs.map(|tab| tab.name.as_str()).collect();
     assert_eq!(
         tabs,
         [
             &names[..],
             &[
+                "skills",
+                "tools",
                 "os",
                 "folders",
                 "how-you-talk",
@@ -6949,7 +6958,7 @@ fn every_choice_in_the_menu_does_what_it_says() {
         .concat()
     );
     // The settings of the computer itself are Ubuntu's own.
-    assert_eq!(menu.tabs[6].leads.as_deref(), Some("open settings"));
+    assert_eq!(menu.tabs[8].leads.as_deref(), Some("open settings"));
     let mut missed = Vec::new();
     // The chats have a test of their own.
     for (t, tab) in menu.tabs.iter().enumerate().skip(1) {
@@ -7306,6 +7315,8 @@ fn one_press_in_the_menu_is_enough() {
             "read my",
             "cloud",
             "take back the permission",
+            // They hear first what they lose by it.
+            "turn the tool",
         ];
         asks.iter().any(|w| say.contains(w))
     };

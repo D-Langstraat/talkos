@@ -17,6 +17,7 @@ use super::permissions;
 use super::reads_at_once;
 use super::reply::Reply;
 use super::thinking;
+use super::tools_tab;
 use super::update_rows::{Part, There, UPDATES};
 use super::your_boxes::Page;
 use crate::core::desktop::pieces::{self, Side};
@@ -261,6 +262,8 @@ const TABS: &[(&str, &[&str])] = &[
     ("terminal", &["terminal"]),
     ("permission", &["permission", "permissions"]),
     ("privacy", &["privacy"]),
+    (tools_tab::SKILLS, &["skills"]),
+    (tools_tab::TOOLS, &["tools"]),
 ];
 
 pub(super) fn understand(text: &str) -> Option<Wanted> {
@@ -319,14 +322,17 @@ fn has_it(menu: &Menu, about: &[String]) -> Option<String> {
     let of = |tab: &Tab| {
         let titles = tab.sections.iter().map(|section| section.title.as_str());
         let rows = tab.sections.iter().flat_map(|section| &section.rows);
-        let rows = rows.filter(|row| row.kind != Kind::Chat);
+        // Neither a chat nor something to try is a setting.
+        let rows = rows.filter(|row| ![Kind::Chat, Kind::Try].contains(&row.kind));
         titles
             .chain(rows.map(|row| row.label.as_str()))
             .map(fits)
             .max()
             .unwrap_or(0)
     };
-    let best = menu.tabs.iter().max_by_key(|tab| of(tab))?;
+    // The groups of skills have names like settings, and are none.
+    let tabs = menu.tabs.iter().filter(|tab| !tools_tab::is_a_list(tab));
+    let best = tabs.max_by_key(|tab| of(tab))?;
     (of(best) > 0).then(|| best.name.clone())
 }
 
@@ -1671,6 +1677,7 @@ impl Assistant {
                     self.section_for_the_web(),
                 ],
             ),
+            self.tools_tab(),
             Tab {
                 leads: Some("open settings".to_string()),
                 ..tab("os", t!("menu.os_settings"), Vec::new())
@@ -1703,6 +1710,13 @@ impl Assistant {
             },
         ];
         tabs.extend(Page::ALL.map(Page::tab));
+        // The names of the tabs stand first, and the pages behind them after.
+        tabs.extend(tools_tab::pages());
+        let mut skills = tools_tab::skills();
+        let pages = skills.split_off(1);
+        let at = tabs.iter().position(|tab| tab.name == tools_tab::TOOLS);
+        tabs.splice(at.unwrap_or(0)..at.unwrap_or(0), skills);
+        tabs.extend(pages);
         tabs.push(Tab {
             inside: Some("permission".to_string()),
             note: Some(self.what_always_means().to_string()),

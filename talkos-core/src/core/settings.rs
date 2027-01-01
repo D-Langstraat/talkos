@@ -159,6 +159,8 @@ pub struct PacoSettings {
     /// Whether he sounds like himself, or like nobody in particular. It is
     /// only about the tone.
     pub character: bool,
+    /// The tools of the AI that they switched off, by their names in the code.
+    pub tools_off: Vec<String>,
 }
 
 impl Default for PacoSettings {
@@ -177,6 +179,7 @@ impl Default for PacoSettings {
             counts_like_excel: true,
             makes_lists: true,
             character: true,
+            tools_off: Vec::new(),
         }
     }
 }
@@ -938,6 +941,8 @@ mod tests {
             "paco.math_in_words",
             "paco.makes_lists",
             "paco.character",
+            // Less than what it may use otherwise.
+            "paco.tools_off",
             "paco.counts_like_excel",
             // Off until someone says yes, with their password.
             "paco.housekeeping",

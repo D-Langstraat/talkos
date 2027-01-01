@@ -145,7 +145,7 @@ use super::work::Job;
 use super::workspaces;
 use super::yes_or_no::{self, Answer};
 pub(super) use super::yes_or_no::{confirmation, Confirmation};
-use super::{after_drop, close_button, save_it};
+use super::{after_drop, close_button, save_it, tools_tab};
 use super::{asked_first, beside_time, drawn_here, going, help_menu, one_password, permissions};
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::boxes;
@@ -2737,6 +2737,9 @@ impl Assistant {
         }
         if let Some(wish) = permissions::understand(text) {
             return self.set_bash(wish);
+        }
+        if let Some(wish) = tools_tab::understand(text) {
+            return self.switch_a_tool(session, wish);
         }
         if let Some(wish) = one_password::understand(text) {
             return self.password_wish(wish);
@@ -8829,6 +8832,7 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || going::understand(text).is_some()
         || asked_first::understand(text).is_some()
         || permissions::understand(text).is_some()
+        || tools_tab::understand(text).is_some()
         || one_password::understand(text).is_some()
         || drawn_here::understand(text).is_some()
         || help_menu::understand(text).is_some()
