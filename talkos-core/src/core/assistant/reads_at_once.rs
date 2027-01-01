@@ -27,8 +27,9 @@ use crate::t;
 /// The most that is tried. Reading more than this takes minutes without a
 /// graphics card.
 const MOST: u32 = 65_536;
-/// The rules, the skills and the answer take about so much of it.
-const TAKEN: u32 = 8_200;
+/// The rules, his character and the tools, counted with the model's own
+/// counter, and the room for his answer.
+const TAKEN: u32 = 8_322 + 2_000;
 /// So much memory stays free for everything else, in kB.
 const SPARE_KB: u64 = 1_500_000;
 
@@ -389,7 +390,7 @@ mod tests {
     /// to.
     #[test]
     fn more_room_is_more_pages() {
-        assert_eq!([8192, 16_384, 32_768, 65_536].map(pages), [1, 6, 18, 44]);
+        assert_eq!([8192, 16_384, 32_768, 65_536].map(pages), [1, 4, 17, 42]);
         assert_eq!([8192, 16_384, 32_768, 65_536].map(step), [0, 0, 1, 2]);
     }
 }
