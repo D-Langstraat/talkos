@@ -27,6 +27,7 @@ enum Takes {
     File,
 }
 
+/// The first two install and remove, and for_package() counts on that.
 const RECIPES: &[Recipe] = &[
     Recipe {
         said: &[
@@ -178,6 +179,15 @@ const RECIPES: &[Recipe] = &[
         takes: Takes::Nothing,
     },
 ];
+
+/// What installs or removes one package: what it's called for them, and the
+/// command. None when that can't be the name of one.
+pub fn for_package(name: &str, removes: bool) -> Option<(String, String)> {
+    let recipe = RECIPES.get(usize::from(removes))?;
+    let name = checked(Takes::Package, name)?;
+    let summary = lang::fill(recipe.summary, &[("name", name.clone())]);
+    Some((summary, recipe.command.replace("{}", &name)))
+}
 
 /// The plan for a request, if it is one of the known ones. `words` is in
 /// lower case for matching; names are taken from `typed`.

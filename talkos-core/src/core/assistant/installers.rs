@@ -49,6 +49,26 @@ pub(super) struct Wish {
     only_looks: bool,
 }
 
+impl Wish {
+    /// Our own newest one, wherever it lies.
+    pub(super) fn for_us() -> Self {
+        Self {
+            what: What::Us,
+            place: Place::Any,
+            only_looks: false,
+        }
+    }
+
+    /// Any installer whose name has this in it, or the one that is there.
+    pub(super) fn for_a_file(name: Option<String>) -> Self {
+        Self {
+            what: What::File(name),
+            place: Place::Any,
+            only_looks: false,
+        }
+    }
+}
+
 const US_TOO: &[&str] = &["talkos", "yourself", "paco", "you"];
 const GETS: &[&str] = &[
     "update",

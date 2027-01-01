@@ -23,6 +23,7 @@
 use super::engine::{Assistant, Session};
 use super::lists;
 use super::music;
+use super::programs;
 use super::reply::{Choice, Reply};
 use super::window_tool;
 use super::with_tools::{ForTheWindow, Found, Ran};
@@ -37,10 +38,11 @@ pub(super) const PLANS: &str = "plans";
 pub(super) const MUSIC: &str = "music";
 pub(super) const LISTS: &str = "lists";
 pub(super) const WINDOWS: &str = "windows";
+pub(super) const PROGRAMS: &str = "programs";
 
 /// Every folder, by the name that the AI knows.
 pub(super) const ALL: &[&str] = &[
-    PLANS, MUSIC, LISTS, WINDOWS, ];
+    PLANS, MUSIC, LISTS, WINDOWS, PROGRAMS, ];
 
 /// So many things at most stand in a list that the AI gets.
 pub(super) const AT_MOST: usize = 10;
@@ -235,6 +237,7 @@ impl Assistant {
             (MUSIC, music::is_its(order)),
             (LISTS, lists::is_its(order)),
             (WINDOWS, window_tool::is_its(order)),
+            (PROGRAMS, programs::is_its(order)),
         ];
         let mut all = is_its_own.into_iter();
         all.find_map(|(folder, is_its)| is_its.then_some(folder))

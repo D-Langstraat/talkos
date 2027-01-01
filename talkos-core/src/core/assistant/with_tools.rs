@@ -33,6 +33,7 @@ use super::music;
 use super::old_talk;
 use super::pictures::{self, WIDE_THERE};
 use super::plans;
+use super::programs;
 use super::read_here;
 use super::reply::{Choice, FromWhere, InSight, Progress, Reply};
 use super::reserved::Reads;
@@ -706,6 +707,15 @@ const SKILLS: &[Skill] = &[
         here: None,
         is_there: |_| true,
         run: Assistant::in_windows,
+    },
+    Skill {
+        name: blanks::PROGRAMS,
+        purpose: || t!("folders.programs"),
+        doing: || t!("tools.doing_it"),
+        inputs: programs::inputs,
+        here: None,
+        is_there: |_| true,
+        run: Assistant::in_programs,
     },
 ];
 

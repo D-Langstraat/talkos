@@ -134,6 +134,7 @@ pub mod players;
 pub mod playing;
 mod power_mode;
 mod private_chat;
+mod programs;
 mod read_here;
 pub mod read_in;
 mod read_page;

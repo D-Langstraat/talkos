@@ -5660,6 +5660,8 @@ lists_items = "what to add, take off or tick off"
 windows = "Moves, closes and finds windows and desktops. Locks the screen."
 windows_what = "the program or the desktop"
 windows_to = "the desktop to move or open it on, or a new name"
+programs = "Installs and removes programs. Updates Paco, or everything."
+programs_what = "the program. For update: Paco or everything"
 
 # What the AI gets back. {ask} is always the sentence below.
 ask = "Ask them. Put your best guess on a button with offer_a_button, and say they can type what they mean."
