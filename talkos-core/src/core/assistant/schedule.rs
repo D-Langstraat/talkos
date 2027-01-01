@@ -196,6 +196,8 @@ pub struct Draft {
     until: Option<NaiveTime>,
     /// It makes a sound until someone stops it.
     rings: bool,
+    /// The AI filled it into the blanks of a tool, out of an order of theirs.
+    from_blanks: bool,
     pub unclear: Option<Unclear>,
 }
 
@@ -395,6 +397,7 @@ pub fn understand(text: &str) -> Option<Draft> {
         from: None,
         until: None,
         rings: false,
+        from_blanks: false,
         unclear: None,
     };
     let mut half_unknown = false;
@@ -702,6 +705,52 @@ fn a_date(words: &[String]) -> Option<(u64, usize)> {
     })
 }
 
+/// Reads a time that stands by itself: "in 2 hours", "tomorrow at 9", "every
+/// weekday at 7:55". `now` is the moment it counts from.
+///
+/// Returns a draft with the time in it and nothing to do yet. None when there
+/// is no hour in it, or when anything else stands there too.
+pub(super) fn only_a_time(text: &str, now: DateTime<Local>) -> Option<Draft> {
+    let (_, mut draft) = a_time_alone(text)?;
+    if draft.unclear == Some(Unclear::HalfOfDay) {
+        let hour = draft.at?;
+        let evening = hour.with_hour(hour.hour() % 12 + 12)?;
+        let once_today = draft.days.is_empty() && draft.ahead.unwrap_or(0) == 0;
+        // "At 8" is the next eight o'clock there is. On another day nobody means
+        // three at night.
+        let is_evening = match once_today {
+            true => (hour..evening).contains(&now.time()),
+            false => hour.hour() < 6,
+        };
+        if is_evening {
+            draft.at = Some(evening);
+        }
+        draft.unclear = None;
+    }
+    draft.unclear.is_none().then_some(draft)
+}
+
+/// Returns a time the way it stands in an order: "9 am" is "at 9 am". What can't
+/// be read stays as it is.
+pub(super) fn in_an_order(text: &str) -> String {
+    a_time_alone(text).map_or_else(|| text.to_string(), |(said, _)| said)
+}
+
+/// The words as the reader above knows them, and what it read.
+fn a_time_alone(text: &str) -> Option<(String, Draft)> {
+    /// Stands for what has to be done, so that only the time is left over.
+    const IT: &str = "wait";
+    let text = text.trim().trim_end_matches(['.', '!']);
+    let tries = ["", "at ", "in ", "on "];
+    tries.iter().find_map(|start| {
+        let said = [start, text].concat();
+        let draft = understand(&["remind me to ", IT, " ", &said].concat())?;
+        let timed = draft.at.is_some() || draft.after.is_some() || draft.every.is_some();
+        let fits = draft.request == IT && !draft.when_away && (timed || draft.signed_in);
+        fits.then_some((said, draft))
+    })
+}
+
 fn is_order(request: &str) -> bool {
     if super::engine::is_known_exactly(request) {
         return true;
@@ -814,6 +863,18 @@ impl Draft {
         words
     }
 
+    /// What has to be done at this time. `reminds` only says it then, and
+    /// `rings` makes a sound until somebody stops it.
+    pub(super) fn for_this(self, request: &str, reminds: bool, rings: bool) -> Self {
+        Self {
+            request: request.to_string(),
+            remind: reminds,
+            rings,
+            from_blanks: true,
+            ..self
+        }
+    }
+
     pub(super) fn sign_in(&self) -> When {
         let mut days = self.days.clone();
         days.sort_by_key(Weekday::num_days_from_monday);
@@ -823,6 +884,14 @@ impl Draft {
             from: self.from,
             until: self.until,
         }
+    }
+
+    /// The computer goes off by it, and the order for that was theirs: nobody
+    /// fills in such a blank for a question.
+    fn goes_off(&self) -> bool {
+        use super::intent::Intent;
+        let action = super::understand::understand(&self.request);
+        self.from_blanks && matches!(action, Some(Intent::Power(_)))
     }
 
     /// More than one program that always starts, which is the desktop's to do.
@@ -944,13 +1013,25 @@ pub(super) fn in_words(todo: &Todo) -> String {
         Kind::Remind => t!("schedule.remind_you", what = todo.text),
         _ => todo.text.clone(),
     };
-    let when = match (&todo.repeat, todo.due) {
+    match when_in_words(todo) {
+        when if when.is_empty() => what,
+        when => t!("schedule.what_and_when", what = what, when = when),
+    }
+}
+
+/// When it is planned for: "today at 6:00 PM". Empty when it has no time.
+pub(super) fn when_in_words(todo: &Todo) -> String {
+    match (&todo.repeat, todo.due) {
         (Some(repeat), _) => repeat.in_words(),
         (None, Some(due)) => When::Once(due).in_words(),
         (None, None) if todo.kind == Kind::Do => t!("schedule.when_youre_away").to_string(),
-        (None, None) => return what,
-    };
-    t!("schedule.what_and_when", what = what, when = when)
+        (None, None) => String::new(),
+    }
+}
+
+/// Whether it makes a sound when it is time.
+pub(super) fn rings(todo: &Todo) -> bool {
+    todo.origin == ALARM
 }
 
 /// How often something is tried before it is put to the person.
@@ -1044,7 +1125,7 @@ impl Assistant {
         let mut todo = Todo::new(kind, &draft.request);
         if draft.rings {
             todo.origin = ALARM.to_string();
-        } else if kind == Kind::Do && self.is_their_own(&draft.request) {
+        } else if kind == Kind::Do && (self.is_their_own(&draft.request) || draft.goes_off()) {
             todo.origin = THEIRS.to_string();
         }
         if draft.signed_in {
@@ -1191,7 +1272,7 @@ impl Assistant {
     /// before it he says so. Where a model came up with the words they are
     /// asked now, because nobody may be there later.
     fn asks_before_a_plan_to_go_off(&self, action: PowerAction, draft: &Draft) -> Option<Reply> {
-        if self.is_their_own(&draft.request) {
+        if draft.from_blanks || self.is_their_own(&draft.request) {
             return None;
         }
         let when = draft.time_in_words();
@@ -1602,7 +1683,7 @@ pub fn notification(text: &str, stays: bool) -> String {
     )
 }
 
-fn with_capital(text: &str) -> String {
+pub(super) fn with_capital(text: &str) -> String {
     let mut letters = text.chars();
     letters
         .next()

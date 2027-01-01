@@ -139,7 +139,7 @@ impl Assistant {
     }
 
     /// On a question nothing changes, unless it is asked for twice.
-    fn waits_for_a_word(&mut self, order: String) -> Option<Ran> {
+    pub(super) fn waits_for_a_word(&mut self, order: String) -> Option<Ran> {
         if self.may_do {
             return None;
         }

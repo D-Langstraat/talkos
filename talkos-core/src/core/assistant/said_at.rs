@@ -68,6 +68,9 @@ pub struct Things {
     /// The number under which what the model read for the answer is kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read: Option<i64>,
+    /// Our own line on what changed with the answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed: Option<String>,
 }
 
 /// More of an output than this isn't kept with a chat. The end of it is what
@@ -143,6 +146,7 @@ impl Things {
             used: reply.used.clone(),
             folded: reply.folded || reply.details.is_none(),
             read: reply.read,
+            changed: reply.changed.clone(),
         }
     }
 }

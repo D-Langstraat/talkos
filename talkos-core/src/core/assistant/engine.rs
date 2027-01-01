@@ -702,6 +702,8 @@ pub struct Assistant {
     pub(super) opens_elsewhere: bool,
     /// Something was started, and its window isn't there yet.
     pub(super) on_its_way: bool,
+    /// What a folder did last, as the order that says the same.
+    pub(super) in_an_order: Option<String>,
     /// Only a part of something was read for this answer.
     pub(super) read_in_part: bool,
     /// Something was read for this answer, a document or a page.
@@ -998,6 +1000,7 @@ impl Assistant {
             asked_for: String::new(),
             opens_elsewhere: false,
             on_its_way: false,
+            in_an_order: None,
             read_in_part: false,
             has_read: false,
             reads_for: None,

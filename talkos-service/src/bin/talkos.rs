@@ -413,6 +413,9 @@ impl Screen {
             }
             println!("{}", reply.text);
         }
+        if let Some(changed) = &reply.changed {
+            println!("{changed}");
+        }
         if let Some(credit) = &reply.credit {
             println!("{}", self.dim(credit));
         }

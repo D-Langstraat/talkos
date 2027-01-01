@@ -71,6 +71,10 @@ pub struct Reply {
     /// the web, or only a memory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credit: Option<String>,
+    /// What changed with it, in a line of our own below the answer: "Shutdown:
+    /// today at 6:00 PM". The code writes it, so the time is always the real one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed: Option<String>,
     /// Pages on the web that it rests on, the first one first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub from_where: Vec<FromWhere>,

@@ -202,8 +202,18 @@ impl Assistant {
         let (Some(only), None) = (did.next(), did.next()) else {
             return;
         };
-        let order = only.input["order"].as_str().map(str::to_string);
-        let Some(order) = order.or_else(|| super::by_name::as_an_order(&only.input)) else {
+        // A folder fills in blanks, so it says itself which order that was.
+        let order = match super::blanks::ALL.contains(&only.name.as_str()) {
+            true => self.in_an_order.clone().filter(|order| {
+                let folder = self.folder_for(order);
+                folder == Some(only.name.as_str())
+            }),
+            false => {
+                let order = only.input["order"].as_str().map(str::to_string);
+                order.or_else(|| super::by_name::as_an_order(&only.input))
+            }
+        };
+        let Some(order) = order else {
             return;
         };
         let order = order.trim();

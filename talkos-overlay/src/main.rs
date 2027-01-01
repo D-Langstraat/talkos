@@ -791,6 +791,8 @@ struct Exchange {
     picked: Option<String>,
     /// The number under which it is kept what was read for it.
     read: Option<i64>,
+    /// What changed with it, in a line of our own.
+    changed: Option<String>,
 }
 
 /// A line of his that nobody answered, and that the hello on top says too.
@@ -3257,6 +3259,7 @@ impl App {
                     choices: said.things.choices.clone(),
                     offered: said.things.offered.clone(),
                     picked: said.things.picked.clone(),
+                    changed: said.things.changed.clone(),
                 }
             })
             .collect();
@@ -3925,6 +3928,7 @@ impl App {
                 offered: things.offered,
                 picked: things.picked,
                 read: reply.read,
+                changed: things.changed,
             });
             // Small as they are, only those in sight are kept.
             let from = self.past.len().saturating_sub(self.shown);
@@ -4702,8 +4706,9 @@ impl App {
             &self.pictures,
             in_sight::Whose::new(reply.credit.as_deref(), folds),
         );
+        let changed = what_changed(reply.changed.as_deref());
         if together {
-            body = body.push(answer).push(sources).push(pictures);
+            body = body.push(answer).push(sources).push(pictures).push(changed);
             match details {
                 // It stands there once: the first lines, until they want all.
                 Some(all) if long && !self.status.newest_at_bottom => {
@@ -4733,7 +4738,7 @@ impl App {
                 None => {}
             }
         } else {
-            body = body.push(answer).push(sources).push(pictures);
+            body = body.push(answer).push(sources).push(pictures).push(changed);
             if let Some(buttons) = buttons {
                 body = body.push(buttons);
             }
@@ -5100,6 +5105,7 @@ impl App {
             None => whose.line(),
         };
         body = body.push(below);
+        body = body.push(what_changed(exchange.changed.as_deref()));
         body = body.push(match &exchange.details {
             Some(details) => Some(self.as_it_is(details, all, (place, DETAILS))),
             None => self.put_away(all, (place, DETAILS), folds.is_some()),
@@ -5389,6 +5395,12 @@ fn always_seen(reply: &Reply) -> Option<String> {
         (None, Source::Cloud(_)) => Some(source(reply)),
         _ => None,
     }
+}
+
+/// Our own line on what changed, between his answer and the buttons that take
+/// it back. None when nothing did.
+fn what_changed(line: Option<&str>) -> Option<Element<'_, Message>> {
+    line.map(|line| text(line).size(14).into())
 }
 
 fn source_line(reply: &Reply) -> Option<Element<'_, Message>> {

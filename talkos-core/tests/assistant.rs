@@ -7,6 +7,7 @@
 mod asks;
 mod borne_out;
 mod doors;
+mod folders;
 mod keys;
 mod people;
 mod playing;

@@ -635,6 +635,7 @@ pub fn answer(reply: &Reply) -> String {
             all.push(t!("window_aloud.on_the_screen", count = more));
         }
     }
+    all.extend(reply.changed.clone());
     all.extend(choices(reply.choices.iter().map(|c| c.label.as_str())));
     all.extend(reply.credit.clone());
     if matches!(reply.source, Source::Cloud(_)) {

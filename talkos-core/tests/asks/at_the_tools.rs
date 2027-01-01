@@ -707,7 +707,9 @@ fn what_he_knows_about_them_is_shown_and_not_sent() {
 }
 
 /// What others wrote may be behind a plan for later, so that waits for a yes,
-/// and the yes does it. What can't be planned gets no question first.
+/// and the yes does it. A shutdown is planned at once, because they get a
+/// button and a minute to stop it. What can't be planned gets no question
+/// first.
 #[test]
 fn nobody_is_asked_for_a_yes_that_leads_nowhere() {
     let mut s = with_the_cloud();
@@ -715,14 +717,17 @@ fn nobody_is_asked_for_a_yes_that_leads_nowhere() {
     let read = call("read_file", json!({ "path": "~/Documents/boats.txt" }));
     does(&mut s, "what boats do we have", &[read, "Two.".into()]);
     let order = |order: &str| call("do_it", json!({ "order": order }));
-    for (said, later) in [
-        ("do that thing for me", "open firefox every day at 9"),
-        ("let the pc go off in 2 hrs", "shut down in 2 hours"),
-    ] {
-        let reply = does(&mut s, said, &[order(later)]);
-        assert!(reply.asks, "{later}: {reply:?}");
-        s.say("no");
-    }
+    let plan = |what: &str, when: &str| {
+        let input = json!({ "do": "new", "what": what, "when": when, "about": "firefox" });
+        call("plans", input)
+    };
+    let opens = plan("open", "every day at 9");
+    let reply = does(&mut s, "do that thing for me", &[opens]);
+    assert!(reply.asks, "{reply:?}");
+    s.say("no");
+    let off = [plan("shut down", "in 2 hours"), "It will.".to_string()];
+    let reply = does(&mut s, "let the pc go off in 2 hrs", &off);
+    assert!(!reply.asks && reply.changed.is_some(), "{reply:?}");
     let answer = "That one waits for your word.".to_string();
     let all = &[order("empty the trash every day at 9"), answer.clone()];
     let reply = does(&mut s, "empty the trash each morning", all);

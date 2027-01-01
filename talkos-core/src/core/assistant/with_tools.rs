@@ -18,6 +18,7 @@
 //! checks as if somebody had said it.
 
 use super::abilities;
+use super::blanks;
 use super::brain::{Carries, NoAnswer, Question};
 use super::brought::AT_MOST;
 use super::chats::ChatLine;
@@ -29,6 +30,7 @@ use super::intent::{Fact, Intent};
 use super::make::{self, NewPaper, Paper};
 use super::old_talk;
 use super::pictures::{self, WIDE_THERE};
+use super::plans;
 use super::read_here;
 use super::reply::{Choice, FromWhere, InSight, Progress, Reply};
 use super::reserved::Reads;
@@ -56,11 +58,14 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-const THIS_COMPUTER: &str = "this_computer";
+pub(super) const CALCULATE: &str = "calculate";
+pub(super) const UBUNTU_HELP: &str = "ubuntu_help";
+pub(super) const SEARCH_FILES: &str = "search_files";
+pub(super) const THIS_COMPUTER: &str = "this_computer";
 pub(super) const DO_IT: &str = "do_it";
 pub(super) const TERMINAL: &str = "terminal";
-const OPEN: &str = "open";
-const CHANGE_SETTING: &str = "change_setting";
+pub(super) const OPEN: &str = "open";
+pub(super) const CHANGE_SETTING: &str = "change_setting";
 const MAKE_FILE: &str = "make_file";
 const CHANGE_FILE: &str = "change_file";
 pub(super) const READ_FILE: &str = "read_file";
@@ -124,6 +129,7 @@ pub(super) fn does_something(skill: &str) -> bool {
         old_talk::REMEMBER,
     ]
     .contains(&skill)
+        || blanks::ALL.contains(&skill)
 }
 
 /// So often it may call something before it has to answer.
@@ -172,6 +178,8 @@ pub(super) struct Found {
     pub(super) pictures: Option<(String, Vec<String>)>,
     /// What the window does or shows with it.
     pub(super) for_the_window: ForTheWindow,
+    /// Nothing was done, and the facts say why, word for word.
+    pub(super) nothing_done: bool,
 }
 
 /// What an answer has besides its words. Whoever answers can't say it again, so
@@ -184,9 +192,19 @@ pub(super) struct ForTheWindow {
     copy: Option<String>,
     menu: Option<String>,
     step_aside: bool,
+    /// Our own lines on what changed, one for each thing.
+    changed: Vec<String>,
 }
 
 impl ForTheWindow {
+    /// Only our line on what changed.
+    pub(super) fn changed(line: String) -> Self {
+        Self {
+            changed: vec![line],
+            ..Self::default()
+        }
+    }
+
     pub(super) fn of(reply: &mut Reply) -> Self {
         Self {
             chats: std::mem::take(&mut reply.chats),
@@ -195,6 +213,7 @@ impl ForTheWindow {
             copy: reply.copy.take(),
             menu: reply.menu.take(),
             step_aside: reply.step_aside,
+            changed: reply.changed.take().into_iter().collect(),
         }
     }
 
@@ -206,6 +225,7 @@ impl ForTheWindow {
         self.copy = next.copy.or(self.copy.take());
         self.menu = next.menu.or(self.menu.take());
         self.step_aside |= next.step_aside;
+        self.changed.extend(next.changed);
     }
 
     fn goes_with(self, reply: Reply) -> Reply {
@@ -216,6 +236,7 @@ impl ForTheWindow {
             copy: self.copy,
             menu: self.menu,
             step_aside: self.step_aside,
+            changed: (!self.changed.is_empty()).then(|| self.changed.join("\n")),
             ..reply
         }
     }
@@ -234,6 +255,14 @@ impl Found {
     pub(super) fn facts(facts: impl Into<String>) -> Self {
         Self {
             facts: facts.into(),
+            ..Self::default()
+        }
+    }
+
+    /// It is put to them, and that question is the answer.
+    pub(super) fn asks(reply: Reply) -> Self {
+        Self {
+            asks: Some(Box::new(reply)),
             ..Self::default()
         }
     }
@@ -378,7 +407,7 @@ fn path_in(input: &Value, name: &str) -> Result<String, String> {
 
 const SKILLS: &[Skill] = &[
     Skill {
-        name: "calculate",
+        name: CALCULATE,
         purpose: || t!("tools.calculate"),
         doing: || t!("tools.working_it_out"),
         inputs: || {
@@ -441,7 +470,7 @@ const SKILLS: &[Skill] = &[
         },
     },
     Skill {
-        name: "ubuntu_help",
+        name: UBUNTU_HELP,
         purpose: || t!("tools.ubuntu_help"),
         doing: || t!("tools.reading_the_help"),
         inputs: || one_text("question", t!("tools.a_question")),
@@ -518,7 +547,7 @@ const SKILLS: &[Skill] = &[
         run: Assistant::make_a_file,
     },
     Skill {
-        name: "search_files",
+        name: SEARCH_FILES,
         purpose: || t!("tools.search_files"),
         doing: || t!("tools.looking_through"),
         inputs: inputs_of_a_search,
@@ -639,11 +668,25 @@ const SKILLS: &[Skill] = &[
         is_there: |paco| paco.settings.web.look_up != LookUp::Never,
         run: Assistant::look_on_the_web,
     },
+    Skill {
+        name: blanks::PLANS,
+        purpose: || t!("folders.plans"),
+        doing: || t!("tools.doing_it"),
+        inputs: plans::inputs,
+        here: None,
+        is_there: |_| true,
+        run: Assistant::in_plans,
+    },
 ];
+
+/// The names of all tools, in the order in which the AI reads them.
+pub(super) fn names() -> impl Iterator<Item = &'static str> {
+    SKILLS.iter().map(|skill| skill.name)
+}
 
 fn did_something(used: &[Used]) -> bool {
     used.iter()
-        .any(|one| one.went_well && does_something(&one.name))
+        .any(|one| one.went_well && does_something(&one.name) && !blanks::only_shows(&one.input))
 }
 
 /// It says that something was done, and nothing was.
@@ -1002,6 +1045,10 @@ impl Assistant {
         ) {
             return Err(t!("tools.that_is_bash").to_string());
         }
+        // It has a tool of its own, where nothing has to be read out of words.
+        if let Some(folder) = self.folder_for(&order) {
+            return blanks::as_ran(Err(blanks::use_the_tool(folder)));
+        }
         if self.is_for_them_to_say(&order) {
             return Ok(Found {
                 asks: Some(Box::new(self.ask_whether(&order, order.clone()))),
@@ -1046,7 +1093,7 @@ impl Assistant {
                 ..Found::default()
             });
         }
-        let mut reply = match self.knows_the_order(&order) {
+        let reply = match self.knows_the_order(&order) {
             true => {
                 self.by_an_ai = true;
                 let reply = self.as_settled(session, &order, &mut |_| {});
@@ -1060,6 +1107,20 @@ impl Assistant {
             }
         };
         self.may_do = was;
+        self.came_of(session, reply, this_chat)
+    }
+
+    /// What came of something that was done, for whoever answers.
+    ///
+    /// A question of it goes to them, or to the AI when only a detail is missing.
+    /// What only they should see is the whole answer. `this_chat` is the chat
+    /// from before, because some orders open another one.
+    pub(super) fn came_of(
+        &mut self,
+        session: &mut Session,
+        mut reply: Reply,
+        this_chat: Option<i64>,
+    ) -> Ran {
         let a_detail = session.pending.as_ref().is_none_or(Pending::wants_a_detail);
         if reply.asks && !reply.careful && a_detail {
             // What is missing may stand in the chat.
@@ -1296,7 +1357,7 @@ impl Assistant {
                     progress(Progress::Text(piece.replace("**", "")));
                 }
             });
-            let answer = match answer {
+            let mut answer = match answer {
                 Ok(answer) => answer,
                 // A service that knows no tools can still answer.
                 Err(NoAnswer::Unavailable(why))
@@ -1386,6 +1447,12 @@ impl Assistant {
                 }
             };
             took_ms += answer.took_ms;
+            // "Backups" is the same tool as "backups".
+            for call in &mut answer.calls {
+                if let Some(name) = names().find(|name| name.eq_ignore_ascii_case(&call.name)) {
+                    call.name = name.to_string();
+                }
+            }
             if answer.calls.is_empty() || tools.is_empty() || no_more {
                 break answer;
             }
@@ -1423,7 +1490,8 @@ impl Assistant {
                 // A command that ends well may still have changed nothing.
                 let in_vain = call.name == TERMINAL
                     && self.open_job.as_ref().is_some_and(work::Job::did_nothing);
-                let went_well = ran.is_ok() && !in_vain;
+                let nothing_done = ran.as_ref().is_ok_and(|found| found.nothing_done);
+                let went_well = ran.is_ok() && !in_vain && !nothing_done;
                 let mut read = Vec::new();
                 let result = match ran {
                     Ok(Found {
@@ -1599,11 +1667,19 @@ impl Assistant {
         // Cut off in the middle, or never begun.
         let takes = skill.here.map_or(skill.inputs, |(_, inputs)| inputs)();
         let takes_nothing = takes["properties"] == json!({});
-        if call.input == json!({}) && !takes_nothing {
+        let needs_nothing = takes["required"] == json!([]);
+        if call.input == json!({}) && !takes_nothing && !needs_nothing {
             return Err(t!("tools.no_end_to_it").to_string());
         }
         progress(Progress::Doing((skill.doing)().into()));
         self.on_its_way = false;
+        if does_something(&call.name) && call.name != blanks::UNDO {
+            // "Undo that" is about this now, and not about a plan from before.
+            session.just_planned = None;
+        }
+        if does_something(&call.name) {
+            self.in_an_order = None;
+        }
         if does_something(&call.name) && call.name != TERMINAL {
             self.note_what_ran();
         }

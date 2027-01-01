@@ -792,6 +792,71 @@ pub(super) fn called(timer: &Timer) -> String {
     }
 }
 
+/// Returns the length in a text that holds nothing else, in seconds: "10
+/// minutes", "in half an hour". None when there is anything else in it.
+pub(super) fn only_a_length(text: &str) -> Option<i64> {
+    let low = text.to_lowercase();
+    let words = low.split_whitespace();
+    let words = words.map(|word| word.trim_matches([',', '.', '!']).to_string());
+    let words: Vec<String> = words.filter(|word| !word.is_empty()).collect();
+    let (length, rest) = length_in(&words);
+    let around = ["in", "for", "from", "now"];
+    let alone = rest.iter().all(|word| around.contains(&word.as_str()));
+    length.filter(|_| alone)
+}
+
+/// Returns what kind of timer it is, for the line under an answer: "Timer for
+/// pasta", "Stopwatch".
+pub(super) fn kind_in_words(timer: &Timer) -> String {
+    match (timer.kind, timer.name.as_str()) {
+        (Kind::Stopwatch, _) => t!("folders.stopwatch").to_string(),
+        (Kind::Alarm, _) => t!("folders.alarm").to_string(),
+        (Kind::Timer, "") => t!("folders.timer").to_string(),
+        (Kind::Timer, name) => t!("folders.timer_for", name = name),
+    }
+}
+
+/// Returns how long it is set for. A stopwatch has no length, and runs.
+pub(super) fn length_in_words(timer: &Timer) -> String {
+    match timer.kind {
+        Kind::Timer => in_words(Duration::milliseconds(timer.length_ms)),
+        Kind::Stopwatch | Kind::Alarm => t!("folders.it_runs").to_string(),
+    }
+}
+
+/// Returns what was just set: "pasta, 10 minutes", "stopwatch".
+pub(super) fn as_it_was_set(timer: &Timer) -> String {
+    match (timer.kind, timer.name.as_str()) {
+        (Kind::Timer, "") => length_in_words(timer),
+        (Kind::Timer, name) => [name, &length_in_words(timer)].join(", "),
+        _ => kind_in_words(timer).to_lowercase(),
+    }
+}
+
+/// Returns how it stands now, for a list: "pasta, 4 minutes left", "stopwatch,
+/// 2 minutes".
+pub(super) fn in_the_list(timer: &Timer, now: DateTime<Local>) -> String {
+    let shown = in_words(timer.shows(now));
+    let name = match (timer.kind, timer.name.as_str()) {
+        (Kind::Timer, name) => name.to_string(),
+        _ => kind_in_words(timer).to_lowercase(),
+    };
+    let stands = match (timer.kind, timer.state) {
+        (_, State::Rings) => t!("folders.ringing").to_string(),
+        (Kind::Stopwatch, State::Paused) => [&shown, t!("folders.paused")].join(", "),
+        (Kind::Stopwatch, _) => shown,
+        (_, State::Paused) => {
+            let left = t!("folders.time_left", length = shown);
+            [left.as_str(), t!("folders.paused")].join(", ")
+        }
+        _ => t!("folders.time_left", length = shown),
+    };
+    match name.is_empty() {
+        true => stands,
+        false => [name, stands].join(", "),
+    }
+}
+
 /// Returns the text of the message on the desktop when a timer or an alarm
 /// rings.
 pub fn says_it_is_over(timer: &Timer) -> String {
@@ -932,7 +997,7 @@ impl Assistant {
 
     /// Starts a timer or a stopwatch, with buttons for what is often said next.
     /// Without a length for a timer it asks how long.
-    fn start_timer(&mut self, kind: Kind, length: Option<i64>, name: &str) -> Reply {
+    pub(super) fn start_timer(&mut self, kind: Kind, length: Option<i64>, name: &str) -> Reply {
         if kind == Kind::Timer && length.is_none() {
             let of = |minutes: i64| match name {
                 "" => format!("set a timer for {minutes} minutes"),
@@ -1004,7 +1069,7 @@ impl Assistant {
     }
 
     /// Stops what is meant. For a stopwatch the reply says how long it ran.
-    fn stop_timer(&mut self, which: &Which, now: DateTime<Local>) -> Reply {
+    pub(super) fn stop_timer(&mut self, which: &Which, now: DateTime<Local>) -> Reply {
         let found = match self.the_one(which) {
             Ok(found) => found,
             Err(says) => return Reply::say(says),

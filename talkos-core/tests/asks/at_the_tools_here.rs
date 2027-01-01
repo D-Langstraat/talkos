@@ -299,7 +299,8 @@ fn one_without_tools_gets_none() {
 #[test]
 fn a_question_about_his_timers_ends_at_his_timers() {
     let mut s = with_the_one_here();
-    let sets = call("do_it", json!({ "order": "set a timer for 20 minutes" }));
+    let sets = json!({ "do": "new", "what": "timer", "when": "in 20 minutes" });
+    let sets = call("plans", sets);
     does(&mut s, "20 minute timer", &[sets, "It runs.".into()]);
     for asks in [
         call(

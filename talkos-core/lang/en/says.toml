@@ -5644,6 +5644,65 @@ not_paired = "the two rows have different lengths"
 out_of_range = "one of the figures is out of its range"
 canon = "This may be about TalkOS or about you. These facts are true, and those marked [system] win. What they don't say about TalkOS or you, you don't know:\n{facts}\n"
 
+# The tools that came out of "do_it": one for each kind of thing he can do. The
+# first line of each is what the AI reads about it, and below stand the blanks
+# that it fills in. What can be chosen in a blank stands in the code.
+[folders]
+plans = "Shuts down or restarts the computer, now or at a time. Opens something at a time. Sets reminders, alarms and timers. Shows what is planned and cancels it."
+plans_when = "now, in 2 hours, tomorrow at 9, every weekday at 7:55"
+plans_about = "what to open, or what to remind them of"
+plans_number = "which one to cancel, from the list"
+
+# What the AI gets back. {ask} is always the sentence below.
+ask = "Ask them. Put your best guess on a button with offer_a_button, and say they can type what they mean."
+missing = "Nothing was done. {blank} is missing. {ask}"
+only_can = "Nothing was done. {folder} can only do: {choices}."
+use_the_tool = "Nothing was done yet. Use the tool {folder} for that."
+not_there = "Nothing was done. \"{what}\" isn't there. This is there: {all}. {ask}"
+nothing = "nothing"
+several_fit = "Nothing was done yet. These fit: {all}. {ask}"
+not_seen = "It was started, but it can't be seen that it worked. Say exactly that."
+planned = "Planned as {plan}."
+runs = "Runs as {timer}."
+cancelled = "Cancelled: {gone}."
+planned_are = "{all} Cancel one only if they said which. If they didn't: {ask}"
+nothing_planned = "Nothing is planned."
+no_number = "Nothing was cancelled. This is scheduled: {all}. {ask}"
+wrong_number = "Nothing was cancelled. There is no {which}. This is scheduled: {all}. {ask}"
+time_missing = "Nothing was planned. The time is missing. {ask}"
+time_unclear = "Nothing was planned. \"{when}\" isn't clear as a time. {ask}"
+about_missing = "Nothing was planned. What to open, or what to remind them of, is missing. {ask}"
+didnt_save = "Nothing was planned. It didn't get saved."
+each_list = "{list}: {items}"
+empty_list = "{list}: empty"
+open_windows = "Open windows: {all}"
+day_unclear = "Nothing was looked up. \"{day}\" isn't clear as a day. {ask}"
+a_setting = "{name}: {now}. It can be: {all}"
+plan_number = "plan {id}"
+timer_number = "timer {id}"
+
+
+# Our own line under his answer, and the buttons beside it
+cancel = "Cancel"
+shutdown = "Shutdown"
+restart = "Restart"
+reminder = "Reminder"
+alarm = "Alarm"
+cancelled_line = "Cancelled: {what}, {when}"
+timer = "Timer"
+timer_for = "Timer for {name}"
+stopwatch = "Stopwatch"
+it_runs = "running"
+time_left = "{length} left"
+ringing = "ringing"
+paused = "paused"
+on_the_list = "{list} list: {items} added"
+off_the_list = "{list} list: {items} taken off"
+ticked_off = "{list} list: {items} ticked off"
+phrase_line = "{when} = {then}"
+phrase_gone = "{when} means nothing special any more"
+setting_line = "{name}: {now}"
+
 [in_a_file]
 
 # What a word of statistics means, in the way the calculator shows its work: what it is for, the
