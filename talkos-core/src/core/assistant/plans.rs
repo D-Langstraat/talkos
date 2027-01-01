@@ -16,6 +16,8 @@
 //     it is there, or gone, the AI gets "done" with its number and time.
 //   - By number: plans and timers count by themselves, so the list says
 //     "plan 3" and "timer 3".
+//   - Without a number a cancel goes by what it is: "the shutdown", "the pasta
+//     timer". Only when exactly one fits is it cancelled.
 //   - Right now: shutting down without a time asks first, the way it always did.
 // ============================================================================
 
@@ -119,6 +121,33 @@ impl One {
                 _ => schedule::with_capital(&todo.text),
             },
         }
+    }
+
+    /// Whether it is of the kind that stands in the blank "what".
+    fn is_a(&self, what: &str) -> bool {
+        match self {
+            One::Timer(timer) => match what {
+                "timer" => timer.kind == timers::Kind::Timer,
+                "stopwatch" => timer.kind == timers::Kind::Stopwatch,
+                "alarm" => timer.kind == timers::Kind::Alarm,
+                _ => false,
+            },
+            One::Plan(todo) => match what {
+                "alarm" => schedule::rings(todo),
+                "remind" => todo.kind == Kind::Remind && !schedule::rings(todo),
+                "shut down" => goes_off(&todo.text) == Some(PowerAction::ShutDown),
+                "restart" => goes_off(&todo.text) == Some(PowerAction::Restart),
+                "open" => todo.text.to_lowercase().starts_with("open "),
+                _ => false,
+            },
+        }
+    }
+
+    /// Whether all of these words stand in what it is.
+    fn is_called(&self, name: &[String]) -> bool {
+        let own = content_words(&[self.kind(), self.in_words()].join(" "));
+        name.iter()
+            .all(|word| own.iter().any(|one| same(one, word)))
     }
 
     /// Returns when it is, for our line: "today at 6:00 PM", "10 minutes".
@@ -393,7 +422,61 @@ impl Assistant {
 
     // -- cancel -----------------------------------------------------------------
 
-    /// Takes one off by its number, and looks whether it's gone.
+    /// Finds the one that is meant by what it is: its kind, its name, or both.
+    /// Returns what the AI hears when none fits or several do.
+    fn the_plan_meant<'a>(&self, all: &'a [One], input: &Value) -> Result<&'a One, Stop> {
+        // These say that something is planned, and not what.
+        const NO_NAME: &[&str] = &[
+            "plan",
+            "planned",
+            "scheduled",
+            "timer",
+            "alarm",
+            "reminder",
+            "remind",
+            "one",
+            "pc",
+            "computer",
+        ];
+        let what = one_of(PLANS, input, "what", WHAT).ok().flatten();
+        // A small model puts "shutdown" or "pasta" in any of these.
+        let said: Vec<String> = ["about", "number"]
+            .into_iter()
+            .chain(what.is_none().then_some("what"))
+            .filter_map(|blank| text(input, blank))
+            .collect();
+        let said = said.join(" ");
+        let mut name = content_words(&said);
+        name.retain(|word| !NO_NAME.iter().any(|no| same(no, word)));
+        let (lines, ask) = (in_lines(all), blanks::ask());
+        if what.is_none() && name.is_empty() {
+            return Err(Stop::Exact(t!("folders.no_number", all = lines, ask = ask)));
+        }
+        let called = |one: &&One| one.is_called(&name);
+        let of_kind = |one: &&One| what.is_none_or(|what| one.is_a(what));
+        let mut fits: Vec<&One> = all.iter().filter(of_kind).filter(called).collect();
+        // The name counts more than the kind, which is easy to get wrong.
+        if fits.is_empty() && !name.is_empty() {
+            fits = all.iter().filter(called).collect();
+        }
+        let as_lines = |some: &mut dyn Iterator<Item = &One>| some.map(One::as_a_line).collect();
+        let lines: Vec<String> = match fits.as_slice() {
+            [one] => return Ok(one),
+            [] => as_lines(&mut all.iter()),
+            several => as_lines(&mut several.iter().copied()),
+        };
+        Err(match fits.is_empty() {
+            true => {
+                let name = name.join(" ");
+                let what = Some(name.as_str()).filter(|name| !name.is_empty());
+                blanks::not_there(what.or(input["what"].as_str()).unwrap_or_default(), &lines)
+            }
+            false => blanks::several_fit(&lines),
+        })
+    }
+
+    /// Takes one off, by its number or by what it is, and looks whether it's
+    /// gone.
     fn cancels_one(&mut self, input: &Value) -> Did {
         let all = self.all_planned();
         if all.is_empty() {
@@ -433,11 +516,12 @@ impl Assistant {
                 );
                 return Err(Stop::Exact(says));
             }
-            // No number, or "3" alone with a plan 3 and a timer 3.
-            _ => {
+            // "3" alone with a plan 3 and a timer 3.
+            [_, ..] => {
                 let says = t!("folders.no_number", all = lines, ask = ask);
                 return Err(Stop::Exact(says));
             }
+            [] => self.the_plan_meant(&all, input)?,
         };
         let order = ["cancel ", &one.number()].concat();
         if let Some(waits) = self.waits_for_a_word(order) {

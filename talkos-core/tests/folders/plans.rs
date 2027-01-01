@@ -67,6 +67,56 @@ fn a_shutdown_is_planned_and_cancelled() {
     assert!(got.contains("plan 1: shut down the computer, "), "{got}");
 }
 
+/// Without a number it goes by what it is. One that fits is cancelled, and when
+/// none or several do, nothing is.
+#[test]
+fn it_is_cancelled_by_what_it_is() {
+    let mut s = setup(&[]);
+    let new = |what: &str, when: &str, about: &str| json!({ "do": "new", "what": what, "when": when, "about": about });
+    for input in [
+        new("shut down", "in 2 hours", ""),
+        new("timer", "10 minutes", "rice"),
+        new("timer", "4 minutes", "eggs"),
+        new("remind", "in 3 hours", "water the ferns"),
+        new("alarm", "in 5 hours", ""),
+    ] {
+        let (reply, got) = plans(&mut s, "set that for me please", input);
+        assert!(reply.changed.is_some(), "{got}");
+    }
+    let mut cancel = |what: &str, about: &str| {
+        let input = json!({ "do": "cancel", "what": what, "about": about });
+        plans(&mut s, "cancel it", input).1
+    };
+    let got = cancel("timer", "");
+    assert!(
+        got.contains("These fit: ") && got.contains("timer 1: rice"),
+        "{got}"
+    );
+    assert!(!got.contains("shut down"), "{got}");
+    let got = cancel("timer", "soup");
+    assert!(
+        got.contains("\"soup\" isn't there. This is there: plan 1"),
+        "{got}"
+    );
+    let got = cancel("restart", "");
+    assert!(got.contains("\"restart\" isn't there."), "{got}");
+    for (what, about, gone) in [
+        ("timer", "the eggs", "eggs"),
+        ("shut down", "", "shut down the computer"),
+        ("alarm", "", "alarm"),
+        // The name counts, also with the wrong kind.
+        ("timer", "ferns", "water the ferns"),
+        ("timer", "", "rice"),
+    ] {
+        let got = cancel(what, about);
+        assert!(
+            got.contains("Cancelled: ") && got.contains(gone),
+            "{what}: {got}"
+        );
+    }
+    assert!(cancel("shut down", "").contains("Nothing is planned."));
+}
+
 /// A plan to go off that came out of the blanks really does it: a minute before
 /// it says so, and then the computer goes off.
 #[test]
