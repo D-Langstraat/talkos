@@ -43,10 +43,11 @@ pub(super) const WINDOWS: &str = "windows";
 pub(super) const PROGRAMS: &str = "programs";
 pub(super) const WEATHER: &str = "weather";
 pub(super) const CHATS: &str = "chats";
+pub(super) const PHRASES: &str = "phrases";
 
 /// Every folder, by the name that the AI knows.
 pub(super) const ALL: &[&str] = &[
-    PLANS, MUSIC, LISTS, WINDOWS, PROGRAMS, WEATHER, CHATS, ];
+    PLANS, MUSIC, LISTS, WINDOWS, PROGRAMS, WEATHER, CHATS, PHRASES, ];
 
 /// So many things at most stand in a list that the AI gets.
 pub(super) const AT_MOST: usize = 10;
@@ -244,6 +245,7 @@ impl Assistant {
             (PROGRAMS, programs::is_its(order)),
             (WEATHER, weather_tool::is_its(order)),
             (CHATS, chat_tool::is_its(order)),
+            (PHRASES, self.is_a_phrase(order)),
         ];
         let mut all = is_its_own.into_iter();
         all.find_map(|(folder, is_its)| is_its.then_some(folder))

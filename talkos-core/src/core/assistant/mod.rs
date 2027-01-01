@@ -125,6 +125,7 @@ mod own_desktop;
 pub mod own_keys;
 mod own_parts;
 mod permissions;
+mod phrases;
 mod pictures;
 mod pieces;
 mod place;

@@ -5667,6 +5667,9 @@ weather_place = "a town. Empty for where they live"
 weather_day = "today, tomorrow or a weekday"
 chats = "Their chats with Paco, and what Paco keeps about them."
 chats_which = "the chat or the kind of data"
+phrases = "Words and hot keys of their own that stand for something else."
+phrases_when = "the phrase, or the keys like Ctrl+Alt+M"
+phrases_then = "what it should do, one step a line, written so it makes sense in a new chat"
 
 # What the AI gets back. {ask} is always the sentence below.
 ask = "Ask them. Put your best guess on a button with offer_a_button, and say they can type what they mean."
