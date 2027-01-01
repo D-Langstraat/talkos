@@ -200,6 +200,7 @@ pub mod trouble;
 mod typed_in;
 mod typed_times;
 mod understand;
+mod undo_tool;
 mod untouched;
 mod update_rows;
 mod updating;

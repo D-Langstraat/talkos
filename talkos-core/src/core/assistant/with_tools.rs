@@ -44,6 +44,7 @@ use super::said_at::by_the_clock;
 use super::save_it;
 use super::shortcuts::Wish;
 use super::thinking;
+use super::undo_tool;
 use super::weather_tool;
 use super::window_tool;
 use super::{shape, temper, work};
@@ -756,6 +757,15 @@ const SKILLS: &[Skill] = &[
         here: None,
         is_there: |_| true,
         run: Assistant::in_paco,
+    },
+    Skill {
+        name: blanks::UNDO,
+        purpose: || t!("folders.undo"),
+        doing: || t!("tools.doing_it"),
+        inputs: undo_tool::inputs,
+        here: None,
+        is_there: |_| true,
+        run: Assistant::in_undo,
     },
 ];
 

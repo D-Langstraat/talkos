@@ -26,6 +26,7 @@ use super::lists;
 use super::music;
 use super::programs;
 use super::reply::{Choice, Reply};
+use super::undo_tool;
 use super::weather_tool;
 use super::window_tool;
 use super::with_tools::{ForTheWindow, Found, Ran};
@@ -45,10 +46,11 @@ pub(super) const WEATHER: &str = "weather";
 pub(super) const CHATS: &str = "chats";
 pub(super) const PHRASES: &str = "phrases";
 pub(super) const PACO: &str = "paco";
+pub(super) const UNDO: &str = "undo";
 
 /// Every folder, by the name that the AI knows.
 pub(super) const ALL: &[&str] = &[
-    PLANS, MUSIC, LISTS, WINDOWS, PROGRAMS, WEATHER, CHATS, PHRASES, PACO, ];
+    PLANS, MUSIC, LISTS, WINDOWS, PROGRAMS, WEATHER, CHATS, PHRASES, PACO, UNDO, ];
 
 /// So many things at most stand in a list that the AI gets.
 pub(super) const AT_MOST: usize = 10;
@@ -248,6 +250,7 @@ impl Assistant {
             (CHATS, chat_tool::is_its(order)),
             (PHRASES, self.is_a_phrase(order)),
             (PACO, self.is_about_himself(order)),
+            (UNDO, undo_tool::is_its(order)),
         ];
         let mut all = is_its_own.into_iter();
         all.find_map(|(folder, is_its)| is_its.then_some(folder))
