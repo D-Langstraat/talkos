@@ -5652,6 +5652,8 @@ plans = "Shuts down or restarts the computer, now or at a time. Opens something 
 plans_when = "now, in 2 hours, tomorrow at 9, every weekday at 7:55"
 plans_about = "what to open, or what to remind them of"
 plans_number = "which one to cancel, from the list"
+music = "Plays, pauses and skips songs, films and shows they have."
+music_what = "a title, an artist, or \"random\""
 
 # What the AI gets back. {ask} is always the sentence below.
 ask = "Ask them. Put your best guess on a button with offer_a_button, and say they can type what they mean."

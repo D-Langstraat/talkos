@@ -273,6 +273,12 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     {
         return None;
     }
+    named(rest, sure).map(Wish::Play)
+}
+
+/// Reads a name the way people say one: "the album Night Ferry", "the next
+/// episode of Harbor Lights", "Tin Roof".
+pub(super) fn named(rest: &str, sure: bool) -> Option<Play> {
     let mut play = Play {
         sure,
         ..Play::default()
@@ -367,7 +373,7 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         .trim_matches(['"', '\'', '\u{201c}', '\u{201d}'])
         .to_string();
     let named = !play.name.is_empty() && !PLAYER.contains(&play.name.to_lowercase().as_str());
-    (named || play.step != Step::None).then_some(Wish::Play(play))
+    (named || play.step != Step::None).then_some(play)
 }
 
 fn step_of(word: &str) -> Option<Step> {
@@ -1512,7 +1518,7 @@ fn percent_decoded(text: &str) -> String {
 }
 
 /// Shows, albums and films, by name.
-fn names(items: &[Item]) -> Vec<String> {
+pub(super) fn names(items: &[Item]) -> Vec<String> {
     let mut groups: BTreeMap<&str, Vec<&Item>> = BTreeMap::new();
     let mut names = Vec::new();
     for item in items.iter().filter(|i| !i.empty_marker) {
@@ -1537,7 +1543,7 @@ fn names(items: &[Item]) -> Vec<String> {
     names
 }
 
-fn summary(items: &[Item]) -> String {
+pub(super) fn summary(items: &[Item]) -> String {
     let some = |kind: Kind, numbered: Option<bool>| {
         items
             .iter()

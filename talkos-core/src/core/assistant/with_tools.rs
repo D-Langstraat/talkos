@@ -28,6 +28,7 @@ use super::gate::Personal;
 use super::goes_along;
 use super::intent::{Fact, Intent};
 use super::make::{self, NewPaper, Paper};
+use super::music;
 use super::old_talk;
 use super::pictures::{self, WIDE_THERE};
 use super::plans;
@@ -676,6 +677,15 @@ const SKILLS: &[Skill] = &[
         here: None,
         is_there: |_| true,
         run: Assistant::in_plans,
+    },
+    Skill {
+        name: blanks::MUSIC,
+        purpose: || t!("folders.music"),
+        doing: || t!("tools.doing_it"),
+        inputs: music::inputs,
+        here: None,
+        is_there: |_| true,
+        run: Assistant::in_music,
     },
 ];
 

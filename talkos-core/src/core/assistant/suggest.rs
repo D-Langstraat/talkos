@@ -191,6 +191,30 @@ pub(super) fn any_of(text: &str) -> Option<Any> {
     shortly(text).or_else(|| politely(text))
 }
 
+/// What plays when a name is missing or says "random": a song at once, and the
+/// others behind it, so that there is a next one.
+pub(super) fn at_random(what: &str) -> Option<Any> {
+    const OPEN: &[&str] = &["random", "anything", "something", "any", "shuffle"];
+    const MUSIC: &[&str] = &["music", "some music", "my music", "a song", "songs"];
+    let low = what.trim().to_lowercase();
+    let low = low.as_str();
+    let any = match low.is_empty() || OPEN.contains(&low) || MUSIC.contains(&low) {
+        true => Any {
+            kind: MUSIC.contains(&low).then_some(Kind::Audio),
+            count: Some(1),
+            // Never the name of anything.
+            said: "random".to_string(),
+            ..Any::default()
+        },
+        false => any_of(&["play ", low].concat())?,
+    };
+    let goes_on = any.count == Some(1) && any.kind != Some(Kind::Video) && any.like.is_empty();
+    Some(match goes_on {
+        true => Any { count: None, ..any },
+        false => any,
+    })
+}
+
 fn politely(text: &str) -> Option<Any> {
     let low = text.to_lowercase().replace('\u{2019}', "'");
     let words: Vec<&str> = low

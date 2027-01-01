@@ -101,6 +101,7 @@ pub mod menu;
 mod mic_button;
 mod mistyped;
 mod moving;
+mod music;
 mod my_data;
 pub mod names;
 mod nearest;

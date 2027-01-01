@@ -161,7 +161,7 @@ impl Assistant {
         reply.for_anyone()
     }
 
-    fn mute_the_player(&mut self, on: bool) -> Reply {
+    pub(super) fn mute_the_player(&mut self, on: bool) -> Reply {
         let plays = self.players().into_iter().find(|p| p.plays || p.paused);
         let Some(player) = plays else {
             return Reply::say(t!("playing.nothing_is_playing_right_now"));

@@ -21,6 +21,7 @@
 // ============================================================================
 
 use super::engine::{Assistant, Session};
+use super::music;
 use super::reply::{Choice, Reply};
 use super::with_tools::{ForTheWindow, Found, Ran};
 use crate::t;
@@ -31,10 +32,11 @@ use serde_json::{json, Value};
 // ============================================================================
 
 pub(super) const PLANS: &str = "plans";
+pub(super) const MUSIC: &str = "music";
 
 /// Every folder, by the name that the AI knows.
 pub(super) const ALL: &[&str] = &[
-    PLANS, ];
+    PLANS, MUSIC, ];
 
 /// So many things at most stand in a list that the AI gets.
 pub(super) const AT_MOST: usize = 10;
@@ -226,6 +228,7 @@ impl Assistant {
     pub(super) fn folder_for(&self, order: &str) -> Option<&'static str> {
         let is_its_own = [
             (PLANS, self.is_a_plan(order)),
+            (MUSIC, music::is_its(order)),
         ];
         let mut all = is_its_own.into_iter();
         all.find_map(|(folder, is_its)| is_its.then_some(folder))

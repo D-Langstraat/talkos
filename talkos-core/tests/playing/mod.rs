@@ -4,7 +4,7 @@
 use super::*;
 
 /// Files, and a computer with a player for them.
-fn with_media(files: &[&str]) -> Setup {
+pub(crate) fn with_media(files: &[&str]) -> Setup {
     let setup = setup(&[]);
     add(&setup, files);
     setup.write(".apps.tsv", "Player=AudioVideo\n");
@@ -26,7 +26,7 @@ fn add(setup: &Setup, files: &[&str]) {
     }
 }
 
-fn started(setup: &Setup) -> Vec<String> {
+pub(crate) fn started(setup: &Setup) -> Vec<String> {
     let all = setup.pretended();
     let home = format!("{}/", setup.home.display());
     all.iter()
@@ -40,7 +40,7 @@ const SHOW: &[&str] = &[
     "Videos/Harbor Lights/Season 2/S02E02 - Who's Got the Oars.mkv",
     "Videos/Harbor Lights/Season 2/S02E03 - Fog.mkv",
 ];
-const ALBUM: &[&str] = &[
+pub(crate) const ALBUM: &[&str] = &[
     "Music/The Tin Cups/Low Tide/02 - Lanterns.mp3",
     "Music/The Tin Cups/Low Tide/01 - Paper Boats.mp3",
 ];
@@ -404,7 +404,7 @@ fn a_private_chat_keeps_no_list() {
 }
 
 /// A music player that goes on without a window.
-fn heard(setup: &Setup, state: &str) {
+pub(crate) fn heard(setup: &Setup, state: &str) {
     setup.write(
         ".players",
         &format!(
