@@ -389,7 +389,7 @@ impl Assistant {
     }
 
     /// Newest first, without the ones in which nothing was said.
-    fn all_chats(&self) -> Vec<Conversation> {
+    pub(super) fn all_chats(&self) -> Vec<Conversation> {
         let mut all = self
             .parts
             .memory
@@ -405,7 +405,7 @@ impl Assistant {
         all
     }
 
-    fn line(&self, chat: &Conversation) -> ChatLine {
+    pub(super) fn line(&self, chat: &Conversation) -> ChatLine {
         ChatLine {
             id: chat.id,
             title: chat.title.clone().unwrap_or_else(|| "No name yet".into()),
@@ -466,7 +466,7 @@ impl Assistant {
     }
 
     /// The chats that someone means. Never an empty list.
-    fn which_chats(&self, which: &Which) -> Result<Vec<Conversation>, Box<Reply>> {
+    pub(super) fn which_chats(&self, which: &Which) -> Result<Vec<Conversation>, Box<Reply>> {
         let all = self.all_chats();
         let (found, missing): (Vec<Conversation>, String) = match which {
             Which::This => (

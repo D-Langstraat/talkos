@@ -5665,6 +5665,8 @@ programs_what = "the program. For update: Paco or everything"
 weather = "The weather now and in the next days."
 weather_place = "a town. Empty for where they live"
 weather_day = "today, tomorrow or a weekday"
+chats = "Their chats with Paco, and what Paco keeps about them."
+chats_which = "the chat or the kind of data"
 
 # What the AI gets back. {ask} is always the sentence below.
 ask = "Ask them. Put your best guess on a button with offer_a_button, and say they can type what they mean."

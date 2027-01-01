@@ -617,19 +617,20 @@ fn what_a_skill_shows_is_in_the_answer() {
     let mut s = with_the_cloud();
     does(&mut s, "do geese fly at night", &["Often.".into()]);
     s.order("new chat");
-    let order = |order: &str| call("do_it", json!({ "order": order }));
+    let chats = |to_do: &str| call("chats", json!({ "do": to_do }));
+    let menu = call("paco", json!({ "do": "open menu" }));
     let answer = "There they are.".to_string();
-    let all = &[order("show my chats"), answer.clone()];
+    let all = &[chats("show all"), answer.clone()];
     let reply = does(&mut s, "which chats do we have", all);
     assert!(reply.text == answer && !reply.chats.is_empty(), "{reply:?}");
-    let open = &[order("open your settings"), answer.clone()];
+    let open = &[menu, answer.clone()];
     let reply = does(&mut s, "open the place where I set you up", open);
     assert!(reply.text == answer && reply.menu.is_some(), "{reply:?}");
     // In another chat nobody goes on with the question from this one.
     let reply = does(
         &mut s,
         "enough of this, begin anew",
-        &[order("new chat"), answer.clone()],
+        &[chats("new"), answer.clone()],
     );
     assert!(reply.ok && reply.text != answer, "{reply:?}");
 }

@@ -21,6 +21,7 @@ use super::abilities;
 use super::blanks;
 use super::brain::{Carries, NoAnswer, Question};
 use super::brought::AT_MOST;
+use super::chat_tool;
 use super::chats::ChatLine;
 use super::engine::{looks_secret, tokens, Assistant, OnProgress, Pending, Session, Turn};
 use super::from_pages;
@@ -726,6 +727,15 @@ const SKILLS: &[Skill] = &[
         here: None,
         is_there: |_| true,
         run: Assistant::in_weather,
+    },
+    Skill {
+        name: blanks::CHATS,
+        purpose: || t!("folders.chats"),
+        doing: || t!("tools.doing_it"),
+        inputs: chat_tool::inputs,
+        here: None,
+        is_there: |_| true,
+        run: Assistant::in_chats,
     },
 ];
 

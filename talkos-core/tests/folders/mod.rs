@@ -13,6 +13,7 @@
 //     only pretends.
 // ============================================================================
 
+mod chats;
 mod lists;
 mod music;
 mod plans;

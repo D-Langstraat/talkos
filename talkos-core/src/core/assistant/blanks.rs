@@ -20,6 +20,7 @@
 //     them. do_it asks folder_for() and sends an order on to its folder.
 // ============================================================================
 
+use super::chat_tool;
 use super::engine::{Assistant, Session};
 use super::lists;
 use super::music;
@@ -41,10 +42,11 @@ pub(super) const LISTS: &str = "lists";
 pub(super) const WINDOWS: &str = "windows";
 pub(super) const PROGRAMS: &str = "programs";
 pub(super) const WEATHER: &str = "weather";
+pub(super) const CHATS: &str = "chats";
 
 /// Every folder, by the name that the AI knows.
 pub(super) const ALL: &[&str] = &[
-    PLANS, MUSIC, LISTS, WINDOWS, PROGRAMS, WEATHER, ];
+    PLANS, MUSIC, LISTS, WINDOWS, PROGRAMS, WEATHER, CHATS, ];
 
 /// So many things at most stand in a list that the AI gets.
 pub(super) const AT_MOST: usize = 10;
@@ -241,6 +243,7 @@ impl Assistant {
             (WINDOWS, window_tool::is_its(order)),
             (PROGRAMS, programs::is_its(order)),
             (WEATHER, weather_tool::is_its(order)),
+            (CHATS, chat_tool::is_its(order)),
         ];
         let mut all = is_its_own.into_iter();
         all.find_map(|(folder, is_its)| is_its.then_some(folder))

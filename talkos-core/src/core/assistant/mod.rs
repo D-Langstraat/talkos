@@ -25,6 +25,7 @@ pub mod brought;
 mod browser;
 mod by_name;
 mod changed;
+mod chat_tool;
 pub mod chats;
 mod claims;
 mod clock;
