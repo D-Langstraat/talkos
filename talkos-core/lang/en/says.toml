@@ -5670,6 +5670,8 @@ chats_which = "the chat or the kind of data"
 phrases = "Words and hot keys of their own that stand for something else."
 phrases_when = "the phrase, or the keys like Ctrl+Alt+M"
 phrases_then = "what it should do, one step a line, written so it makes sense in a new chat"
+paco = "Changes Paco himself: his colors, bubbles, voice, how much he talks, how long he thinks, local or cloud AI. Opens his menu."
+paco_to = "the new value"
 
 # What the AI gets back. {ask} is always the sentence below.
 ask = "Ask them. Put your best guess on a button with offer_a_button, and say they can type what they mean."

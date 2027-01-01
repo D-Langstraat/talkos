@@ -32,6 +32,7 @@ use super::lists;
 use super::make::{self, NewPaper, Paper};
 use super::music;
 use super::old_talk;
+use super::paco;
 use super::phrases;
 use super::pictures::{self, WIDE_THERE};
 use super::plans;
@@ -746,6 +747,15 @@ const SKILLS: &[Skill] = &[
         here: None,
         is_there: |_| true,
         run: Assistant::in_phrases,
+    },
+    Skill {
+        name: blanks::PACO,
+        purpose: || t!("folders.paco"),
+        doing: || t!("tools.doing_it"),
+        inputs: paco::inputs,
+        here: None,
+        is_there: |_| true,
+        run: Assistant::in_paco,
     },
 ];
 

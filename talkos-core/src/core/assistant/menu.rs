@@ -234,6 +234,16 @@ pub(super) struct Wanted {
     about: Vec<String>,
 }
 
+impl Wanted {
+    /// The menu as it opens, and no page or setting of it.
+    pub(super) fn all_of_it() -> Self {
+        Self {
+            tab: None,
+            about: Vec::new(),
+        }
+    }
+}
+
 /// A phrase for one of his own pages, said while something else is at work.
 /// It is looked up where all their phrases are, and nobody has to think.
 pub fn opens_meanwhile(text: &str) -> Option<Reply> {

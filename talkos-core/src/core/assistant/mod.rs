@@ -124,6 +124,7 @@ mod others_words;
 mod own_desktop;
 pub mod own_keys;
 mod own_parts;
+mod paco;
 mod permissions;
 mod phrases;
 mod pictures;
