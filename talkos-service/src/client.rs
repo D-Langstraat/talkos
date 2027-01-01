@@ -661,6 +661,23 @@ impl Client {
         self.wait_for_answer(ToService::Pick(say.to_string()), &mut |_| {})
     }
 
+    /// Pressed in the menu, with an answer for the chat.
+    ///
+    /// `say` are the words that belong to the button. `on_progress` is called
+    /// for each piece of news on the way.
+    pub fn press(
+        &mut self,
+        say: &str,
+        on_progress: &mut dyn FnMut(Progress),
+    ) -> std::io::Result<(Reply, Status)> {
+        if let Client::Own(own) = self {
+            let (assistant, session) = own.as_mut();
+            let reply = assistant.pressed_in_the_menu(session, say, on_progress);
+            return Ok((reply, assistant.status()));
+        }
+        self.wait_for_answer(ToService::Press(say.to_string()), on_progress)
+    }
+
     /// Typed into the line of the menu.
     ///
     /// `here` says what the menu was showing.

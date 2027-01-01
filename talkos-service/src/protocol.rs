@@ -56,6 +56,8 @@ pub enum ToService {
     /// One of the sentences of the menu, picked there. Answered like
     /// something said, and kept out of the chat.
     Pick(String),
+    /// The same with an answer for the chat, like a chat to open.
+    Press(String),
     /// Typed into the line of the menu, with where that was.
     AskThere(Here, String),
     /// What the user has typed so far. Answered with

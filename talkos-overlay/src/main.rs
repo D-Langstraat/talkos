@@ -188,6 +188,17 @@ const BESIDE: f32 = 28.0;
 /// press isn't meant to open it again.
 const SAME_PRESS: Duration = Duration::from_millis(400);
 
+/// How a line comes to him.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum How {
+    Typed,
+    /// A command from further up, which may need the folder that it ran in.
+    Again,
+    /// A button of the settings window. Its words are ours, so nobody has to
+    /// read them.
+    Pressed,
+}
+
 #[derive(Debug, Clone)]
 enum Message {
     /// Shift and Tab.
@@ -351,6 +362,8 @@ enum Message {
     Show(String),
     /// Said in the chat, so the menu gets out of its way.
     FromMenu(String),
+    /// More of the chats from before, in the list itself.
+    OlderChats,
     /// The date was pressed: Ubuntu's own calendar, and not a word about it.
     Calendar,
     /// A box in the menu, by its word.
@@ -1530,7 +1543,7 @@ impl App {
                 };
                 let command = found.say.clone();
                 self.stop_searching();
-                self.say_or_run(command, true)
+                self.say_or_run(command, How::Again)
             }
             Message::Send if self.question.is_some() => {
                 if self.is_too_soon() {
@@ -1562,7 +1575,7 @@ impl App {
                 operation::focus(INPUT)
             }
             Message::Say(words) => self.say(words),
-            Message::RunAgain(words) => self.say_or_run(words, true),
+            Message::RunAgain(words) => self.say_or_run(words, How::Again),
             Message::Progress(Progress::Doing(what)) => {
                 self.doing = Some(what);
                 Task::none()
@@ -2150,6 +2163,12 @@ impl App {
                 ])
             }
             Message::FromMenu(say) => self.does(menu::Does::Leave(say)),
+            Message::OlderChats => {
+                if let Some(open) = &mut self.settings {
+                    open.shows_older();
+                }
+                Task::none()
+            }
             Message::Calendar => {
                 let hide = self.hide_the_menu();
                 // The desktop does it at once, he only when it can't.
@@ -2752,7 +2771,9 @@ impl App {
             menu::Does::Ask => self.ask_there(),
             menu::Does::Write(say) => self.update(Message::Write(say)),
             menu::Does::Leave(say) => {
-                Task::batch([self.hide_the_menu(), operation::focus(INPUT), self.say(say)])
+                let hide = self.hide_the_menu();
+                let pressed = self.say_or_run(say, How::Pressed);
+                Task::batch([hide, operation::focus(INPUT), pressed])
             }
             // Going back from a question is a no, so that a yes to something
             // else can't be taken for one to this.
@@ -3575,12 +3596,10 @@ impl App {
     }
 
     fn say(&mut self, words: String) -> Task<Message> {
-        self.say_or_run(words, false)
+        self.say_or_run(words, How::Typed)
     }
 
-    /// `again` is a command from further up, which may need the folder that it
-    /// ran in.
-    fn say_or_run(&mut self, words: String, again: bool) -> Task<Message> {
+    fn say_or_run(&mut self, words: String, how: How) -> Task<Message> {
         if words.is_empty() {
             return Task::none();
         }
@@ -3612,9 +3631,10 @@ impl App {
         self.said.push(words.clone());
         // An update ends a private chat, and its words don't go into another.
         let kept = (!self.status.private).then(|| words.clone());
-        self.send(words.clone(), kept, move |client, progress| match again {
-            true => client.run_again(&words, progress),
-            false => client.say(&words, progress),
+        self.send(words.clone(), kept, move |client, progress| match how {
+            How::Again => client.run_again(&words, progress),
+            How::Pressed => client.press(&words, progress),
+            How::Typed => client.say(&words, progress),
         })
     }
 

@@ -739,6 +739,8 @@ pub struct Assistant {
     pub(super) by_menu: bool,
     /// By a press in the window, and not by a plan whose time has come.
     pub(super) was_picked: bool,
+    /// It was pressed in the settings window, and the answer goes to the chat.
+    pub(super) by_a_press: bool,
     /// What stands on a button is one order, whatever name is in it.
     pub(super) on_a_button: Option<String>,
     /// An AI wants this order done. What only a press or a typed word of theirs
@@ -978,6 +980,7 @@ impl Assistant {
             kept_request: true,
             by_menu: false,
             was_picked: false,
+            by_a_press: false,
             on_a_button: None,
             by_an_ai: false,
             in_the_menu: false,
@@ -1750,7 +1753,7 @@ impl Assistant {
         let in_exact_words = std::mem::take(&mut session.in_exact_words);
         let by_a_press = session.choices.iter().any(|c| c.say == theirs) && !in_exact_words;
         self.on_a_button = (self.was_picked || by_a_press).then(|| theirs.trim().to_string());
-        let a_button = self.by_menu || offered;
+        let a_button = self.by_menu || self.by_a_press || offered;
         self.pressed = a_button && session.pending.is_none() && is_known_exactly(text);
         // What is written on a button of mine needs no reading, and neither
         // does what they just said yes to.

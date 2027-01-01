@@ -74,7 +74,7 @@ impl Assistant {
 
     /// Words of his own, from a button, the menu, a tool or a phrase of theirs.
     pub(super) fn is_of_his_own(&self) -> bool {
-        self.settled || self.pressed || self.by_menu || self.in_a_shortcut
+        self.settled || self.pressed || self.by_menu || self.by_a_press || self.in_a_shortcut
     }
 
     /// Whether somebody has to understand this, and no rule can do it.

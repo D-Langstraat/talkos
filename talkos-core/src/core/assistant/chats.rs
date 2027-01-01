@@ -424,11 +424,6 @@ impl Assistant {
         all.iter().take(most).map(|chat| self.line(chat)).collect()
     }
 
-    /// How many there are.
-    pub(super) fn count_chats(&self) -> usize {
-        self.all_chats().len()
-    }
-
     fn list_chats(&self, after: usize) -> Reply {
         let all = self.all_chats();
         let to = all.len().min(after + LISTED);

@@ -242,7 +242,8 @@ fn as_text(tab: &Tab) -> String {
     let mut all = format!("Page \"{}\":\n", tab.title);
     for row in tab.sections.iter().flat_map(|s| &s.rows) {
         // Chats and folders have names of their own, and those stay here.
-        if matches!(row.kind, Kind::Chat | Kind::Deeds | Kind::Link | Kind::Deed) {
+        let has_no_state = [Kind::Chat, Kind::More, Kind::Deeds, Kind::Link, Kind::Deed];
+        if has_no_state.contains(&row.kind) {
             continue;
         }
         let labels: Vec<&str> = row.choices.iter().map(|c| c.label.as_str()).collect();

@@ -642,6 +642,7 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
             | ToService::With(..)
             | ToService::Secret(_)
             | ToService::Pick(_)
+            | ToService::Press(_)
             | ToService::AskThere(..) => {
                 let mut gone = false;
                 runner::a_request_came();
@@ -674,6 +675,9 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
                     ToService::Pick(say) => {
                         assistant.picked_in_the_menu(&mut session, say, &mut on_progress)
                     }
+                    ToService::Press(say) => {
+                        assistant.pressed_in_the_menu(&mut session, say, &mut on_progress)
+                    }
                     ToService::AskThere(here, text) => {
                         assistant.asked_in_the_menu(&mut session, here, text, &mut on_progress)
                     }
@@ -695,7 +699,10 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
                 let text = shorten(&reply.text, 160);
                 // "Done." alone doesn't say what is done.
                 let text = match &request {
-                    ToService::Say(said) | ToService::Again(said) | ToService::Pick(said)
+                    ToService::Say(said)
+                    | ToService::Again(said)
+                    | ToService::Pick(said)
+                    | ToService::Press(said)
                         if text.len() < 12 =>
                     {
                         format!("{text} {}", shorten(said, 100))

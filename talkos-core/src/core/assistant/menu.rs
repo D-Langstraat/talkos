@@ -192,6 +192,9 @@ pub enum Kind {
     Deeds,
     /// A chat from before: to open, and to delete.
     Chat,
+    /// Makes the list of chats above it longer. The window does that by itself
+    /// and nothing is said.
+    More,
     /// Goes to a page behind this tab, whose name is what is said.
     Opens,
     /// Buttons at the end of a line, each with an answer to show right there.
@@ -223,8 +226,9 @@ const EACH: &str = "updates";
 /// The page with the folders he reads inside.
 const FOLDERS: &str = "folders";
 
-/// How many chats from before the menu has. The rest is one press further.
-const CHATS: usize = 12;
+/// How many chats from before are in sight at first, and how many more with each
+/// press on "Older chats".
+pub const CHATS: usize = 12;
 
 /// Asking for the menu itself, or for one part of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -930,7 +934,8 @@ fn the_sound(ask: Look) -> Option<Icon> {
 }
 
 impl Assistant {
-    /// New ones, and the ones from before.
+    /// New ones, and the ones from before. All of those go to the window, and it
+    /// shows the first few.
     fn chats_to_open(&self) -> Vec<Section> {
         let private = match self.is_private() {
             true => (t!("menu.end_private_chat"), "end the private chat"),
@@ -947,7 +952,7 @@ impl Assistant {
             None,
         );
         let mut before: Vec<Row> = self
-            .chat_lines(CHATS)
+            .chat_lines(usize::MAX)
             .into_iter()
             .map(|chat| {
                 let (when, open) = match chat.open {
@@ -959,10 +964,8 @@ impl Assistant {
                 row(&chat.title, Kind::Chat, &choices, None)
             })
             .collect();
-        if self.count_chats() > CHATS {
-            let more = format!("show chats after {CHATS}");
-            let older = [(t!("chats.older"), more.as_str())];
-            before.push(row("", Kind::Deeds, &older, None));
+        if before.len() > CHATS {
+            before.push(row("", Kind::More, &[(t!("chats.older"), "")], None));
         }
         vec![section("", vec![start]), section("", before)]
     }
@@ -1766,6 +1769,23 @@ impl Assistant {
         self.was_picked = true;
         let reply = self.handle(session, say, progress);
         self.by_menu = false;
+        self.was_picked = false;
+        reply
+    }
+
+    /// Pressed in the settings window, with an answer for the chat: a chat to
+    /// open, or all of them. What is written on a button needs nobody to read
+    /// it, so it never goes to the AI.
+    pub fn pressed_in_the_menu(
+        &mut self,
+        session: &mut Session,
+        say: &str,
+        progress: OnProgress,
+    ) -> Reply {
+        self.by_a_press = true;
+        self.was_picked = true;
+        let reply = self.handle(session, say, progress);
+        self.by_a_press = false;
         self.was_picked = false;
         reply
     }

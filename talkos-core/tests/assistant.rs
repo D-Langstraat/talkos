@@ -7533,6 +7533,46 @@ fn the_menu_has_the_chats_from_before() {
     );
 }
 
+/// All the chats go to the window, and "Older chats" is there only when they are
+/// more than it shows at first. A press there never asks an AI what it means,
+/// also while another question is open.
+#[test]
+fn a_press_in_the_settings_is_no_line_to_read() {
+    let mut s = setup(&[]);
+    for at in 0..30 {
+        s.say(&format!("what is {at} plus 100"));
+        s.say("new chat");
+    }
+    s.say("what is 5 plus 5");
+    let tab = s.assistant.menu().tabs.remove(0);
+    let rows = &tab.sections[1].rows;
+    let chats = rows.iter().filter(|row| row.kind == Kind::Chat).count();
+    assert_eq!((chats, rows.len()), (31, 32));
+    assert_eq!(rows[31].kind, Kind::More);
+
+    s.has_tools();
+    let press = |s: &mut Setup, say: &str| {
+        s.model.asked.lock().unwrap().clear();
+        let reply = s
+            .assistant
+            .pressed_in_the_menu(&mut s.session, say, &mut |_| {});
+        assert_eq!(s.questions_to_the_model(), 0, "{say}: {reply:?}");
+        reply
+    };
+    let all = press(&mut s, "show my chats");
+    assert_eq!(all.chats.len(), 31, "{all:?}");
+    let old = rows[20].choices[0].say.clone();
+    let asked = s.assistant.menu().tabs[0].sections[1].rows[3].choices[1].clone();
+    let asks = s
+        .assistant
+        .picked_in_the_menu(&mut s.session, &asked.say, &mut |_| {});
+    assert!(asks.asks, "{asks:?}");
+    let opened = press(&mut s, &old);
+    assert!(opened.talk.is_some(), "{opened:?}");
+    assert_eq!(s.assistant.menu().tabs[0].sections[1].rows.len(), 32);
+    assert!(press(&mut s, "new chat").ok);
+}
+
 #[test]
 fn asking_for_a_setting_opens_the_menu_there() {
     let mut s = setup(&[]);

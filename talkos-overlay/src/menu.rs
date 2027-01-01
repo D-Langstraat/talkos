@@ -12,7 +12,9 @@ use talkos_core::core::theme::Corner;
 use talkos_core::t;
 
 use talkos_core::core::assistant::asked_there::Here;
-use talkos_core::core::assistant::menu::{Icon, Kind, Menu, Picture, Row as Setting, Tab};
+use talkos_core::core::assistant::menu::{
+    Icon, Kind, Menu, Picture, Row as Setting, Section, Tab, CHATS,
+};
 use talkos_core::core::assistant::reply::Reply;
 use talkos_core::core::assistant::your_boxes::{EVERYTHING, HOW_MANY, LOCKED, TICKED};
 
@@ -116,6 +118,8 @@ pub struct Open {
     flipped: std::collections::HashSet<String>,
     /// What a touchpad moved over the volume, until it is a whole step.
     moved: f32,
+    /// How often they asked for older chats since they came to this page.
+    older: usize,
 }
 
 impl Open {
@@ -203,6 +207,7 @@ impl Open {
     pub fn show(&mut self, tab: usize) {
         // Ticks are for this time only. Coming back starts over.
         self.flipped.clear();
+        self.older = 0;
         self.tab = tab.min(self.menu.tabs.len().saturating_sub(1));
         self.explains = None;
         self.at = At::Tabs;
@@ -271,7 +276,28 @@ impl Open {
 
     fn rows(&self) -> impl Iterator<Item = &Setting> {
         let sections = self.part().into_iter().flat_map(|tab| &tab.sections);
-        sections.flat_map(|section| &section.rows)
+        sections.flat_map(|section| self.in_sight(section))
+    }
+
+    /// The rows of a section without the chats that they haven't asked for yet.
+    /// "Older chats" goes with the last of those.
+    fn in_sight<'a>(&self, section: &'a Section) -> impl Iterator<Item = &'a Setting> {
+        let most = CHATS * (self.older + 1);
+        let chats = section.rows.iter().filter(|row| row.kind == Kind::Chat);
+        let has_more = chats.count() > most;
+        let rows = section.rows.iter().enumerate();
+        let rows = rows.filter(move |(nth, row)| match row.kind {
+            Kind::Chat => *nth < most,
+            Kind::More => has_more,
+            _ => true,
+        });
+        rows.map(|(_, row)| row)
+    }
+
+    /// Makes the list of chats longer. The keys stay where they are, which is
+    /// the first of the new ones.
+    pub fn shows_older(&mut self) {
+        self.older += 1;
     }
 
     /// What is down: the things of a picture, or the places for it.
@@ -536,6 +562,10 @@ impl Open {
             }
             Kind::Chat if choice == 1 => Does::Show(say),
             Kind::Deeds | Kind::Chat => Does::Say(say),
+            Kind::More => {
+                self.shows_older();
+                Does::Nothing
+            }
             Kind::Link | Kind::Shows => Does::Show(say),
             Kind::Acts => Does::Pick(say),
             Kind::Try => Does::Write(say),
@@ -726,7 +756,7 @@ impl Open {
                     .color(look::accent())
             });
             let mut rows = Column::new().push(title).spacing(BETWEEN_ROWS);
-            for setting in &section.rows {
+            for setting in self.in_sight(section) {
                 let at = match self.at {
                     At::Row(row, choice) if row == number => Some(choice),
                     _ => None,
@@ -1076,7 +1106,7 @@ impl Open {
             Kind::Deed => return deed(setting, at.is_some()),
             Kind::Try => return to_try(setting, at.is_some()),
             Kind::Fact => return fact(setting, at.is_some()),
-            Kind::Deeds => return deeds(setting, at),
+            Kind::Deeds | Kind::More => return deeds(setting, at),
             Kind::Tick => return self.box_to_tick(setting, slid, at.is_some()),
             Kind::DoTicked => return self.button_under_them(setting, at.is_some()),
             Kind::Chat => return chat(setting, at),
@@ -1352,7 +1382,10 @@ fn deeds(setting: &Setting, at: Option<usize>) -> Element<'_, Message> {
             .named(named(setting, &choice.label))
             .here(here)
             .padding(Padding::from([5, 12]))
-            .on_press(Message::FromMenu(choice.say.clone()))
+            .on_press(match setting.kind {
+                Kind::More => Message::OlderChats,
+                _ => Message::FromMenu(choice.say.clone()),
+            })
             .style(move |_, status| ringed(super::choice_style(false, status), here))
             .into()
     });
@@ -1931,5 +1964,27 @@ mod tests {
         open.press(power);
         assert!(open.places.is_none());
         assert_eq!(open.number_of(Corner::Network), None);
+    }
+
+    /// Twelve chats at first, twelve more with each press, and the button goes
+    /// with the last of them.
+    #[test]
+    fn older_chats_make_the_list_longer() {
+        let mut open = open();
+        open.show(0);
+        let chats = (0..30).map(|_| setting(Kind::Chat, 2, None));
+        let more = setting(Kind::More, 1, None);
+        open.menu.tabs[0].sections[0].rows = chats.chain([more]).collect();
+        assert_eq!(open.rows().count(), 13);
+        open.at = At::Row(12, 0);
+        assert_eq!(open.enter(), Does::Nothing);
+        assert_eq!(open.rows().count(), 25);
+        assert_eq!(open.rows().nth(12).unwrap().kind, Kind::Chat);
+        open.shows_older();
+        assert_eq!(open.rows().count(), 30);
+        assert!(open.rows().all(|row| row.kind == Kind::Chat));
+        // Coming back starts over.
+        open.show(0);
+        assert_eq!(open.rows().count(), 13);
     }
 }
