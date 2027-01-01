@@ -5657,6 +5657,9 @@ music_what = "a title, an artist, or \"random\""
 lists = "Their shopping list, to-do list and other lists."
 lists_list = "its name, like \"shopping\""
 lists_items = "what to add, take off or tick off"
+windows = "Moves, closes and finds windows and desktops. Locks the screen."
+windows_what = "the program or the desktop"
+windows_to = "the desktop to move or open it on, or a new name"
 
 # What the AI gets back. {ask} is always the sentence below.
 ask = "Ask them. Put your best guess on a button with offer_a_button, and say they can type what they mean."

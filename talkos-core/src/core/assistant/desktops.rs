@@ -90,7 +90,7 @@ fn number_in(out: &str) -> u32 {
 impl Desktop {
     /// Returns all that are in use, from left to right. The empty one that always
     /// waits at the end isn't.
-    fn in_use(&self) -> impl Iterator<Item = &Space> {
+    pub(super) fn in_use(&self) -> impl Iterator<Item = &Space> {
         self.spaces.iter().filter(|space| !space.spare)
     }
 
@@ -117,7 +117,7 @@ impl Desktop {
 
     /// Returns what is on a desktop as a list for a sentence: "Smart Terminal,
     /// Firefox, Files". Each app is named once.
-    fn what_is_on(&self, space: &Space) -> String {
+    pub(super) fn what_is_on(&self, space: &Space) -> String {
         let mut names: Vec<String> = Vec::new();
         if space.home {
             names.push(t!("desktops.me").to_string());
@@ -271,7 +271,7 @@ impl Assistant {
 
     /// Reads the desktops fresh, and keeps their names for the next sentence. None
     /// if the desktop doesn't answer.
-    fn desktops_now(&mut self) -> Option<Desktop> {
+    pub(super) fn desktops_now(&mut self) -> Option<Desktop> {
         let now = self.desktop_now()?;
         let names = now.spaces.iter().map(|space| space.name.clone());
         self.desktop_names = Some(names.filter(|name| !name.is_empty()).collect());
@@ -280,7 +280,7 @@ impl Assistant {
 
     /// Carries out one understood wish on the desktops as they are `now`. The
     /// error is not a failure of the program but the answer to give instead.
-    fn with_desktops(
+    pub(super) fn with_desktops(
         &mut self,
         session: &mut Session,
         now: &Desktop,

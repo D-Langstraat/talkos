@@ -40,6 +40,7 @@ use super::said_at::by_the_clock;
 use super::save_it;
 use super::shortcuts::Wish;
 use super::thinking;
+use super::window_tool;
 use super::{shape, temper, work};
 use crate::core::ai_router::{LlmChatMessage, Tool, ToolCall};
 use crate::core::calc::stats::{Cant, Like};
@@ -696,6 +697,15 @@ const SKILLS: &[Skill] = &[
         here: None,
         is_there: |_| true,
         run: Assistant::in_lists,
+    },
+    Skill {
+        name: blanks::WINDOWS,
+        purpose: || t!("folders.windows"),
+        doing: || t!("tools.doing_it"),
+        inputs: window_tool::inputs,
+        here: None,
+        is_there: |_| true,
+        run: Assistant::in_windows,
     },
 ];
 

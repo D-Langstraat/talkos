@@ -129,7 +129,7 @@ pub(super) fn is_space(word: &str) -> bool {
 
 /// Reads the number of a desktop: "two", "2nd", "#2". Returns None for other
 /// words and for numbers outside 1 to 36.
-fn number(word: &str) -> Option<u32> {
+pub(super) fn number(word: &str) -> Option<u32> {
     let word = word.trim_end_matches("'s");
     const WORDS: &[&[&str]] = &[
         &["one", "first", "1st"],

@@ -16,6 +16,7 @@
 mod lists;
 mod music;
 mod plans;
+mod windows;
 
 use super::*;
 use serde_json::{json, Value};
