@@ -51,6 +51,10 @@ const NOW_AND_THEN: Duration = Duration::from_secs(30);
 
 /// Quiet work starts after this long without a request.
 const QUIET_AFTER: Duration = Duration::from_secs(60);
+/// So long after an answer a chat that is nearly full gets told in short, while
+/// they still read. Not at once: when they go on in the middle of it, the model
+/// on this computer has to read a part of the chat again.
+const READS_THE_ANSWER: Duration = Duration::from_secs(8);
 /// What they just said is learned sooner, so that it is quick the next time.
 const A_MOMENT: Duration = Duration::from_secs(6);
 /// And so long, that nobody is there.
@@ -250,12 +254,27 @@ fn quiet_work(shared: &Shared) {
         more = one_piece(shared);
     }
     let mut upkeep = Instant::now();
+    let mut written_down_after = 0;
     let record = SystemRecord::open_default(&paths::home_dir());
     loop {
         // A test needs the model to itself, or its times say nothing.
         let here = shared.quiet_for() < QUIET_AFTER || self_test::is_working();
         if here {
             more = true;
+            let reads = || shared.quiet_for() >= READS_THE_ANSWER;
+            if reads() && !self_test::is_working() {
+                // An answer that was still on its way is there now, and they
+                // have only just begun to read it.
+                let mut assistant = shared.assistant();
+                let request = shared.last_request.load(Ordering::Relaxed);
+                // Once after each request, also when nobody could write it.
+                if reads() && request != written_down_after {
+                    written_down_after = request;
+                    if assistant.has_a_chat_to_write_down() {
+                        runner::quietly(|| assistant.write_down_the_chat());
+                    }
+                }
+            }
         } else if more {
             more = one_piece(shared);
         } else if shared.quiet_for() > AWAY_AFTER {

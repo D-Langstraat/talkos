@@ -368,6 +368,8 @@ pub fn load(path: &Path) -> Result<Settings, String> {
     let (mut settings, unread) = read(&text);
     if has_every_value(&text) {
         settings.usual_ones_of_today();
+    } else if came_from_every_value(&text) {
+        settings.usual_room_of_today();
     }
     let values = values_of(&settings)?;
     known(path, |known| *known = Known { values, unread });
@@ -384,6 +386,26 @@ pub fn unread(path: &Path) -> Vec<Unread> {
 fn has_every_value(text: &str) -> bool {
     let first = FILE_HEADER.lines().next().unwrap_or_default();
     text.starts_with(first) && !text.contains(ONLY_CHANGES.trim_end())
+}
+
+/// Had every value in it once and was then turned into one with only the
+/// changes. The usual ones of that day were written down along the way, so they
+/// look like a choice and are none.
+///
+/// Such a file is known by its note together with every line about the model on
+/// this computer, because nobody writes all of those by hand. Someone who does
+/// want exactly an old usual room in such a file has to take one of the other
+/// lines out, or pick a number next to it.
+fn came_from_every_value(text: &str) -> bool {
+    let Ok(every) = values_of(&Settings::default()) else {
+        return false;
+    };
+    let (table, _) = without_broken_lines(text);
+    let part = |table: &Table| table.get("local").and_then(Value::as_table).cloned();
+    let (Some(every), Some(here)) = (part(&every), part(&table)) else {
+        return false;
+    };
+    text.contains(ONLY_CHANGES.trim_end()) && every.keys().all(|name| here.contains_key(name))
 }
 
 /// Writes what is different since the file was last read, and nothing else.
@@ -665,6 +687,38 @@ mod tests {
         let own = "[local]\ncontext_tokens = 4096\n";
         after(own, |settings| {
             assert_eq!(settings.local.context_tokens, 4096)
+        });
+    }
+
+    /// The version that turned a full file into one with only the changes wrote
+    /// the usual room of its day in there. That isn't a choice either, and the
+    /// file stays as it is, so that an older version still finds its own.
+    #[test]
+    fn a_room_that_was_only_brought_up_to_date_grows_with_the_usual_one() {
+        let usual = Settings::default().local.context_tokens;
+        let mut then = Settings::default();
+        then.local.context_tokens = 8192;
+        let local = toml::to_string(&then.local).unwrap();
+        let turned = [FILE_HEADER, ONLY_CHANGES, "\n[local]\n", &local].concat();
+        let now = after(&turned, |settings| {
+            assert_eq!(settings.local.context_tokens, usual);
+            settings.weather.town = "Oslo".into();
+        });
+        assert!(now.contains("context_tokens = 8192"), "{now}");
+        // One line about it, in a file that always had only changes: a choice.
+        let chosen = [
+            FILE_HEADER,
+            ONLY_CHANGES,
+            "\n[local]\ncontext_tokens = 8192\n",
+        ]
+        .concat();
+        after(&chosen, |settings| {
+            assert_eq!(settings.local.context_tokens, 8192)
+        });
+        // And another number in a turned file is one too.
+        let other = turned.replace("8192", "12000");
+        after(&other, |settings| {
+            assert_eq!(settings.local.context_tokens, 12_000)
         });
     }
 }

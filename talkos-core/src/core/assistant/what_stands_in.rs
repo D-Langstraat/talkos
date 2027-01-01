@@ -37,9 +37,6 @@ pub(super) const WORDS_IN_A_DOCUMENT: &str = include_str!("words.py");
 pub(super) const INSIDES: &str = include_str!("insides.py");
 
 /// Letters that go along at once.
-///
-/// This is for a model in the cloud. The one on this computer gets as much as
-/// it has room for.
 const AT_ONCE: usize = 12_000;
 /// A line longer than this goes in pieces.
 const LONGEST_LINE: usize = 4_000;
@@ -340,11 +337,7 @@ impl Assistant {
             .to_string());
         }
         let count = text.lines().count();
-        let at_once = match self.has_tools_here() {
-            true => super::read_here::letters_at_once(&text),
-            false => AT_ONCE,
-        };
-        let Some(part) = part_of(&text, from, at_once) else {
+        let Some(part) = part_of(&text, from, AT_ONCE) else {
             return Err(t!("tools.not_so_long", count = count));
         };
         let name = paths::friendly(path);
@@ -366,10 +359,7 @@ impl Assistant {
         if part.to < part.all {
             says.push('\n');
             let (count, from) = (part.all - part.to, part.to + 1);
-            says.push_str(&match kind == Kind::Plain && self.has_tools_here() {
-                true => t!("tools.goes_on_here", count = count, from = from),
-                false => t!("tools.goes_on", count = count, from = from),
-            });
+            says.push_str(&t!("tools.goes_on", count = count, from = from));
         } else if kind == Kind::Plain && std::fs::metadata(path).is_ok_and(|m| m.len() > MOST_BYTES)
         {
             says.push('\n');

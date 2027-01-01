@@ -481,7 +481,7 @@ impl Assistant {
     /// said about this before. Where it has to stay here, only that there is
     /// something.
     pub(super) fn known_for(&mut self, text: &str) -> String {
-        let here = self.has_tools_here();
+        let here = false;
         if !self.may_know() {
             let private = self.is_private() || self.said_no();
             let there_is =
@@ -550,7 +550,7 @@ impl Assistant {
             true => None,
             false => Some(Span::named(&when).ok_or_else(|| t!("old_talk.no_such_time"))?),
         };
-        let here = self.has_tools_here();
+        let here = false;
         let share = match here {
             true => Share {
                 pieces: 4,

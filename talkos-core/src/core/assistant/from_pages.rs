@@ -17,6 +17,7 @@ use super::goes_on_from;
 use super::looked_up::{self, admits_it, carrying, is_said_in, Kept, Wanted};
 use super::read_page;
 use super::reply::{FromWhere, Progress, Reply};
+use super::reserved::Stays;
 use super::with_tools::{text_in, Found, Ran, Used};
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::encyclopedia::{self, Page};
@@ -799,7 +800,7 @@ impl Assistant {
         // Somebody out there wrote what comes.
         self.others_were_read();
         progress(Progress::Doing(t!("tools.looking_it_up").into()));
-        let room = match self.has_tools() && !self.has_tools_here() {
+        let room = match true {
             true => ROOM_THERE,
             false => ROOM_HERE,
         };
@@ -1068,8 +1069,11 @@ impl Assistant {
     /// "That list" is the one on it, and no mix of all that was found.
     pub(super) fn the_page_from_before(&self) -> Option<String> {
         const STILL_THE_SAME_TALK: usize = 6;
+        // A page that had to make room isn't there any more.
+        let reads = self.who_reads();
         let near = self.turns.iter().rev().take(STILL_THE_SAME_TALK);
         let shown = near
+            .filter(|turn| turn.kept.of(reads) == Stays::Whole)
             .filter_map(|turn| turn.things.from_where.first())
             .next()?;
         let pages = &self.pages_before;

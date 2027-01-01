@@ -101,13 +101,13 @@ fn how_near_the_old_chats_are() {
     }
 }
 
-fn in_the_cloud() -> Setup {
+pub(super) fn in_the_cloud() -> Setup {
     let mut s = setup(&[]);
     s.say("use the cloud");
     s
 }
 
-fn here() -> Setup {
+pub(super) fn here() -> Setup {
     let s = setup(&[]);
     s.model.calls.store(true, Relaxed);
     s
@@ -131,12 +131,12 @@ fn open_to_it(s: &mut Setup, groups: &str) {
     );
 }
 
-fn new_chat(s: &mut Setup) {
+pub(super) fn new_chat(s: &mut Setup) {
     assert!(s.say("new chat").ok);
 }
 
 /// What whoever answers got at each step.
-fn does(s: &mut Setup, say: &str, all: &[String]) -> (Reply, Vec<String>) {
+pub(super) fn does(s: &mut Setup, say: &str, all: &[String]) -> (Reply, Vec<String>) {
     s.cloud.got.lock().unwrap().clear();
     s.model.asked.lock().unwrap().clear();
     *s.cloud.answers.lock().unwrap() = all.to_vec();
@@ -256,6 +256,7 @@ fn whoever_answers_can_look_through_the_old_chats() {
 /// still found.
 #[test]
 fn the_beginning_of_a_long_chat_is_found_again_late() {
+    let short = || [SUMS_UP, "1. They went through many parts."].concat();
     for start in [in_the_cloud, here] {
         let mut s = start();
         open_to_it(&mut s, "gate door");
@@ -269,7 +270,7 @@ fn the_beginning_of_a_long_chat_is_found_again_late() {
             does(
                 &mut s,
                 &format!("part {nth} please"),
-                &[format!("Number {nth}. {long}")],
+                &[format!("Number {nth}. {long}"), short()],
             );
         }
         read_it_all(
@@ -280,21 +281,25 @@ fn the_beginning_of_a_long_chat_is_found_again_late() {
         let (_, got) = does(
             &mut s,
             "which key was it for the garden gate?",
-            &["Green.".into()],
+            &["Green.".into(), short()],
         );
         let got = got.last().unwrap();
         assert!(
-            got.contains("This chat began before this"),
+            got.contains("Earlier in this chat, in short"),
             "{}",
             &got[..600]
         );
         assert_eq!(got.matches("opens with the green key").count(), 1);
-        assert!(got.contains("They said: the garden gate opens"));
-        let all = [look("key of the door"), "Green.".into()];
+        assert!(got.contains("They went through many parts."), "{got}");
+        let all = [look("key of the door"), "Green.".into(), short()];
         let (_, got) = does(&mut s, "say that again, i forgot", &all);
         assert!(got.last().unwrap().contains("opens with the green key"));
         // What still stands there isn't told twice.
-        let (_, got) = does(&mut s, "part 118 please, once more", &["Fine.".into()]);
+        let (_, got) = does(
+            &mut s,
+            "part 118 please, once more",
+            &["Fine.".into(), short()],
+        );
         assert!(!got.last().unwrap().contains("They said: part 118"));
     }
 }

@@ -691,8 +691,20 @@ impl LlmClient for Model {
                 .iter()
                 .map(|_| "[with a picture]".to_string()),
         );
-        self.asked.lock().unwrap().push(prompt.join("\n"));
-        let says = answers.remove(0);
+        let prompt = prompt.join("\n");
+        let mut sums_up = in_short(&mut answers, &prompt);
+        if sums_up.is_none() && request.begins.contains('\n') {
+            // Asked to go on with it, and there is nothing more written down.
+            sums_up = Some(String::new());
+        }
+        self.asked
+            .lock()
+            .unwrap()
+            .push([prompt, request.begins].concat());
+        if sums_up.as_deref() == Some("") {
+            return Err(LlmError::Transport("not running".into()));
+        }
+        let says = sums_up.unwrap_or_else(|| answers.remove(0));
         // It gets its own words back the way it wrote them.
         let own = vec![serde_json::json!(says)];
         Ok(
@@ -705,6 +717,18 @@ impl LlmClient for Model {
             },
         )
     }
+}
+
+/// An answer that begins with this is only given to whoever is asked to tell a
+/// chat in short, whenever that is. With nothing after it, that fails.
+const SUMS_UP: &str = "(in short) ";
+
+/// Takes that answer out of the list, if this is the question for it.
+fn in_short(answers: &mut Vec<String>, prompt: &str) -> Option<String> {
+    let asks = prompt.contains("Write down your own side, so that you can go on");
+    let at = answers.iter().position(|one| one.starts_with(SUMS_UP));
+    let answer = answers.remove(at.filter(|_| asks)?);
+    Some(answer[SUMS_UP.len()..].to_string())
 }
 
 const GOES_DEAD: &str = "(the line goes dead)";
@@ -762,10 +786,15 @@ impl CloudModel for Cloud {
             let seen = m.pictures.iter().map(|_| "[with a picture]".to_string());
             std::iter::once(m.content.clone()).chain(seen)
         });
-        self.got
-            .lock()
-            .unwrap()
-            .push(prompt.collect::<Vec<_>>().join("\n"));
+        let prompt = prompt.collect::<Vec<_>>().join("\n");
+        self.got.lock().unwrap().push(prompt.clone());
+        match in_short(&mut self.answers.lock().unwrap(), &prompt) {
+            Some(none) if none.is_empty() => {
+                return Err(LlmError::Timeout("big took too long".into()))
+            }
+            Some(short) => return Ok(response(short, "big")),
+            None => {}
+        }
         match self.trouble.lock().unwrap().clone() {
             Some(trouble) => Err(LlmError::Service(trouble)),
             None => {
@@ -8493,7 +8522,7 @@ fn a_paper_is_read_as_a_paper() {
         "{paper}"
     );
     // What didn't fit is said, with the way to go on.
-    assert!(paper.contains("go on with from_line"), "{paper}");
+    assert!(paper.contains("Go on with from_line"), "{paper}");
     for alien in ["TalkOS", "Ubuntu", "evidence", "restart"] {
         assert!(!paper.contains(alien), "{alien}: {paper}");
     }

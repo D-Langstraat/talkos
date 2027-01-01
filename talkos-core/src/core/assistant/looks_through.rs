@@ -20,7 +20,6 @@
 // ============================================================================
 
 use super::engine::{looks_secret, Assistant, Session};
-use super::read_here;
 use super::what_stands_in::Kind;
 use crate::core::exec::journal::redact;
 use crate::core::exec::plan::quote;
@@ -315,29 +314,25 @@ impl Assistant {
             return Ok(t!("tools.found_nowhere", count = count, closed = closed));
         }
         hits.sort_by_key(|hit| std::cmp::Reverse((hit.words, hit.by_name, hit.when)));
-        let (files, lines) = match self.has_tools_here() {
-            true => (read_here::FILES_TOLD, read_here::LINES_TOLD),
-            false => (FILES_TOLD, LINES_TOLD),
-        };
-        let left = hits.len().saturating_sub(files);
+        let left = hits.len().saturating_sub(FILES_TOLD);
         let mut told = t!(
             "tools.found_in",
             hits = hits.len(),
             count = count,
             closed = closed
         );
-        for hit in hits.into_iter().take(files) {
+        for hit in hits.into_iter().take(FILES_TOLD) {
             let when: chrono::DateTime<chrono::Local> = hit.when.into();
             told.push_str(&format!(
                 "\n{} ({})",
                 paths::friendly(&hit.path),
                 when.format("%Y-%m-%d")
             ));
-            for line in hit.lines.iter().take(lines) {
+            for line in hit.lines.iter().take(LINES_TOLD) {
                 told.push('\n');
                 told.push_str(line);
             }
-            let more = hit.more + hit.lines.len().saturating_sub(lines);
+            let more = hit.more + hit.lines.len().saturating_sub(LINES_TOLD);
             if more > 0 {
                 told.push('\n');
                 told.push_str(&t!("tools.more_lines_in_it", count = more));

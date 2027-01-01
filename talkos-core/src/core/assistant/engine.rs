@@ -602,8 +602,8 @@ pub(super) struct Turn {
     pub message: Option<i64>,
     /// A question with the steps to its answer, as the model here read them.
     pub(super) as_read: Option<super::read_here::AsRead>,
-    /// How much of it the model here has room for.
-    pub(super) stays_here: std::cell::Cell<super::read_here::Stays>,
+    /// How much of it still goes along with the next question.
+    pub(super) kept: super::reserved::Kept,
 }
 
 /// How TalkOS is set right now, for whatever shows it.
@@ -8148,11 +8148,9 @@ impl Assistant {
         progress: OnProgress,
     ) -> Reply {
         let mut facts = String::new();
-        // A small model takes a hint for the question. It is told what comes
-        // near when an order means nothing here.
-        if !self.has_tools_here() {
-            facts.push_str(&abilities::for_prompt(text));
-        }
+        // Which of Paco's skills a line sounds like isn't put in front of it. Two
+        // words in common say little, and a model takes a hint for the question.
+        // It can ask for the list itself.
         facts.push_str(&same_name::for_prompt(text).unwrap_or_default());
         if let Some(About::Known(canon) | About::WithCanon(canon)) = &about {
             facts.push_str(&t!("tools.canon", facts = canon));
@@ -9326,9 +9324,13 @@ fn which_version() -> String {
     let installed = std::fs::metadata("/var/lib/dpkg/info/talkos.list")
         .and_then(|list| list.modified())
         .map(|time| chrono::DateTime::<chrono::Local>::from(time).format("%B %-d"));
-    match installed {
+    let says = match installed {
         Ok(day) => t!("engine.talkos_installed_on", number = number, day = day),
         Err(_) => t!("engine.talkos", number = number),
+    };
+    match number.contains('~') {
+        true => says + t!("engine.a_test_version"),
+        false => says,
     }
 }
 

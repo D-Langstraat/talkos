@@ -1,6 +1,6 @@
 [package]
 name = "talkos-service"
-version = "0.5.28"
+version = "0.5.29-test1"
 edition = "2021"
 rust-version.workspace = true
 description = "The TalkOS service and its command line"

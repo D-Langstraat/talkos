@@ -23,7 +23,9 @@ use super::engine::{confirmation, is_housekeeping, tokens, Assistant, Turn};
 use super::in_manuals::Manuals;
 use super::old_talk::SEARCH;
 use super::reply::Reply;
+use super::reserved::{Oldest, Reads};
 use super::said_at::Things;
+use super::sum_up_form::Form;
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::chat_name::{self, NamedBy};
 use crate::core::exec::runner::stopping;
@@ -146,7 +148,7 @@ impl Assistant {
             looked_at: Vec::new(),
             message,
             as_read: None,
-            stays_here: Default::default(),
+            kept: Default::default(),
         });
         if let (Some(id), false) = (message, things.is_empty()) {
             let kept = serde_json::to_string(&things).unwrap_or_default();
@@ -250,12 +252,35 @@ impl Assistant {
             .conversation
             .and_then(|id| self.parts.memory.load_conversation_messages(id).ok())
             .unwrap_or_default();
-        let start = messages
+        // The newest short version, and the lines that it doesn't cover.
+        let short = messages.iter().rposition(|m| m.role == "summary");
+        let covers = |at: usize| match super::chats::things_in(&messages[at]).up_to {
+            Some(id) => id,
+            // From a chat that had ended, or an older TalkOS. The last lines
+            // before it are good to have word for word as well.
+            None => {
+                let before = messages[..at].iter().rev().filter(|m| m.role != "summary");
+                before
+                    .skip(KEEP_AFTER_SUMMARY)
+                    .map(|m| m.id)
+                    .next()
+                    .unwrap_or(0)
+            }
+        };
+        let up_to = short.map_or(i64::MIN, covers);
+        let stays = |(at, m): &(usize, &ConversationMessage)| {
+            Some(*at) == short || m.role != "summary" && m.id > up_to
+        };
+        let mut all: Vec<&ConversationMessage> = messages
             .iter()
-            .rposition(|m| m.role == "summary")
-            .unwrap_or(0);
-        self.turns = messages[start..]
-            .iter()
+            .enumerate()
+            .filter(stays)
+            .map(|(_, m)| m)
+            .collect();
+        // It was written down after some of the lines that it stands before.
+        all.sort_by_key(|m| (m.role != "summary", m.id));
+        self.turns = all
+            .into_iter()
             .map(|m| Turn {
                 role: match m.role.as_str() {
                     "assistant" => "assistant",
@@ -273,7 +298,7 @@ impl Assistant {
                 looked_at: Vec::new(),
                 message: Some(m.id),
                 as_read: None,
-                stays_here: Default::default(),
+                kept: Default::default(),
             })
             .collect();
     }
@@ -334,6 +359,13 @@ impl Assistant {
             }
             None => Quiet::More(self.sum_up_long_chat() || self.sum_up_old_chat()),
         }
+    }
+
+    /// Has a long chat told in short while they read the last answer, so that
+    /// they don't have to wait for it later. Somebody who asks something in the
+    /// middle of it comes first.
+    pub fn write_down_the_chat(&mut self) {
+        self.sum_up_long_chat();
     }
 
     /// Takes in what came of [`read_meaning`] and does the rest. Returns whether
@@ -550,56 +582,121 @@ impl Assistant {
     // Internal Helpers: Summaries
     // ============================================================================
 
-    /// Sums up the current conversation before it outgrows the model.
+    /// Tells the older part of this chat in short, before it has to leave.
     ///
-    /// The cloud never gets to see what the model here wrote, so there the
-    /// chat stays as it was said. Always returns false, because one summary is all
-    /// there is to do here.
-    fn sum_up_long_chat(&mut self) -> bool {
-        if self.brain.thinks_there() {
-            return false;
-        }
-        let size: usize = self
-            .turns
-            .iter()
-            .map(|t| tokens(t.sent.as_ref().unwrap_or(&t.text)))
-            .sum();
-        let full = size * 2 > self.brain.chat_budget();
-        if !full || self.turns.len() <= KEEP_AFTER_SUMMARY {
-            return false;
-        }
-        let transcript = transcript(self.turns.iter().map(|t| (t.role, t.text.as_str())));
-        let Some(summary) = self.sum_up(&transcript) else {
+    /// Whoever answers in this chat also writes that, with the whole chat still
+    /// in front of it. Always returns false, because one is all there is to do.
+    pub(super) fn sum_up_long_chat(&mut self) -> bool {
+        let Some(old) = self.old_enough_to_sum_up() else {
             return false;
         };
-        if let Some(id) = self.conversation {
-            let _ = self.parts.memory.add_conversation_message(
-                id,
-                "summary",
-                &summary,
-                tokens(&summary),
-            );
+        let reads = self.who_reads();
+        if !self.may_sum_up(reads) {
+            return false;
         }
-        // The last few turns stay word for word. Everything before them is
-        // replaced by the summary.
-        let mut kept = self.turns.split_off(self.turns.len() - KEEP_AFTER_SUMMARY);
-        let at = self.turns.last().map_or(0, |turn| turn.at);
+        let Some(summary) = self.in_short(reads, &old) else {
+            return false;
+        };
+        let old = old.turns;
+        let gone = &self.turns[..old];
+        // The cloud wrote it out of what it may read, so it may read it again.
+        let goes = reads == Reads::There && self.brain.thinks_there();
+        let things = Things {
+            up_to: gone.iter().rev().find_map(|turn| turn.message),
+            goes,
+            ..Things::default()
+        };
+        if let Some(id) = self.conversation {
+            let weight = tokens(&summary);
+            let memory = &self.parts.memory;
+            let kept = memory.add_conversation_message(id, "summary", &summary, weight);
+            let up_to = serde_json::to_string(&things).unwrap_or_default();
+            if let Err(e) = kept.and_then(|id| memory.showed(id, &up_to)) {
+                self.log("WARN", &format!("the short version isn't kept: {e}"));
+            }
+        }
+        let at = gone.last().map_or(0, |turn| turn.at);
+        let mut stay = self.turns.split_off(old);
         self.turns = vec![Turn {
             looked_at: Vec::new(),
             at,
             role: "summary",
             text: summary,
-            private: true,
-            stayed: true,
+            private: !goes,
+            stayed: !goes,
             sent: None,
             cloud: None,
-            things: Things::default(),
+            things,
             message: None,
             as_read: None,
-            stays_here: Default::default(),
+            kept: Default::default(),
         }];
-        self.turns.append(&mut kept);
+        self.turns.append(&mut stay);
+        self.read_the_chat_ahead();
         false
+    }
+
+    /// The oldest of the chat in short, by whoever answers in it. None if nobody
+    /// could or somebody came meanwhile.
+    ///
+    /// It gets the very same beginning as every question, so a model on this
+    /// computer has read all of that already.
+    fn in_short(&mut self, reads: Reads, old: &Oldest) -> Option<String> {
+        if reads == Reads::There && !self.brain.thinks_there() {
+            // A small model without skills reads the chat as plain lines.
+            let transcript = transcript(self.turns.iter().map(|t| (t.role, t.text.as_str())));
+            return self.sum_up(&transcript);
+        }
+        let rules = self.who_he_is();
+        let form = self.form_to_fill_in(reads, &rules, old);
+        let ask = form.asks();
+        let mut messages = vec![LlmChatMessage::new("system", rules.clone())];
+        messages.extend(self.chat_to_sum_up(reads, &rules, tokens(&ask), old.exchanges));
+        messages.push(LlmChatMessage::new("user", ask));
+        let mut question = Question {
+            messages,
+            tools: self.tools(),
+            max_tokens: Some(form.longest()),
+            // Among all its skills a small model may take one of those instead
+            // of writing, and then the chat would be lost.
+            begins: Form::BEGINS.to_string(),
+            stops_at: form.stops_at(),
+            // For the cloud there is only in it what it may read anyway.
+            ..Question::with(match reads {
+                Reads::Here => Carries::StaysHere("a whole chat"),
+                Reads::There => Carries::OnlyTheirWords,
+            })
+        };
+        let mut told = match reads {
+            Reads::Here => self.brain.ask_here(&question),
+            Reads::There => self.brain.ask_there_quietly(&question),
+        }?;
+        // Here it can go on from any word, so what is missing is asked for. Each
+        // round has to bring at least one more line, so this comes to an end.
+        while let Some(begins) = form.goes_on(&told).filter(|_| reads == Reads::Here) {
+            question.begins = begins;
+            match self.brain.ask_here(&question) {
+                Some(more) if form.goes_on(&more).as_ref() != Some(&question.begins) => {
+                    told = more;
+                }
+                _ => break,
+            }
+        }
+        let filled = form.filled_in(&told)?;
+        Some(self.under_what_was_written(reads, &rules, &filled))
+    }
+
+    /// Lets the model on this computer read the chat as it is now, so that the
+    /// next question doesn't wait for it.
+    fn read_the_chat_ahead(&self) {
+        let local = self.brain.local.clone().filter(|_| self.has_tools_here());
+        if let Some(local) = local {
+            let rules = self.who_he_is();
+            let mut opening = self.opening_with_tools();
+            let chat = self.chat_for(Reads::Here, &rules, 0);
+            opening.messages.get_or_insert_default().extend(chat);
+            local.read_through(opening);
+        }
     }
 
     /// Sums up one finished conversation that has no summary yet. Returns true if

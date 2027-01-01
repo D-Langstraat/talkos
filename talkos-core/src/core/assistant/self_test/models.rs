@@ -113,6 +113,10 @@ impl LlmClient for Heard {
         self.model.prepare(request);
     }
 
+    fn read_through(&self, request: LlmRequest) {
+        self.model.read_through(request);
+    }
+
     fn prepare_again(&self, request: LlmRequest) {
         self.model.prepare_again(request);
     }

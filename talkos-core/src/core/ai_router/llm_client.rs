@@ -107,6 +107,10 @@ pub struct LlmRequest {
 
     /// It has to call one of them. An answer in words isn't taken.
     pub must_call: bool,
+
+    /// The first words of the answer. A model on this computer goes on from
+    /// there, so it can't do something else instead. The others don't see it.
+    pub begins: String,
 }
 
 /// Something of ours that a model may call: a calculator, a look at a picture.
@@ -355,6 +359,10 @@ pub trait LlmClient: Send + Sync {
     fn prepare_again(&self, request: LlmRequest) {
         self.prepare(request);
     }
+
+    /// Read all of this now, a chat too, so that the next question can go on
+    /// from there. A model that keeps nothing doesn't have to do anything.
+    fn read_through(&self, _request: LlmRequest) {}
 
     /// Let go of what was asked before, wherever the model keeps it.
     fn forget(&self) {}

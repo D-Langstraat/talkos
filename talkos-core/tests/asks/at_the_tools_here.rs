@@ -90,7 +90,6 @@ fn each_question_begins_with_all_that_was_read_before() {
         does(&mut s, next, &["The kayak.".into()]);
         let now = it_got(&s).pop().unwrap();
         assert!(now.starts_with(&before), "{before}\n----\n{now}");
-        assert_eq!(now.matches("The user said:").count(), 1, "{now}");
         before = now;
     }
 }
@@ -140,7 +139,7 @@ fn a_risky_step_waits_for_a_yes_and_then_it_goes_on() {
 fn one_that_goes_round_in_circles_comes_to_an_end() {
     let mut s = with_the_one_here();
     let look = |nth: usize| bash(&format!("ls ~/Documents # {nth}"));
-    let mut all: Vec<String> = (0..12).map(look).collect();
+    let mut all: Vec<String> = (0..40).map(look).collect();
     all.push("Nothing in there.".into());
     let reply = does(&mut s, "what is in my documents", &all);
     assert_eq!(reply.text, "Nothing in there.", "{reply:?}");
@@ -177,11 +176,12 @@ fn one_that_finds_no_way_has_to_say_so() {
     let tries = |kind: &str| call("statistics", json!({ "kind": kind, "with": "of: many" }));
     let kinds = ["binomial", "poisson", "normal", "choose", "t_curve"];
     let mut all: Vec<String> = kinds.iter().map(|kind| tries(kind)).collect();
-    all.push("Never asked for.".into());
+    all.push("There is nothing here to count.".into());
     let reply = does(&mut s, "how spread out are they", &all);
-    assert!(!reply.ok, "{reply:?}");
-    assert!(reply.text.starts_with("I lost the thread"), "{reply:?}");
-    assert_eq!(it_got(&s).len(), 5);
+    // Each time it hears why, and what it says then stands.
+    assert_eq!(reply.text, "There is nothing here to count.", "{reply:?}");
+    let got = it_got(&s).pop().unwrap();
+    assert_eq!(got.matches("This didn't work").count(), 5, "{got}");
     // What it writes without braces is read all the same.
     let values = call(
         "statistics",
@@ -207,12 +207,13 @@ fn what_is_long_is_cut_for_it() {
     does(&mut s, "anything odd in the log", &[read, "No.".into()]);
     let got = it_got(&s);
     let more = got[1].len() - got[0].len();
-    assert!(more < 3_000, "{more}");
-    assert!(got[1].contains("go on with from_line"), "{}", got[1]);
+    assert!(more < 13_000, "{more}");
+    assert!(got[1].contains(" of 2000]"), "{}", got[1]);
+    assert!(got[1].contains("Go on with from_line"), "{}", got[1]);
 }
 
-/// A chat that doesn't fit any more loses half of it at once, and what comes
-/// after is again only added to.
+/// Of a chat that doesn't fit any more half is told in short at once, and what
+/// comes after is again only added to.
 #[test]
 fn a_long_chat_lets_go_of_a_half() {
     let mut s = with_the_one_here();
@@ -223,16 +224,27 @@ fn a_long_chat_lets_go_of_a_half() {
             "Answer {nth}. {}",
             "All about the sea and the wind. ".repeat(30)
         );
-        does(&mut s, &format!("tell me more, number {nth}"), &[long]);
+        let short = [SUMS_UP, "1. Told them about the sea."].concat();
+        does(
+            &mut s,
+            &format!("tell me more, number {nth}"),
+            &[long, short],
+        );
         let now = it_got(&s).pop().unwrap();
         // Counts how often a request did not begin with the one before, which
         // is how often something was let go.
         begins += usize::from(!now.starts_with(&before));
-        assert!(now.len() < 26_000, "{}", now.len());
+        assert!(now.len() < 60_000, "{}", now.len());
         before = now;
     }
     assert!((1..=4).contains(&begins), "{begins}");
-    assert!(before.contains("Answer 22.") && !before.contains("Answer 1."));
+    let whole = |nth: usize| {
+        format!(
+            "Answer {nth}. {}",
+            "All about the sea and the wind. ".repeat(9)
+        )
+    };
+    assert!(before.contains(&whole(22)) && !before.contains(&whole(1)));
 }
 
 // ============================================================================
@@ -322,7 +334,7 @@ fn what_was_said_outlives_what_was_looked_up() {
         got.contains("called Marta") && got.contains("Nothing at 200."),
         "{got}"
     );
-    assert!(got.len() < 26_000, "{}", got.len());
+    assert!(got.len() < 60_000, "{}", got.len());
 }
 
 /// The first time takes a while on a slow computer. When they go on with

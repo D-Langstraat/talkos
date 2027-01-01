@@ -466,6 +466,26 @@ impl LlmClient for OllamaClient {
         }
     }
 
+    /// This is for a chat that got shorter, so the server has to go back to
+    /// where the rules end. It keeps only the last few places it can go back to.
+    /// Reading the rules by themselves first makes that place again, and costs
+    /// nothing, because all that follows goes on from there.
+    fn read_through(&self, request: LlmRequest) {
+        if let Ok(Some((beginning, mut body))) = self.written_out(&request) {
+            if let Ok(mut ready) = self.ready() {
+                ready.beginnings.clear();
+            }
+            self.read_ahead(&beginning, &body);
+            // It stops where the next question begins, and not where an answer
+            // would.
+            let read = body["prompt"]
+                .as_str()
+                .and_then(|all| all.strip_suffix(ANSWER));
+            let read = read.unwrap_or_default().to_string();
+            self.read_ahead(&read, &std::mem::take(&mut body));
+        }
+    }
+
     fn prepare_again(&self, request: LlmRequest) {
         if let Ok(mut ready) = self.ready() {
             ready.beginnings.clear();
@@ -506,9 +526,9 @@ impl LlmClient for OllamaClient {
         let mut coming = Coming::default();
         if wrote_it_out {
             coming.thinks = thinks(&request);
-            if !coming.thinks {
-                coming.raw.push_str(begins_with(&request));
-            }
+        }
+        if path == "/api/generate" && !coming.thinks {
+            coming.raw.push_str(begins_with(&request));
         }
         let did_think = coming.thinks;
         let mut calls: Vec<ToolCall> = Vec::new();
@@ -728,10 +748,10 @@ fn room_to_think(prompt: &str, options: &Value) -> u64 {
     window.saturating_sub(read + answer).clamp(LEAST, FAR)
 }
 
-fn begins_with(request: &LlmRequest) -> &'static str {
+fn begins_with(request: &LlmRequest) -> &str {
     match request.must_call && !request.tools.is_empty() {
         true => A_CALL,
-        false => "",
+        false => &request.begins,
     }
 }
 
@@ -864,6 +884,40 @@ mod tests {
             "none from the user"
         );
         assert_eq!(sent[2]["raw"], json!(true));
+    }
+
+    /// The server forgets where the rules end after a while. A chat that got
+    /// shorter has to go back there, so they are read by themselves once more.
+    #[test]
+    fn a_shorter_chat_has_the_rules_read_first() {
+        let done = json!({ "response": "Yes.", "done": true }).to_string();
+        let server = FakeServer::start(vec![(200, done.as_str()); 4]);
+        let client = OllamaClient::from_settings(&LocalSettings {
+            endpoint: server.url(),
+            model: "qwen3.5:4b".into(),
+            ..LocalSettings::small()
+        });
+        let rules = "Be kind and short. ".repeat(40);
+        let request = |said: &[(&str, &str)]| LlmRequest {
+            messages: Some(
+                [("system", rules.as_str())]
+                    .iter()
+                    .chain(said)
+                    .map(|(who, text)| LlmChatMessage::new(*who, *text))
+                    .collect(),
+            ),
+            ..LlmRequest::default()
+        };
+        client
+            .generate(request(&[("user", "is it raining")]))
+            .unwrap();
+        client.read_through(request(&[("user", "is it raining"), ("assistant", "Yes.")]));
+        let sent = sent(&server);
+        let prompt = |i: usize| sent[i]["prompt"].as_str().unwrap().to_string();
+        assert_eq!(sent.len(), 4);
+        assert_eq!(prompt(2), prompt(0));
+        assert!(prompt(3).starts_with(&prompt(2)));
+        assert!(prompt(3).ends_with("Yes.<|im_end|>\n"), "{}", prompt(3));
     }
 
     fn a_tool() -> Tool {
@@ -1031,6 +1085,29 @@ mod tests {
         let sent = sent(&server);
         let prompt = sent.last().unwrap()["prompt"].as_str().unwrap();
         assert!(prompt.ends_with(A_CALL), "{prompt}");
+    }
+
+    /// One with many tools can't reach for one of them where it has to write.
+    #[test]
+    fn it_goes_on_from_the_words_that_are_there() {
+        let line = json!({ "response": " have a red bike.", "done": true }).to_string();
+        let ready = "{\"done\":true}\n";
+        let server = FakeServer::start(vec![(200, ready), (200, line.as_str())]);
+        let client = OllamaClient::from_settings(&LocalSettings {
+            endpoint: server.url(),
+            model: "qwen3.5:4b".into(),
+            ..LocalSettings::small()
+        });
+        let answer = client.generate(LlmRequest {
+            messages: Some(vec![LlmChatMessage::new("user", "what was said?")]),
+            tools: vec![a_tool()],
+            begins: "- They".into(),
+            ..LlmRequest::default()
+        });
+        assert_eq!(answer.unwrap().text, "- They have a red bike.");
+        let sent = sent(&server);
+        let prompt = sent.last().unwrap()["prompt"].as_str().unwrap();
+        assert!(prompt.ends_with("</think>\n\n- They"), "{prompt}");
     }
 
     #[test]

@@ -28,9 +28,10 @@ use super::goes_along;
 use super::intent::{Fact, Intent};
 use super::make::{self, NewPaper, Paper};
 use super::old_talk;
-use super::pictures::{self, WIDE_HERE, WIDE_THERE};
+use super::pictures::{self, WIDE_THERE};
 use super::read_here;
 use super::reply::{Choice, FromWhere, InSight, Progress, Reply};
+use super::reserved::Reads;
 use super::said_at::by_the_clock;
 use super::save_it;
 use super::shortcuts::Wish;
@@ -132,13 +133,9 @@ const KEPT_OF_A_RESULT: usize = 4_000;
 /// Letters of what a command printed that go along with the chat.
 const OF_AN_OUTPUT: usize = 6_000;
 /// So many of the newest pictures are seen again with each question.
-const PICTURES_AGAIN: usize = 4;
+pub(super) const PICTURES_AGAIN: usize = 4;
 /// So many may be looked at on the way to one answer.
 const MOST_PICTURES: usize = 20;
-/// What a picture weighs, about.
-const TOKENS_OF_A_PICTURE: usize = 1_000;
-/// The newest turns stay in, whatever they weigh.
-const ALWAYS_IN: usize = 2;
 
 /// A skill that was used for an answer, and what came out. It stays with the
 /// answer for as long as the chat does.
@@ -538,13 +535,10 @@ const SKILLS: &[Skill] = &[
                 None => words.as_str().map(str::to_string).into_iter().collect(),
             };
             // "boiler notes" stands together in no file, and both words do.
-            let words: Vec<String> = match paco.has_tools_here() {
-                true => words
-                    .iter()
-                    .flat_map(|one| one.split_whitespace().map(str::to_string))
-                    .collect(),
-                false => words,
-            };
+            let words: Vec<String> = words
+                .iter()
+                .flat_map(|one| one.split_whitespace().map(str::to_string))
+                .collect();
             let folder = input["folder"]
                 .as_str()
                 .filter(|folder| !folder.trim().is_empty());
@@ -633,7 +627,7 @@ const SKILLS: &[Skill] = &[
             || t!("thinking.longer"),
             || json!({ "type": "object", "properties": {}, "required": [] }),
         )),
-        is_there: |paco| paco.has_tools_here() && paco.brain.thinking == Thinking::Low,
+        is_there: |paco| paco.brain.thinking == Thinking::Low,
         run: Assistant::think_longer,
     },
     Skill {
@@ -747,7 +741,7 @@ impl Assistant {
     }
 
     pub(super) fn tools(&self) -> Vec<Tool> {
-        let here = self.has_tools_here();
+        let here = false;
         let there = SKILLS.iter().filter(|skill| (skill.is_there)(self));
         let as_tool = |skill: &Skill| {
             let (purpose, inputs) = match here {
@@ -768,14 +762,10 @@ impl Assistant {
             true => Like::Excel,
             false => Like::Book,
         };
-        let here = self.has_tools_here();
-        let input = &match here {
-            true => read_here::figures_side_by_side(input),
-            false => input.clone(),
-        };
+        let input = &read_here::figures_side_by_side(input);
         let wanted = typed::read(input).map_err(|why| {
             let kind = input["kind"].as_str().unwrap_or_default();
-            match typed::needs(kind).filter(|_| here) {
+            match typed::needs(kind) {
                 Some(needs) => t!("tools.it_needs", why = why, kind = kind, needs = needs),
                 None => why,
             }
@@ -788,10 +778,7 @@ impl Assistant {
         let steps = steps.join("\n\n");
         Ok(Found {
             // The steps stand under the answer, and weigh the most of it.
-            facts: match here {
-                true => figures,
-                false => t!("tools.figures_and_steps", figures = figures, steps = steps),
-            },
+            facts: t!("tools.figures_and_steps", figures = figures, steps = steps),
             shown: (!steps.is_empty()).then_some(Shown {
                 text: steps,
                 when_used: false,
@@ -811,7 +798,7 @@ impl Assistant {
             || super::to_do::understand(&question).is_some();
         let has_an_answer =
             has_an_answer && super::nearest::only_looks(&question) && self.knows(&question);
-        if has_an_answer && self.has_tools_here() {
+        if has_an_answer {
             if let Ok(found) = self.do_it(session, &json!({ "order": question })) {
                 return Ok(found);
             }
@@ -1142,7 +1129,7 @@ impl Assistant {
     /// A small model puts an order in words that mean nothing here, when what
     /// they said themselves is one.
     fn or_their_own_words(&mut self, order: String) -> String {
-        if !self.has_tools_here() || self.knows_the_order(&order) {
+        if self.knows_the_order(&order) {
             return order;
         }
         let own = self
@@ -1181,10 +1168,7 @@ impl Assistant {
     /// Who he is and how he talks, in few words, and the same ones each time,
     /// so that the service has read them already.
     pub(super) fn who_he_is(&self) -> String {
-        let mut system = match self.has_tools_here() {
-            true => t!("tools.who_he_is_here").to_string(),
-            false => t!("tools.who_he_is").to_string(),
-        };
+        let mut system = t!("tools.who_he_is").to_string();
         let mut add = |more: &str| {
             if !more.trim().is_empty() {
                 system.push('\n');
@@ -1235,6 +1219,7 @@ impl Assistant {
         facts: &str,
         progress: OnProgress,
     ) -> Reply {
+        self.writes_down_before_it_leaves(progress);
         progress(Progress::Doing(t!("tools.thinking").into()));
         let form = by_the_clock("%A, %B %-d, %Y, %-I:%M %p");
         let now = chrono::Local::now().format(&form).to_string();
@@ -1264,10 +1249,7 @@ impl Assistant {
         }
         let mut messages = self.one_history(&self.who_he_is(), &extra, text);
         let mut begins = messages.len() - 1;
-        let mut most_calls = match here {
-            true => read_here::MOST_CALLS,
-            false => MOST_CALLS,
-        };
+        let mut most_calls = MOST_CALLS;
         let mut no_more = false;
         let mut tools = self.tools();
         let mut used: Vec<Used> = Vec::new();
@@ -1282,11 +1264,9 @@ impl Assistant {
         let mut must_call = false;
         let mut handed_over = false;
         let mut repeats = 0;
-        let mut failed_in_a_row = 0;
         let answer = loop {
             // Whoever does the same again after being told goes round in circles.
-            let is_lost = here && failed_in_a_row >= read_here::MOST_FAILED;
-            if used.len() >= most_calls || repeats > 1 || is_lost || stopping() {
+            if used.len() >= most_calls || repeats > 1 || stopping() {
                 match here {
                     // Without them the model here would read it all anew.
                     true if !no_more => {
@@ -1299,8 +1279,9 @@ impl Assistant {
             }
             if here {
                 self.brain.stays_here_for_this();
-                self.make_room_here(&mut messages, &mut begins);
             }
+            let reads = if here { Reads::Here } else { Reads::There };
+            self.give_way_to_steps(reads, &mut messages, &mut begins);
             let mut goes: Vec<Personal> = Vec::new();
             if pictures {
                 goes.push(Personal(t!("tools.pictures_go").into()));
@@ -1319,7 +1300,7 @@ impl Assistant {
                 }),
                 messages: messages.clone(),
                 tools: tools.clone(),
-                max_tokens: here.then_some(read_here::LONGEST),
+                max_tokens: None,
                 must_call: std::mem::take(&mut must_call),
                 ..Question::with(Carries::these(goes))
             };
@@ -1380,7 +1361,7 @@ impl Assistant {
                     tools = self.tools();
                     no_more = false;
                     if here {
-                        most_calls = used.len() + read_here::MOST_CALLS;
+                        most_calls = used.len() + MOST_CALLS;
                     }
                     pictures = messages.iter().any(|m| !m.pictures.is_empty());
                     continue;
@@ -1478,10 +1459,6 @@ impl Assistant {
                         false => ran = Err(t!("tools.enough_pictures").to_string()),
                     }
                 }
-                failed_in_a_row = match ran.is_ok() {
-                    true => 0,
-                    false => failed_in_a_row + 1,
-                };
                 // A command that ends well may still have changed nothing.
                 let in_vain = call.name == TERMINAL
                     && self.open_job.as_ref().is_some_and(work::Job::did_nothing);
@@ -1511,7 +1488,7 @@ impl Assistant {
                     Err(why) => t!("tools.cant", why = why),
                 };
                 let result = match here {
-                    true => read_here::cut(result),
+                    true => result,
                     false if waits && looks_here(&call.name) => match went_well {
                         true => t!("goes_along.it_did").to_string(),
                         false => t!("goes_along.it_didnt").to_string(),
@@ -1670,6 +1647,7 @@ impl Assistant {
             false => None,
         };
         let note = doubts(answer, used)
+            .filter(|_| !self.speaks_of_before(answer))
             .or_else(|| offers.then(|| t!("tools.do_it_then")))
             .or_else(looks)?;
         Some(Doubt {
@@ -1680,8 +1658,36 @@ impl Assistant {
 
     /// It was told, and it says so again.
     fn still_says_so(&self, session: &Session, answer: &str, used: &[Used]) -> bool {
-        !self.has_changed_something()
-            && (claims_too_much(answer, used) || self.made_up(session, answer, used).is_some())
+        let claims = claims_too_much(answer, used) && !self.speaks_of_before(answer);
+        !self.has_changed_something() && (claims || self.made_up(session, answer, used).is_some())
+    }
+
+    /// "Did you make it?" "Yes, I made the file." They only asked, so what he
+    /// says he did was earlier in this chat: with a tool, or in words, like a
+    /// name that he picked. After an order the same words are about the order.
+    fn speaks_of_before(&self, answer: &str) -> bool {
+        /// So many words in common make it the same thing.
+        const THE_SAME: usize = 2;
+        if self.may_do || !super::engine::has_something_to_see(answer) {
+            return false;
+        }
+        if self.turns.iter().any(|t| did_something(&t.things.used)) {
+            return true;
+        }
+        let words = |text: &str| -> std::collections::BTreeSet<String> {
+            let all = crate::core::semantic_search::tokenizer::telling(text);
+            all.iter().map(|word| word.to_lowercase()).collect()
+        };
+        let before = self.turns.iter().filter(|turn| turn.role != "user");
+        let before: Vec<_> = before.map(|turn| words(&turn.text)).collect();
+        let mut claims = super::claims::says_what_he_did(answer);
+        claims.retain(|one| super::claims::reports_an_act(one));
+        claims.iter().all(|claim| {
+            let claim = words(claim);
+            before
+                .iter()
+                .any(|said| said.intersection(&claim).count() >= THE_SAME)
+        })
     }
 
     /// Before an answer that says it's done when it isn't: what stands in the
@@ -1722,7 +1728,7 @@ impl Assistant {
         // Cut off in the middle, or never begun.
         let takes = skill.here.map_or(skill.inputs, |(_, inputs)| inputs)();
         let takes_nothing = takes["properties"] == json!({});
-        if self.has_tools_here() && call.input == json!({}) && !takes_nothing {
+        if call.input == json!({}) && !takes_nothing {
             return Err(t!("tools.no_end_to_it").to_string());
         }
         progress(Progress::Doing((skill.doing)().into()));
@@ -1769,16 +1775,14 @@ impl Assistant {
     /// the pictures. The oldest go first when it gets too long, and the newest
     /// always stay, word for word.
     fn one_history(&self, system: &str, extra: &str, text: &str) -> Vec<LlmChatMessage> {
-        let before = match self.has_tools_here() {
-            true => self.chat_here(system, tokens(extra) + tokens(text)),
-            false => self.chat_there(system, extra, text),
-        };
+        let taken = tokens(extra) + tokens(text);
+        let before = self.chat_for(self.who_reads(), system, taken);
         self.with_what_they_say(system, before, extra, text)
     }
 
     /// The same for the cloud, also where the model here answers first.
     fn history_there(&self, system: &str, extra: &str, text: &str) -> Vec<LlmChatMessage> {
-        let before = self.chat_there(system, extra, text);
+        let before = self.chat_for(Reads::There, system, tokens(extra) + tokens(text));
         self.with_what_they_say(system, before, extra, text)
     }
 
@@ -1803,51 +1807,9 @@ impl Assistant {
         messages
     }
 
-    fn chat_there(&self, system: &str, extra: &str, text: &str) -> Vec<LlmChatMessage> {
-        let mut room = self
-            .brain
-            .chat_budget()
-            .saturating_sub(tokens(system) + tokens(extra) + tokens(text));
-        let mut blocks: Vec<Vec<LlmChatMessage>> = Vec::new();
-        let mut pictures = PICTURES_AGAIN;
-        let mut kept_back = false;
-        let mut turns = self.turns.iter().rev().peekable();
-        turns.next_if(|turn| turn.role == "user");
-        for (nth, turn) in turns.enumerate() {
-            let stays = turn.private || turn.stayed && !self.brain.share_personal;
-            let block = match stays {
-                true if kept_back => continue,
-                true => vec![LlmChatMessage::new("system", t!("tools.kept_back"))],
-                false => self.as_it_was(turn, &mut pictures),
-            };
-            kept_back = stays;
-            let weight = |one: &LlmChatMessage| {
-                let calls: usize = one.calls.iter().map(|c| c.input.to_string().len()).sum();
-                tokens(&one.content) + calls / 4 + TOKENS_OF_A_PICTURE * one.pictures.len() + 4
-            };
-            let cost: usize = block.iter().map(weight).sum();
-            if cost > room && nth >= ALWAYS_IN {
-                blocks.push(vec![more_before_this()]);
-                break;
-            }
-            room = room.saturating_sub(cost);
-            blocks.push(block);
-        }
-        blocks.into_iter().rev().flatten().collect()
-    }
-
     /// One turn, with what belonged to it.
     pub(super) fn as_it_was(&self, turn: &Turn, pictures: &mut usize) -> Vec<LlmChatMessage> {
-        let mut said = LlmChatMessage::new(
-            match turn.role {
-                "summary" => "system",
-                role => role,
-            },
-            match turn.role {
-                "summary" => t!("tools.earlier", text = turn.text),
-                _ => turn.text.clone(),
-            },
-        );
+        let mut said = LlmChatMessage::new(turn.role, turn.text.clone());
         let mut before = Vec::new();
         let mut note = None;
         for (nth, used) in turn.things.used.iter().enumerate() {
@@ -1912,10 +1874,7 @@ impl Assistant {
                 all.push(copy.clone());
                 continue;
             }
-            let wide = match self.has_tools_here() {
-                true => WIDE_HERE,
-                false => WIDE_THERE,
-            };
+            let wide = WIDE_THERE;
             if let Some(copy) = pictures::small_copy(file, wide) {
                 all.push(copy.clone());
                 made.push((file.clone(), copy));
@@ -1956,10 +1915,7 @@ pub(super) fn more_before_this() -> LlmChatMessage {
 /// What there is of this chat for the next answer, word for word.
 impl Assistant {
     pub(super) fn in_sight(&self, text: &str) -> String {
-        let all = match self.has_tools_here() {
-            true => self.chat_here(&self.who_he_is(), tokens(text)),
-            false => self.chat_there(&self.who_he_is(), "", text),
-        };
+        let all = self.chat_for(self.who_reads(), &self.who_he_is(), tokens(text));
         let all: Vec<String> = all.into_iter().map(|one| one.content).collect();
         all.join("\n")
     }

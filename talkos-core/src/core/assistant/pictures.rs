@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 /// How many dots the longer side has that a model on this computer gets. More
 /// of them take a computer without a graphics card minutes, and say little
 /// more.
-pub(super) const WIDE_HERE: u32 = 768;
+const WIDE_HERE: u32 = 768;
 /// The same for a model in the cloud.
 pub(super) const WIDE_THERE: u32 = 1536;
 /// A picture that needs more memory than this to be opened is not read.

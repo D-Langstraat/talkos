@@ -24,6 +24,7 @@ mod full_history;
 mod in_the_chat;
 pub mod looking;
 mod loose_lines;
+mod never_loses_the_thread;
 mod numbers;
 mod old_talk;
 mod stays_here;

@@ -262,10 +262,10 @@ pub struct LocalSettings {
 }
 
 impl LocalSettings {
-    /// Room for the rules, the skills, some of the chat and an answer.
-    pub const USUAL_ROOM: u32 = 8192;
+    /// Room for the rules, the skills, the chat, some pages and an answer.
+    pub const USUAL_ROOM: u32 = 16_384;
     /// What it was, and what a file from then says.
-    const USUAL_ROOM_ONCE: u32 = 4096;
+    const USUAL_ROOMS_ONCE: [u32; 2] = [4096, 8192];
 
     /// Fits a laptop or a virtual machine without a graphics card.
     pub fn small() -> Self {
@@ -285,7 +285,7 @@ impl LocalSettings {
     pub fn large() -> Self {
         Self {
             model: "qwen3.5:9b".to_string(),
-            context_tokens: 16_384,
+            context_tokens: 32_768,
             timeout_secs: 120,
             ..Self::small()
         }
@@ -851,7 +851,12 @@ impl Settings {
         if self.ai.max_answer_tokens == AiSettings::LONGEST_ONCE {
             self.ai.max_answer_tokens = AiSettings::LONGEST;
         }
-        if self.local.context_tokens == LocalSettings::USUAL_ROOM_ONCE {
+        self.usual_room_of_today();
+    }
+
+    /// The same, only for how much the model on this computer reads at once.
+    pub(super) fn usual_room_of_today(&mut self) {
+        if LocalSettings::USUAL_ROOMS_ONCE.contains(&self.local.context_tokens) {
             self.local.context_tokens = LocalSettings::USUAL_ROOM;
         }
     }

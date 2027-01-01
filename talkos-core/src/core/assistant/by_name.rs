@@ -208,7 +208,7 @@ impl Assistant {
         let ran = self.found_by_doing(reply);
         match ran {
             // It would look for another one step by step, for minutes.
-            Err(why) if self.has_tools_here() && !what.contains(['/', '.']) => {
+            Err(why) if false && !what.contains(['/', '.']) => {
                 Err([&why, "\n", &self.programs_in_words(&what)].concat())
             }
             ran => ran,

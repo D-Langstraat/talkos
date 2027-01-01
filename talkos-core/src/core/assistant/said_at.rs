@@ -59,6 +59,9 @@ pub struct Things {
     /// here, so after a restart the chat goes on with it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub goes: bool,
+    /// Of a short version of a chat: the last message that it tells about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub up_to: Option<i64>,
     /// It was behind a button from the start.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub folded: bool,
@@ -132,6 +135,7 @@ impl Things {
             offered: others.into_iter().map(|one| one.label.clone()).collect(),
             picked: None,
             goes: false,
+            up_to: None,
             output: output.map(|all| to_keep(all)),
             used: reply.used.clone(),
             folded: reply.folded || reply.details.is_none(),

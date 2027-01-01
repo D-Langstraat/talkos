@@ -26,7 +26,9 @@ use crate::t;
 
 /// The most that is tried. Reading more than this takes minutes without a
 /// graphics card.
-const MOST: u32 = 32_768;
+const MOST: u32 = 65_536;
+/// The rules, the skills and the answer take about so much of it.
+const TAKEN: u32 = 8_200;
 /// So much memory stays free for everything else, in kB.
 const SPARE_KB: u64 = 1_500_000;
 
@@ -191,10 +193,11 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
 
 /// About how many printed pages that is, with room for the answer.
 ///
-/// `tokens` is the whole room. 900 of them are left for the answer, and a page
-/// is counted as 650. The result is at least 1.
+/// `tokens` is the whole room. What the rules, the skills and the answer take
+/// goes off first, half of the rest is for the chat, and a page is counted as
+/// 650. The result is at least 1.
 fn pages(tokens: u32) -> u32 {
-    (tokens.saturating_sub(900) / 650).max(1)
+    (tokens.saturating_sub(TAKEN) / 2 / 650).max(1)
 }
 
 /// The three that the menu has, and which one it is now.
@@ -386,8 +389,8 @@ mod tests {
     /// to.
     #[test]
     fn more_room_is_more_pages() {
-        assert_eq!([4096, 8192, 32_768].map(pages), [4, 11, 49]);
-        assert_eq!([4096, 8192, 16_384, 32_768].map(step), [0, 0, 1, 2]);
+        assert_eq!([8192, 16_384, 32_768, 65_536].map(pages), [1, 6, 18, 44]);
+        assert_eq!([8192, 16_384, 32_768, 65_536].map(step), [0, 0, 1, 2]);
     }
 }
 
