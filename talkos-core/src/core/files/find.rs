@@ -126,18 +126,67 @@ pub fn first_of(root: &Path, queries: &[Query], limit: usize) -> Vec<Hit> {
 /// The same, and nothing inside of the `closed` ones. The folders are looked
 /// through once for all of the queries, as they are now.
 pub fn first_outside(root: &Path, queries: &[Query], limit: usize, closed: &[PathBuf]) -> Vec<Hit> {
+    let words: Vec<Vec<String>> = queries
+        .iter()
+        .map(|q| q.words.iter().map(|w| w.to_lowercase()).collect())
+        .collect();
+    let mut found: Vec<Vec<Hit>> = vec![Vec::new(); queries.len()];
+    each_below(root, closed, &mut |path, name, meta| {
+        let changed = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        for ((query, words), hits) in queries.iter().zip(&words).zip(&mut found) {
+            if !kind_fits(query.kind, name, meta.is_dir())
+                || query.changed_since.is_some_and(|since| changed < since)
+                || query.larger_than.is_some_and(|size| meta.len() < size)
+                || (meta.is_dir() && (query.larger_than.is_some() || query.largest_first))
+            {
+                continue;
+            }
+            let Some(score) = score(name, words, query.whole_words) else {
+                continue;
+            };
+            hits.push(Hit {
+                path: path.to_path_buf(),
+                is_folder: meta.is_dir(),
+                size: meta.len(),
+                changed,
+                score,
+            });
+        }
+    });
+    let first = queries.iter().zip(found).find(|(_, hits)| !hits.is_empty());
+    let Some((query, mut hits)) = first else {
+        return Vec::new();
+    };
+    hits.sort_by(|a, b| {
+        let by_size = if query.largest_first {
+            b.size.cmp(&a.size)
+        } else {
+            std::cmp::Ordering::Equal
+        };
+        b.score
+            .cmp(&a.score)
+            .then(by_size)
+            .then(b.changed.cmp(&a.changed))
+            .then(a.path.cmp(&b.path))
+    });
+    hits.truncate(limit);
+    hits
+}
+
+/// Shows each file and folder below `root` to `see`, with its name in small
+/// letters. Hidden ones, links and the `closed` folders are left out.
+pub fn each_below(
+    root: &Path,
+    closed: &[PathBuf],
+    see: &mut dyn FnMut(&Path, &str, &std::fs::Metadata),
+) {
     let real = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let is_closed = |folder: &Path| {
         let below = folder.strip_prefix(root).unwrap_or(folder);
         let place = real.join(below);
         closed.iter().any(|closed| place.starts_with(closed))
     };
-    let words: Vec<Vec<String>> = queries
-        .iter()
-        .map(|q| q.words.iter().map(|w| w.to_lowercase()).collect())
-        .collect();
     let started = Instant::now();
-    let mut found: Vec<Vec<Hit>> = vec![Vec::new(); queries.len()];
     // Nearby folders first, so running out of time costs the deep ones.
     let mut folders = VecDeque::from([root.to_path_buf()]);
     while let Some(folder) = folders.pop_front() {
@@ -160,46 +209,9 @@ pub fn first_outside(root: &Path, queries: &[Query], limit: usize, closed: &[Pat
             if meta.is_dir() && !NOISE.contains(&name.as_str()) {
                 folders.push_back(entry.path());
             }
-            let changed = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-            for ((query, words), hits) in queries.iter().zip(&words).zip(&mut found) {
-                if !kind_fits(query.kind, &name, meta.is_dir())
-                    || query.changed_since.is_some_and(|since| changed < since)
-                    || query.larger_than.is_some_and(|size| meta.len() < size)
-                    || (meta.is_dir() && (query.larger_than.is_some() || query.largest_first))
-                {
-                    continue;
-                }
-                let Some(score) = score(&name, words, query.whole_words) else {
-                    continue;
-                };
-                hits.push(Hit {
-                    path: entry.path(),
-                    is_folder: meta.is_dir(),
-                    size: meta.len(),
-                    changed,
-                    score,
-                });
-            }
+            see(&entry.path(), &name, &meta);
         }
     }
-    let first = queries.iter().zip(found).find(|(_, hits)| !hits.is_empty());
-    let Some((query, mut hits)) = first else {
-        return Vec::new();
-    };
-    hits.sort_by(|a, b| {
-        let by_size = if query.largest_first {
-            b.size.cmp(&a.size)
-        } else {
-            std::cmp::Ordering::Equal
-        };
-        b.score
-            .cmp(&a.score)
-            .then(by_size)
-            .then(b.changed.cmp(&a.changed))
-            .then(a.path.cmp(&b.path))
-    });
-    hits.truncate(limit);
-    hits
 }
 
 fn kind_fits(kind: Option<Kind>, name: &str, is_folder: bool) -> bool {

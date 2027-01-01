@@ -242,9 +242,13 @@ impl Assistant {
             Some(folder) => {
                 let folder = paths::expand_home(folder);
                 let here = self.cwd(session).join(&folder);
-                match folder.is_absolute() || here.is_dir() {
+                match here.is_dir() {
                     true => here,
-                    false => self.parts.home.join(folder),
+                    false => {
+                        let said = [&folder.to_string_lossy(), "/"].concat();
+                        let real = self.with_its_real_name(&said, &self.cwd(session))?;
+                        self.parts.home.join(real)
+                    }
                 }
             }
             None => self.parts.home.clone(),

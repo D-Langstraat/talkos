@@ -644,6 +644,11 @@ fn missing_source(script: &lexer::Script, cwd: &Path) -> Option<String> {
         .map(|name| name.to_string())
 }
 
+/// What the model gets for a name that is nowhere.
+pub(super) fn there_is_no(missing: &str) -> String {
+    format!("There is no {missing}. Look for the right one, or finish and say it isn't there.")
+}
+
 /// Not a note for the model about what to do next.
 fn is_for_people(step: &str) -> bool {
     !step.contains("\nnot run: ") && ![LOOK_FIRST, LOOK_YOURSELF, NOT_SEEN].contains(&step)
@@ -763,7 +768,16 @@ impl Assistant {
         command: &str,
         progress: OnProgress,
     ) -> Step {
-        let command = self.with_real_names(session, command);
+        let as_written = known_names::filled_in(command, &self.parts.home);
+        let command = match self.with_real_names(session, command) {
+            Ok(command) => command,
+            Err(which) => {
+                job.turn_down(command, &which);
+                return Step::Went;
+            }
+        };
+        // He deletes something, and it isn't called what he wrote.
+        let under_another_name = command != as_written;
         let say = whole_sentence(say);
         let mut plan = Plan::new(say.clone(), vec![command.clone()]);
         plan.by_a_model = true;
@@ -920,6 +934,7 @@ impl Assistant {
             && only_about_files(&rating)
             && cover.is_safe();
         let ask = tells
+            || under_another_name && rating.is_destructive() && !job.allowed.covers(&command)
             || only_asked && !only_unsure && !job.allowed.covers(&command)
             || must_ask(&command, &rating, Author::Paco, asking, &job.allowed)
                 && !approved
@@ -1003,8 +1018,11 @@ impl Assistant {
         command: &str,
         progress: OnProgress,
     ) -> Result<Result<String, String>, Box<Reply>> {
-        let command = &self.with_real_names(session, command);
-        if let Some(file) = self.shows_a_secret(session, command) {
+        let real = match self.with_real_names(session, command) {
+            Ok(real) => real,
+            Err(which) => return Ok(Err(which)),
+        };
+        if let Some(file) = self.shows_a_secret(session, &real) {
             return Ok(Err(stays_with_them(&file)));
         }
         let before = (job.done.len(), job.ran.len());
@@ -1019,14 +1037,6 @@ impl Assistant {
             true => Ok(came),
             false => Err(came),
         })
-    }
-
-    /// Returns the command with the names of files as they are on the disk, before
-    /// anything judges it: `$HOME` filled in, and a space for "%20" where the
-    /// file has one.
-    fn with_real_names(&self, session: &Session, command: &str) -> String {
-        let command = known_names::filled_in(command, &self.parts.home);
-        known_names::with_spaces_in_names(&command, &self.cwd(session))
     }
 
     /// The file with a password in it that a command would print. What isn't
@@ -1120,10 +1130,7 @@ impl Assistant {
         }
         let script = lexer::parse(command).ok()?;
         if let Some(missing) = missing_source(&script, &self.cwd(session)) {
-            return Some(format!(
-                "There is no {missing}. Look for the right one, or finish and say it isn't there.",
-                missing = missing
-            ));
+            return Some(there_is_no(&missing));
         }
         // One list of what is planned, and it is the one that they can see.
         if plans_beside_me(&script) {

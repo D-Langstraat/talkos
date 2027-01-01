@@ -93,6 +93,7 @@ use super::private_chat::{self, Later};
 use super::read_in;
 use super::read_page;
 use super::reads_at_once;
+use super::real_names::{self, Real};
 use super::recipes;
 use super::relabel;
 use super::removing;
@@ -5168,6 +5169,17 @@ impl Assistant {
         if (said.contains('/') || said.contains('.')) && direct.exists() {
             return self.launch_target(said, &direct.to_string_lossy());
         }
+        // A folder by its name, and a path that isn't there as it was written.
+        let is_a_folder = lower.ends_with(" folder") || lower.ends_with(" directory");
+        if is_a_folder || said.contains('/') {
+            let said = match is_a_folder && !said.contains('/') {
+                true => [place.as_str(), "/"].concat(),
+                false => meant::without_kind(said).0.to_string(),
+            };
+            if let Some(reply) = self.open_by_its_real_name(&said) {
+                return reply;
+            }
+        }
 
         let installed = (self.parts.apps)();
         let wanted = lesson.as_deref().unwrap_or(said);
@@ -5244,12 +5256,19 @@ impl Assistant {
                 }
                 .choice(t!("engine.just_open", app = app), format!("open {app}"))
             }
-            [] => match (self.not_there(&wanted), apps::package_for(&lower)) {
-                (Some(reply), _) => reply,
-                (_, Some(package)) => Reply::sorry(t!("engine.theres_no_here_yet", said = said))
-                    .choice(t!("engine.install_one"), format!("install {package}")),
-                (_, None) => Reply::missed(t!("engine.i_cant_find_an_app_or", said = said)),
-            },
+            [] => {
+                if let Some(reply) = self.open_by_its_real_name(said) {
+                    return reply;
+                }
+                match (self.not_there(&wanted), apps::package_for(&lower)) {
+                    (Some(reply), _) => reply,
+                    (_, Some(package)) => {
+                        Reply::sorry(t!("engine.theres_no_here_yet", said = said))
+                            .choice(t!("engine.install_one"), format!("install {package}"))
+                    }
+                    (_, None) => Reply::missed(t!("engine.i_cant_find_an_app_or", said = said)),
+                }
+            }
             [only] => self.open_hit(only),
             [first, rest @ ..] if sure => {
                 let reply = self.open_hit(first);
@@ -5272,6 +5291,25 @@ impl Assistant {
                 }
                 reply
             }
+        }
+    }
+
+    /// Opens what has this name, however it is written. None when nothing has.
+    fn open_by_its_real_name(&mut self, said: &str) -> Option<Reply> {
+        match self.really_called(said, &self.parts.home) {
+            Real::One(path) => {
+                let name = paths::friendly(&path);
+                Some(self.launch_target(&name, &path.to_string_lossy()))
+            }
+            Real::Several(all) => {
+                let ask = Reply::say(t!("engine.i_found_a_few_which_one"));
+                let all = real_names::in_words(&all).into_iter().take(5);
+                Some(all.fold(ask, |ask, path| {
+                    let say = format!("open {path}");
+                    ask.choice(path, say)
+                }))
+            }
+            Real::Nowhere => None,
         }
     }
 
@@ -6605,9 +6643,19 @@ impl Assistant {
             .map(|hit| hit.path)
     }
 
+    /// The folder to look into or to take something from. Where something goes is
+    /// not looked up this way.
+    fn folder_by_any_spelling(&self, said: &str) -> Option<PathBuf> {
+        let real = || match self.really_called(&[said, "/"].concat(), &self.parts.home) {
+            Real::One(path) => Some(path),
+            _ => None,
+        };
+        self.folder(said).or_else(real)
+    }
+
     fn find_files(&mut self, session: &mut Session, request: &FileRequest) -> Reply {
         let root = match &request.folder {
-            Some(said) => match self.folder(said) {
+            Some(said) => match self.folder_by_any_spelling(said) {
                 Some(path) => path,
                 None => {
                     return Reply::missed(t!("engine.i_cant_find_a_folder_called_2", said = said))
@@ -6724,7 +6772,7 @@ impl Assistant {
     fn change_files(&mut self, session: &mut Session, change: FileChange) -> Reply {
         match change {
             FileChange::List(said) => {
-                let Some(folder) = self.folder(&said) else {
+                let Some(folder) = self.folder_by_any_spelling(&said) else {
                     return Reply::missed(t!("engine.i_cant_find_a_folder_called_2", said = said));
                 };
                 if let Some(no) = self.shut_out(&folder, true) {
@@ -6956,7 +7004,7 @@ impl Assistant {
             return Reply::sorry(t!("engine.i_need_you_to_name_what"));
         }
         let root = match folder {
-            Some(said) => match self.folder(said) {
+            Some(said) => match self.folder_by_any_spelling(said) {
                 Some(path) => path,
                 None => {
                     return Reply::missed(t!("engine.i_cant_find_a_folder_called_2", said = said))
@@ -7058,7 +7106,12 @@ impl Assistant {
             ),
         };
         plan = plan.with_undo(done, files.iter().map(|p| out_of_the_trash(p)).collect());
-        plan.show_first = files.len() > MANY_FILES;
+        // One that isn't called what they said is shown before it goes.
+        let other_name = match files.as_slice() {
+            [only] => !is_named_in(only, what),
+            _ => false,
+        };
+        plan.show_first = other_name || files.len() > MANY_FILES;
         let mut reply = self.propose(session, plan, &mut |_| {});
         if reply.ok && (reply.asks || files.len() > 1) {
             // Names are clearer than one endless command line.
@@ -7104,6 +7157,25 @@ impl Assistant {
             }
         }
         let said = name;
+        let whole = match kind == Some(Kind::Folder) {
+            true => [said, "/"].concat(),
+            false => said.to_string(),
+        };
+        let several = match self.really_called(&whole, &cwd) {
+            Real::One(path) if is_a_file && path.is_dir() => Vec::new(),
+            // Only the name without its ending is right, or it was spelled in
+            // another way.
+            Real::One(path) if root.is_none() || path.starts_with(&cwd) => return Ok(path),
+            Real::Several(all) => all,
+            _ => Vec::new(),
+        };
+        if !several.is_empty() {
+            let ask = Reply::ask_back(t!("engine.more_than_one_thing_is_called", said = said));
+            let all = real_names::in_words(&several).into_iter().take(5);
+            return Err(Box::new(
+                all.fold(ask, |ask, path| ask.choice(path.clone(), path)),
+            ));
+        }
         if let Some(folder) = self
             .known_folder(&said.to_lowercase())
             .filter(|_| !is_a_file)
@@ -8335,6 +8407,15 @@ fn in_words(allowed: &BTreeSet<Allowed>) -> String {
     let mut kinds: Vec<String> = allowed.iter().map(Allowed::in_words).collect();
     kinds.dedup();
     everyday::together(&kinds)
+}
+
+/// Whether they said this name the way it is on the disk, with its ending or
+/// without.
+fn is_named_in(path: &Path, said: &str) -> bool {
+    let said = said.to_lowercase();
+    let parts = [path.file_name(), path.file_stem()].into_iter().flatten();
+    let mut names = parts.map(|name| name.to_string_lossy().to_lowercase());
+    names.any(|name| said.contains(&name))
 }
 
 /// The same request for each of the files on offer, by their whole names.

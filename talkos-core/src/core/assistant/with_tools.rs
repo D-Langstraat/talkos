@@ -1063,8 +1063,8 @@ impl Assistant {
     /// checks, a copy of the old one, and a way back.
     fn change_a_file(&mut self, session: &mut Session, input: &Value) -> Ran {
         self.they_only_asked()?;
-        let path = with_its_spaces(&path_in(input, "path")?, &self.parts.home);
-        let path = paths::expand_home(&path);
+        let path = path_in(input, "path")?;
+        let path = self.with_its_real_name(&path, &self.parts.home)?;
         let path = match path.is_absolute() {
             true => path,
             false => self.parts.home.join(path),

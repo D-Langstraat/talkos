@@ -7,7 +7,6 @@ use super::intent::{Intent, Zoom};
 use super::reply::{Choice, Reply};
 use super::with_tools::{text_in, ForTheWindow, Found, Ran};
 use crate::core::desktop::{preferences, SystemAction};
-use crate::core::exec::known_names::with_its_spaces;
 use crate::core::settings::AiMode;
 use crate::t;
 use serde_json::{json, Value};
@@ -198,7 +197,7 @@ impl Assistant {
     }
 
     pub(super) fn open_by_name(&mut self, session: &mut Session, input: &Value) -> Ran {
-        let what = with_its_spaces(&text_in(input, "what")?, &self.parts.home);
+        let what = text_in(input, "what")?;
         let is_strange = self.is_a_strange_address(&what);
         if is_strange && (!self.may_do || self.others_words_stand_here()) {
             let order = ["open ", &what].concat();

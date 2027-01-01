@@ -15,6 +15,8 @@
 //     typed in this chat. So a web page can't teach him one.
 //   - Written out: "then" has the step in full words, because the phrase has to
 //     make sense in a new chat. The AI knows from the chat what "that" was.
+//   - Real names: a file or a folder in "then" is looked up first. What is
+//     nowhere isn't saved, or the phrase would do nothing tomorrow.
 //   - Looked at: the row is read back. Only if it is there, or gone, the AI gets
 //     "done".
 // ============================================================================
@@ -152,6 +154,10 @@ impl Assistant {
             let says = t!("folders.not_their_words", when = when, ask = ask);
             return Err(Stop::Exact(says));
         }
+        let steps = then.lines().map(|step| self.step_with_real_names(step));
+        let steps = steps.collect::<Result<Vec<String>, String>>();
+        let then = steps.map_err(Stop::Exact)?.join("\n");
+        let then = then.as_str();
         let order = ["when I type ", when, ", ", &in_one_line(then)].concat();
         if let Some(waits) = self.waits_for_a_yes(&order) {
             return waits;
