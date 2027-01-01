@@ -276,8 +276,9 @@ fn to_try() -> [&'static str; 0] {
 }
 
 /// "0.5.10" is newer than "0.5.9", and than "0.5.10~web1", which came before
-/// all of it was there.
+/// all of it was there. What stands after a "+" is the same version once more.
 fn parts(version: &str) -> (Vec<u32>, bool) {
+    let version = version.split('+').next().unwrap_or_default();
     let whole = version.split(['~', '-']).next().unwrap_or_default();
     let numbers = whole.split('.').filter_map(|n| n.parse().ok()).collect();
     (numbers, whole == version)
@@ -381,13 +382,14 @@ mod tests {
         }
         let versions = |from| since(from).into_iter().map(|(v, _)| v).collect::<Vec<_>>();
         let now = all()[0].0;
-        let mine = this_version().split('~').next().unwrap();
+        let mine = this_version().split(['~', '+']).next().unwrap();
         assert_eq!(now, mine, "what does this version bring?");
         let (one_back, two_back) = (all()[1].0, all()[2].0);
         assert_eq!(versions(Some(one_back)), [now]);
         assert_eq!(versions(Some(two_back)), [now, one_back]);
         assert_eq!(versions(None), [now]);
         assert!(parts("0.5.10") > parts("0.5.9"));
+        assert_eq!(parts("0.5.10+test2"), parts("0.5.10"));
         // The rest of a version is news to whoever had a part of it.
         assert_eq!(versions(Some(&[now, "~web1"].concat())), [now]);
     }
