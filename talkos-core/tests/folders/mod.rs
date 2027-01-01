@@ -16,6 +16,7 @@
 mod chats;
 mod lists;
 mod music;
+mod paco;
 mod plans;
 mod programs;
 mod windows;

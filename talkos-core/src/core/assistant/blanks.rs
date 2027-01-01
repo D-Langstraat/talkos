@@ -20,6 +20,7 @@
 //     them. do_it asks folder_for() and sends an order on to its folder.
 // ============================================================================
 
+use super::backup_tool;
 use super::chat_tool;
 use super::engine::{Assistant, Session};
 use super::lists;
@@ -47,10 +48,12 @@ pub(super) const CHATS: &str = "chats";
 pub(super) const PHRASES: &str = "phrases";
 pub(super) const PACO: &str = "paco";
 pub(super) const UNDO: &str = "undo";
+pub(super) const BACKUPS: &str = "backups";
 
 /// Every folder, by the name that the AI knows.
 pub(super) const ALL: &[&str] = &[
-    PLANS, MUSIC, LISTS, WINDOWS, PROGRAMS, WEATHER, CHATS, PHRASES, PACO, UNDO, ];
+    PLANS, MUSIC, LISTS, WINDOWS, PROGRAMS, WEATHER, CHATS, PHRASES, PACO, UNDO, BACKUPS,
+];
 
 /// So many things at most stand in a list that the AI gets.
 pub(super) const AT_MOST: usize = 10;
@@ -242,6 +245,8 @@ impl Assistant {
     pub(super) fn folder_for(&self, order: &str) -> Option<&'static str> {
         let is_its_own = [
             (PLANS, self.is_a_plan(order)),
+            // "Go back to before the update" is no desktop.
+            (BACKUPS, backup_tool::is_its(order)),
             (MUSIC, music::is_its(order)),
             (LISTS, lists::is_its(order)),
             (WINDOWS, window_tool::is_its(order)),

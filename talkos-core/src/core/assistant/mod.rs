@@ -16,6 +16,7 @@ mod at_hand;
 mod at_sign_in;
 mod back_then;
 mod backup;
+mod backup_tool;
 pub mod bash_or_talk;
 mod beside_time;
 mod blanks;

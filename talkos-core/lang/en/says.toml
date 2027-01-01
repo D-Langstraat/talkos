@@ -5674,6 +5674,8 @@ paco = "Changes Paco himself: his colors, bubbles, voice, how much he talks, how
 paco_to = "the new value"
 undo = "Takes back what was changed last."
 undo_what = "empty for the last thing, or its name"
+backups = "Copies of their files and of the whole system."
+backups_what = "files, system, or a file's name"
 
 # What the AI gets back. {ask} is always the sentence below.
 ask = "Ask them. Put your best guess on a button with offer_a_button, and say they can type what they mean."

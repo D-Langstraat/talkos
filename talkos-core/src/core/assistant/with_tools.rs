@@ -18,6 +18,7 @@
 //! checks as if somebody had said it.
 
 use super::abilities;
+use super::backup_tool;
 use super::blanks;
 use super::brain::{Carries, NoAnswer, Question};
 use super::brought::AT_MOST;
@@ -766,6 +767,15 @@ const SKILLS: &[Skill] = &[
         here: None,
         is_there: |_| true,
         run: Assistant::in_undo,
+    },
+    Skill {
+        name: blanks::BACKUPS,
+        purpose: || t!("folders.backups"),
+        doing: || t!("tools.doing_it"),
+        inputs: backup_tool::inputs,
+        here: None,
+        is_there: |_| true,
+        run: Assistant::in_backups,
     },
 ];
 
