@@ -151,8 +151,10 @@ fn look(words: &str) -> String {
     call("search_old_chats", json!({ "words": words }))
 }
 
+/// Older chats bring nothing by themselves, however well it would fit. Whoever
+/// answers finds it all the same, in other words, with its day.
 #[test]
-fn what_was_said_days_ago_in_other_words_comes_along() {
+fn what_was_said_days_ago_waits_until_it_is_looked_for() {
     for start in [in_the_cloud, here] {
         let mut s = start();
         let chat = long_ago(
@@ -161,7 +163,9 @@ fn what_was_said_days_ago_in_other_words_comes_along() {
         );
         long_ago(9, &["the vet likes the salmon kibble", "Good for her."]);
         open_to_it(&mut s, "sofa couch\nvet dog");
-        let (_, got) = does(&mut s, "how big may the couch be?", &["214 cm.".into()]);
+        let all = [look("size of the couch"), "214 cm.".into()];
+        let (_, got) = does(&mut s, "how big may the couch be?", &all);
+        assert!(!got[0].contains("They said:"), "{}", got[0]);
         let got = got.last().unwrap();
         assert!(got.contains(", 5 days ago, chat "), "{got}");
         assert!(

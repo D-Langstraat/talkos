@@ -59,8 +59,8 @@ impl Character for PacoCharacter {
         "Voice of the operating system. Grounded, clear, and present."
     }
 
-    /// Returns the personality text in the user's language. It is layer 3 of the
-    /// system prompt, after the safety rules and the product rules.
+    /// Returns the personality text in the user's language. It is layer 2 of the
+    /// system prompt, right after the guardrails.
     fn character_layer_prompt(&self) -> &str {
         t!("paco.character")
     }

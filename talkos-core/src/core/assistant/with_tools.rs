@@ -1168,7 +1168,13 @@ impl Assistant {
     /// Who he is and how he talks, in few words, and the same ones each time,
     /// so that the service has read them already.
     pub(super) fn who_he_is(&self) -> String {
-        let mut system = t!("tools.who_he_is").to_string();
+        // His character comes right after the guardrails, which brain.rs puts in
+        // front of this. Without it the name stays, and the tone goes.
+        let first = match self.settings.paco.character {
+            true => t!("paco.character"),
+            false => t!("tools.only_his_name"),
+        };
+        let mut system = [first, t!("tools.who_he_is")].join("\n\n");
         let mut add = |more: &str| {
             if !more.trim().is_empty() {
                 system.push('\n');
@@ -1180,9 +1186,6 @@ impl Assistant {
             (_, true) => t!("from_pages.look_first"),
             (_, false) => t!("from_pages.look_when_unsure"),
         });
-        if self.settings.paco.character {
-            add(t!("paco.character"));
-        }
         add(&shape::as_they_like(&self.settings.paco));
         let temper = self.parts.memory.load_character_settings();
         add(&temper::for_the_model(&temper.unwrap_or_default()));

@@ -364,8 +364,8 @@ impl Assistant {
             true => t!("paco.character"),
             false => "",
         };
-        let system = [t!("pictures.how_to_look"), sounds].join("\n");
-        let mut messages = vec![LlmChatMessage::new("system", system.trim_end())];
+        let system = [sounds, t!("pictures.how_to_look")].join("\n\n");
+        let mut messages = vec![LlmChatMessage::new("system", system.trim())];
         for (asked, answered) in &said {
             messages.push(LlmChatMessage::new("user", asked));
             messages.push(LlmChatMessage::new("assistant", answered));

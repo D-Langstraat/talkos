@@ -11,9 +11,9 @@
 //   - Characters are Rust code: one file for each. Paco is the only one now.
 //   - What the user changed (sliders, no jokes, serious mode) is kept in the
 //     database by memory.rs and arrives here as CharacterSettings.
-//   - prompt_builder.rs puts the system prompt together in layers: safety
-//     rules, product rules, character, and the user's settings. The last
-//     layer is off unless TALKOS_PROMPT_USER_LAYER turns it on.
+//   - prompt_builder.rs puts the system prompt together in layers: the
+//     guardrails, the character, product rules, and the user's settings. The
+//     last layer is off unless TALKOS_PROMPT_USER_LAYER turns it on.
 //   - The system prompt is left out when tokens are counted.
 //   - Changing the character only affects messages that come after it.
 // ============================================================================
@@ -62,7 +62,7 @@ pub trait Character: Send + Sync {
     fn description(&self) -> &str;
 
     /// The character's personality layer of the system prompt.
-    /// This is injected AFTER kernel and product layers.
+    /// This is injected right AFTER the guardrails.
     fn character_layer_prompt(&self) -> &str;
 
     /// What holds for the character's answers whatever they sound like. It

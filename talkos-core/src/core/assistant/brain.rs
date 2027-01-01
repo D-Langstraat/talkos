@@ -9,7 +9,7 @@ use super::plain_math;
 use crate::core::ai_router::{
     LlmChatMessage, LlmClient, LlmError, LlmRequest, LlmResponse, Tool, ToolCall,
 };
-use crate::core::characters::prompt_guardrails::equals;
+use crate::core::characters::prompt_guardrails::{equals, guarded};
 use crate::core::exec::runner::stopping;
 use crate::core::settings::{AiMode, LocalSettings, Settings, Thinking};
 use crate::t;
@@ -55,10 +55,24 @@ pub enum Task {
     Code,
 }
 
-/// Whatever is written for a person treats people as equals. A pick from a list
-/// is read by nobody, and stays as short as it is.
-fn with_the_rule(task: Task, mut messages: Vec<LlmChatMessage>) -> Vec<LlmChatMessage> {
-    if task == Task::Understand || messages.iter().any(|m| m.content.contains(equals())) {
+/// Who reads the answer decides which rules stand in front of a question.
+///
+/// What a person reads gets the guardrails, all of them and before anything
+/// else. What only the program reads keeps its short rules with the one line
+/// that treats people as equals. A pick from a list is read by nobody and stays
+/// as short as it is.
+fn with_the_rules(
+    task: Task,
+    for_the_program: bool,
+    mut messages: Vec<LlmChatMessage>,
+) -> Vec<LlmChatMessage> {
+    if task == Task::Understand {
+        return messages;
+    }
+    if !for_the_program {
+        return guarded(messages);
+    }
+    if messages.iter().any(|m| m.content.contains(equals())) {
         return messages;
     }
     match messages.iter_mut().find(|m| m.role == "system") {
@@ -146,6 +160,11 @@ impl Question {
     /// Read by the program, so there is one right way to say it.
     fn is_for_the_program(&self) -> bool {
         self.schema.is_some() || self.one_line
+    }
+
+    /// These messages with the rules in front that belong to this question.
+    fn with_its_rules(&self, messages: &[LlmChatMessage]) -> Vec<LlmChatMessage> {
+        with_the_rules(self.task, self.is_for_the_program(), messages.to_vec())
     }
 }
 
@@ -378,8 +397,9 @@ impl Brain {
     pub fn opening(&self, task: Task, system: String) -> LlmRequest {
         LlmRequest {
             model: Some(self.model_for(task).to_string()),
-            messages: Some(with_the_rule(
+            messages: Some(with_the_rules(
                 task,
+                false,
                 vec![LlmChatMessage::new("system", system)],
             )),
             context_tokens: Some(self.context_tokens),
@@ -579,7 +599,7 @@ impl Brain {
         self.why_not_here = None;
         let request = LlmRequest {
             request_id: uuid::Uuid::new_v4().to_string(),
-            messages: Some(with_the_rule(question.task, question.messages.clone())),
+            messages: Some(question.with_its_rules(&question.messages)),
             max_tokens: Some(question.max_tokens.unwrap_or(self.max_answer_tokens)),
             temperature: Some(match () {
                 () if question.is_for_the_program() => 0.0,
@@ -660,7 +680,7 @@ impl Brain {
         let agreed = agreed || self.shares();
         let mut request = LlmRequest {
             messages: match &question.out {
-                Some(out) if !self.keeps_it_here() => Some(out.clone()),
+                Some(out) if !self.keeps_it_here() => Some(question.with_its_rules(out)),
                 _ => request.messages.clone(),
             },
             ..request
@@ -787,7 +807,7 @@ impl Brain {
             messages: Some(match question.tools.is_empty() {
                 true => question.messages.clone(),
                 // Then it has to begin letter by letter like every question.
-                false => with_the_rule(question.task, question.messages.clone()),
+                false => question.with_its_rules(&question.messages),
             }),
             max_tokens: Some(question.max_tokens.unwrap_or(self.max_answer_tokens)),
             temperature: Some(0.0),
@@ -1182,6 +1202,7 @@ pub(crate) mod tests {
     use super::super::gate::tests::FakeCloud;
     use super::*;
     use crate::core::ai_router::LlmResponse;
+    use crate::core::characters::prompt_guardrails::PROMPT_GUARDRAILS;
     use std::sync::Mutex;
 
     /// Answers from a script and keeps the questions.
@@ -1221,22 +1242,55 @@ pub(crate) mod tests {
         }
     }
 
-    /// Every way to a model that writes for someone goes through here.
+    /// Every way to a model goes through here. What a person reads begins with
+    /// the guardrails, and what only the program reads ends with one line.
     #[test]
-    fn whoever_writes_treats_people_as_equals() {
-        assert!(crate::core::characters::prompt_guardrails::PROMPT_GUARDRAILS.contains(equals()));
+    fn the_guardrails_come_first_in_all_that_a_person_reads() {
         for task in [Task::Chat, Task::Explain, Task::Code] {
             let own = LlmChatMessage::new("system", "Sum\n");
             for asked in [vec![own], vec![LlmChatMessage::new("user", "hi")]] {
-                let ruled = with_the_rule(task, asked);
-                assert_eq!(ruled[0].role, "system");
-                assert!(ruled[0].content.ends_with(equals()));
-                let twice = with_the_rule(task, ruled.clone());
-                assert_eq!(twice[0].content, ruled[0].content);
+                let ruled = with_the_rules(task, false, asked.clone());
+                assert!(ruled[0].content.starts_with(PROMPT_GUARDRAILS));
+                let short = with_the_rules(task, true, asked);
+                assert_eq!(short[0].role, "system");
+                assert!(short[0].content.ends_with(equals()));
+                assert!(!short[0].content.contains(PROMPT_GUARDRAILS));
+                let twice = with_the_rules(task, true, short.clone());
+                assert_eq!(twice[0].content, short[0].content);
             }
         }
         let pick = vec![LlmChatMessage::new("system", "Pick")];
-        assert_eq!(with_the_rule(Task::Understand, pick)[0].content, "Pick");
+        let pick = with_the_rules(Task::Understand, false, pick);
+        assert_eq!(pick[0].content, "Pick");
+    }
+
+    /// The same words go to the model here and to the cloud, also when what is
+    /// theirs is left out for the cloud.
+    #[test]
+    fn here_and_in_the_cloud_they_are_the_same() {
+        let first = |request: &LlmRequest| {
+            let messages = request.messages.clone().unwrap_or_default();
+            messages.first().map(|m| m.content.clone()).unwrap_or_default()
+        };
+        let local = FakeModel::saying(&["Here."]);
+        let (_dir, mut here, _) = brain(AiMode::Local, Arc::clone(&local));
+        here.ask(&question("hi"), false, &mut |_| {}).unwrap();
+        let (_dir, mut there, cloud) = brain(AiMode::Cloud, FakeModel::saying(&[]));
+        let without = Question {
+            out: Some(vec![
+                LlmChatMessage::new("system", "Be brief."),
+                LlmChatMessage::new("user", "hi"),
+            ]),
+            ..question("hi")
+        };
+        there.ask(&question("hi"), true, &mut |_| {}).unwrap();
+        there.ask(&without, true, &mut |_| {}).unwrap();
+        let mut all: Vec<String> = local.asked.lock().unwrap().iter().map(first).collect();
+        all.extend(cloud.got.lock().unwrap().iter().map(first));
+        assert_eq!(all.len(), 3);
+        for begins in all {
+            assert!(begins.starts_with(PROMPT_GUARDRAILS), "{begins}");
+        }
     }
 
     #[test]

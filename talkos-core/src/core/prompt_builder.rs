@@ -8,9 +8,10 @@
 // model how to behave, before it sees any message.
 //
 // The layers, in this order:
-//   1. Safety and truth rules (characters/prompt_guardrails.rs)
-//   2. Product rules (PRODUCT_BEHAVIOR in this file)
-//   3. The character: its tone, and what holds for its answers in any case
+//   1. The guardrails (characters/prompt_guardrails.rs)
+//   2. The character: who it is and how it sounds
+//   3. Product rules (PRODUCT_BEHAVIOR in this file), and what holds for the
+//      answers of the character in any case
 //   4. The settings of the user, only if TALKOS_PROMPT_USER_LAYER is on
 //
 //   - What the user typed is not part of it. The callers send that as
@@ -22,7 +23,7 @@
 use super::characters::{prompt_guardrails::PROMPT_GUARDRAILS, Character, CharacterSettings};
 
 // ----------------------------------------------------------------------------
-// Product Behavior Layer (Layer 2)
+// Product Behavior Layer (Layer 3)
 // ----------------------------------------------------------------------------
 // How TalkOS answers, whatever the character is. This text goes to the model.
 const PRODUCT_BEHAVIOR: &str = r#"
@@ -86,15 +87,15 @@ impl<'a> PromptBuilder<'a> {
         prompt.push_str(PROMPT_GUARDRAILS);
         prompt.push_str("\n\n");
 
-        // Layer 2: Product behavior
-        prompt.push_str(PRODUCT_BEHAVIOR);
-        prompt.push_str("\n\n");
-
-        // Layer 3: Character. Its ways stay when its tone is turned off.
+        // Layer 2: Who it is. It is left out when its tone is turned off.
         if self.has_character {
             prompt.push_str(self.character.character_layer_prompt());
-            prompt.push('\n');
+            prompt.push_str("\n\n");
         }
+
+        // Layer 3: Product behavior, and the ways that stay in any case
+        prompt.push_str(PRODUCT_BEHAVIOR);
+        prompt.push_str("\n\n");
         prompt.push_str(self.character.ways());
         prompt.push_str("\n\n");
 

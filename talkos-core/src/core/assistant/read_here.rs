@@ -21,6 +21,7 @@ use super::reserved::{Reads, Room, Stays};
 use super::with_tools::{does_something, Used, PICTURES_AGAIN};
 use crate::core::ai_router::{LlmChatMessage, LlmRequest, Tool, ToolCall};
 use crate::core::calc::typed;
+use crate::core::characters::prompt_guardrails::PROMPT_GUARDRAILS;
 use crate::core::text::shorten;
 use crate::t;
 use serde_json::{json, Value};
@@ -230,7 +231,7 @@ fn weight_of_the_beginning(rules: &str, tools: &[Tool]) -> usize {
     let each = tools.iter().map(|tool| {
         tokens(&tool.purpose) + tokens(&tool.inputs.to_string()) + tokens(&tool.name) + 20
     });
-    tokens(rules) + each.sum::<usize>() + FROM_THE_SERVICE
+    tokens(PROMPT_GUARDRAILS) + tokens(rules) + each.sum::<usize>() + FROM_THE_SERVICE
 }
 
 impl Turn {
@@ -399,21 +400,6 @@ impl Assistant {
         let newest = self.as_it_was(answer, pictures);
         let first = question.map(|question| self.as_it_was(question, pictures));
         first.into_iter().flatten().chain(newest).collect()
-    }
-
-    /// What they know about them that doesn't stand in this chat already.
-    pub(super) fn not_told_yet(&self, known: &str) -> String {
-        let read = || {
-            self.turns
-                .iter()
-                .filter(|turn| turn.kept.of(Reads::Here) == Stays::Whole)
-        };
-        let told = |line: &str| {
-            let mut all = read().filter_map(|turn| turn.as_read.as_ref());
-            all.any(|one| one.messages.iter().any(|m| m.content.contains(line)))
-        };
-        let new: Vec<&str> = known.lines().filter(|line| !told(line)).collect();
-        new.join("\n")
     }
 
     /// Keep the exchange as it was, for the next question to go on from.
