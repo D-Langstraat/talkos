@@ -550,11 +550,11 @@ impl LlmClient for OllamaClient {
                 ("/api/generate", all.body, all.parts)
             }
             // The server puts the messages together itself.
-            None => (
-                "/api/chat",
-                self.chat_body(&request)?,
-                handed_over(&request),
-            ),
+            None => {
+                let request = with_rules_only_first(&request);
+                let parts = handed_over(&request);
+                ("/api/chat", self.chat_body(&request)?, parts)
+            }
         };
         let witness = request.witness.clone().unwrap_or_default();
         witness.sends(parts.clone());
@@ -687,6 +687,20 @@ fn knows_chatml(model: &str) -> bool {
         .rsplit('/')
         .next()
         .is_some_and(|name| name.starts_with("qwen3.5"))
+}
+
+/// A note in the middle of the chat, like the one about the buttons under an
+/// answer, comes as the system. The server takes that only at the very beginning
+/// and turns everything down otherwise. So there it comes as the person, with the
+/// same words.
+fn with_rules_only_first(request: &LlmRequest) -> LlmRequest {
+    let mut request = request.clone();
+    for later in request.messages.iter_mut().flatten().skip(1) {
+        if later.role == "system" {
+            later.role = "user".into();
+        }
+    }
+    request
 }
 
 /// The same for the server to write out, where nobody here knows how.
@@ -1170,6 +1184,38 @@ mod tests {
         let answer = answer.unwrap();
         assert_eq!(answer.calls[0].input, json!({}));
         assert!(answer.as_it_came.is_empty());
+    }
+
+    /// Where the server puts the messages together, it takes the system only at
+    /// the beginning. The note is still there, word for word.
+    #[test]
+    fn a_note_in_the_middle_is_taken_with_a_picture_too() {
+        let line = json!({ "message": { "content": "A barn." }, "done": true }).to_string();
+        let server = FakeServer::start(vec![(200, line.as_str())]);
+        let client = OllamaClient::from_settings(&LocalSettings {
+            endpoint: server.url(),
+            model: "qwen3.5:4b".into(),
+            ..LocalSettings::small()
+        });
+        let request = LlmRequest {
+            messages: Some(vec![
+                LlmChatMessage::new("system", "Be brief."),
+                LlmChatMessage {
+                    pictures: vec!["cGljdHVyZQ==".into()],
+                    ..LlmChatMessage::new("user", "What is this?")
+                },
+                LlmChatMessage::new("assistant", "Which one?"),
+                LlmChatMessage::new("system", "(Buttons under it: Left, Right)"),
+                LlmChatMessage::new("user", "The left one."),
+            ]),
+            ..LlmRequest::default()
+        };
+        client.stream(request, &mut |_| {}).unwrap();
+        let sent = &sent(&server)[0]["messages"];
+        let roles: Vec<&str> = (0..5).filter_map(|at| sent[at]["role"].as_str()).collect();
+        assert_eq!(roles, ["system", "user", "assistant", "user", "user"]);
+        assert_eq!(sent[3]["content"], "(Buttons under it: Left, Right)");
+        assert!(sent[1]["images"].is_array());
     }
 
     #[test]
