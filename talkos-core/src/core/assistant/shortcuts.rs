@@ -21,6 +21,7 @@ use super::bash_or_talk::{self, Read};
 use super::claims;
 use super::engine::{Assistant, OnProgress, Pending, Session};
 use super::menu::{self, Row};
+use super::plans;
 use super::reply::Reply;
 use super::schedule::When;
 use super::taught::in_words;
@@ -695,7 +696,12 @@ impl Assistant {
         for step in steps {
             let mut one = match words_to_say(step, &|text| self.knows(text)) {
                 Some(words) => Reply::say(words),
-                None => self.answer(session, step, progress),
+                // A word of their own for going off is their yes as well. They
+                // get a minute and a button to stop it.
+                None => match plans::goes_off(step) {
+                    Some(action) => self.goes_off_in_a_minute(session, action),
+                    None => self.answer(session, step, progress),
+                },
             };
             // How it is now. What each one does besides is for whoever asks
             // for that one alone, and may be over by the last step.

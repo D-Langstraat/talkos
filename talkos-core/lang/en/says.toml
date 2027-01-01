@@ -5685,6 +5685,7 @@ use_the_tool = "Nothing was done yet. Use the tool {folder} for that."
 not_there = "Nothing was done. \"{what}\" isn't there. This is there: {all}. {ask}"
 nothing = "nothing"
 several_fit = "Nothing was done yet. These fit: {all}. {ask}"
+not_their_words = "Nothing was saved. They didn't type \"{when}\" in this chat. {ask}"
 not_seen = "It was started, but it can't be seen that it worked. Say exactly that."
 planned = "Planned as {plan}."
 runs = "Runs as {timer}."
@@ -5705,6 +5706,9 @@ a_setting = "{name}: {now}. It can be: {all}"
 plan_number = "plan {id}"
 timer_number = "timer {id}"
 
+# Said when a word of their own switches the computer off
+shuts_down_soon = "Shutting down in 1 minute."
+restarts_soon = "Restarting in 1 minute."
 
 # Our own line under his answer, and the buttons beside it
 cancel = "Cancel"

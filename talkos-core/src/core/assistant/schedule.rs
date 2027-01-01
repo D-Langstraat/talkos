@@ -206,7 +206,7 @@ const ALARM: &str = "alarm";
 /// A plan in words that they typed.
 const THEIRS: &str = "in their own words";
 /// The computer goes off by such a plan, and they were told a minute ago.
-const TOLD_THEM: &str = "a minute is left";
+pub(super) const TOLD_THEM: &str = "a minute is left";
 
 /// The time in these words, for an alarm. What else they say is its name.
 /// Nobody asks to be woken in the evening without saying so.

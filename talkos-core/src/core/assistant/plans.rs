@@ -141,11 +141,47 @@ fn in_lines(all: &[One]) -> String {
     each.collect::<Vec<_>>().join("\n")
 }
 
+/// Returns whether these words, with nothing else in them, switch the computer
+/// off or start it again.
+pub(super) fn goes_off(words: &str) -> Option<PowerAction> {
+    match exactly(words) {
+        Some(Intent::Power(action @ (PowerAction::ShutDown | PowerAction::Restart))) => {
+            Some(action)
+        }
+        _ => None,
+    }
+}
+
 // ============================================================================
 // Integration Points
 // ============================================================================
 
 impl Assistant {
+    /// Lets the computer go off one minute from now, for a word that they taught
+    /// for it. The row says that they know already, so nothing warns them twice.
+    pub(super) fn goes_off_in_a_minute(
+        &mut self,
+        session: &mut Session,
+        action: PowerAction,
+    ) -> Reply {
+        let row = Todo {
+            origin: schedule::TOLD_THEM.to_string(),
+            due: Some(Local::now() + Duration::minutes(1)),
+            ..Todo::new(Kind::Do, action.describe())
+        };
+        let row = match self.parts.todos.add(row) {
+            Ok(row) => row,
+            Err(e) => return Reply::sorry(t!("schedule.i_couldnt_write_that_down", e = e)),
+        };
+        session.just_planned = Some(row.id);
+        let says = match action {
+            PowerAction::Restart => t!("folders.restarts_soon"),
+            _ => t!("folders.shuts_down_soon"),
+        };
+        let cancel = ["cancel plan ", &row.id.to_string()].concat();
+        Reply::say(says).choice(t!("folders.cancel"), cancel)
+    }
+
     /// The tool "plans".
     pub(super) fn in_plans(&mut self, session: &mut Session, input: &Value) -> Ran {
         blanks::as_ran(self.plans_by_blanks(session, input))

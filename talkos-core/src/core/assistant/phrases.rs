@@ -11,13 +11,15 @@
 //     Ctrl+Alt+M go to hot_keys.rs. Which one it is can be seen from the blank.
 //   - How they are kept hasn't changed: a phrase is a row in the same table as
 //     plans and lists, and a hot key is one of the desktop's.
+//   - Their own words only: the phrase has to stand in something that they
+//     typed in this chat. So a web page can't teach him one.
 //   - Written out: "then" has the step in full words, because the phrase has to
 //     make sense in a new chat. The AI knows from the chat what "that" was.
 //   - Looked at: the row is read back. Only if it is there, or gone, the AI gets
 //     "done".
 // ============================================================================
 
-use super::blanks::{self, needed, one_of, text, Did, Takes, PHRASES};
+use super::blanks::{self, needed, one_of, text, Did, Stop, Takes, PHRASES};
 use super::engine::{Assistant, Session};
 use super::hot_keys;
 use super::shortcuts::{self, key, words_of};
@@ -132,7 +134,24 @@ impl Assistant {
             .find(|todo| key(words_of(todo)) == key(when))
     }
 
+    /// Whether they typed this phrase, or these keys, themselves in this chat. A
+    /// page or a file that somebody else wrote can't teach him one.
+    fn they_typed(&self, when: &str) -> bool {
+        let Some(combo) = keys_in(when) else {
+            return self.they_said(when);
+        };
+        let theirs = self.turns.iter().filter(|turn| turn.role == "user");
+        let lines = theirs.map(|turn| turn.text.as_str());
+        let mut lines = lines.chain(self.was_read.as_deref());
+        lines.any(|line| combo::find(line).is_some_and(|found| found.combo == combo))
+    }
+
     fn learns_a_phrase(&mut self, session: &mut Session, when: &str, then: &str) -> Did {
+        if !self.they_typed(when) {
+            let ask = blanks::ask();
+            let says = t!("folders.not_their_words", when = when, ask = ask);
+            return Err(Stop::Exact(says));
+        }
         let order = ["when I type ", when, ", ", &in_one_line(then)].concat();
         if let Some(waits) = self.waits_for_a_yes(&order) {
             return waits;

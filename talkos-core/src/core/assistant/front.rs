@@ -57,6 +57,13 @@ pub(super) fn only_asks(text: &str) -> bool {
     if ["when", "where"].contains(&first) && !low.contains('?') {
         return words.next().is_none_or(|next| ASKED.contains(&next));
     }
+    // "Do that when I say web" tells him to, and "do you" asks.
+    if first == "do" && !low.contains('?') {
+        let what = words.clone().next().unwrap_or_default();
+        if ["that", "it", "this", "these", "those"].contains(&what) {
+            return false;
+        }
+    }
     [
         "is", "are", "was", "were", "does", "do", "did", "has", "have", "should", "why", "which",
         "how", "what", "what's", "who", "when", "where", "am",
