@@ -1167,6 +1167,7 @@ impl Assistant {
             .more(t!("menu_more.folders")),
             self.row_for_how_they_talk(),
             self.row_for_what_went_wrong(),
+            self.row_for_what_he_read(),
             switch(
                 t!("menu.the_window_in_front_when_you"),
                 "don't look at my screen",

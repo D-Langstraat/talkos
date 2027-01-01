@@ -487,6 +487,9 @@ impl Assistant {
         if said.is_empty() || !said.iter().all(nothing) || named.is_some() {
             return;
         }
+        if let Err(e) = self.what_he_read().forget_chat(chat) {
+            self.log("WARN", &format!("what was read in a chat stays: {e}"));
+        }
         if let Err(e) = self.frustrations.forget_chat(chat) {
             self.log(
                 "WARN",

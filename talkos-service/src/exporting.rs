@@ -31,7 +31,7 @@ pub fn means_the_boxes(words: &[&str]) -> bool {
 
 /// Returns the desktop folder, in whatever language it has its name, or the
 /// home folder if there is none.
-fn desktop() -> PathBuf {
+pub(crate) fn desktop() -> PathBuf {
     let said = Command::new("xdg-user-dir").arg("DESKTOP").output().ok();
     let said = said.map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string());
     let said = said.map(PathBuf::from).filter(|path| path.is_dir());

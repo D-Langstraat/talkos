@@ -104,6 +104,10 @@ pub struct Reply {
     /// be about that.
     #[serde(skip)]
     pub used: Vec<super::with_tools::Used>,
+    /// The number under which what the model read for it is kept. None when no
+    /// model was asked, or when nothing of it may be kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read: Option<i64>,
     /// It was that way before, so nothing shows that this is what they meant.
     #[serde(skip)]
     pub so_already: bool,

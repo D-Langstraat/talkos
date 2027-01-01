@@ -221,6 +221,9 @@ pub mod theme;
 pub mod files;
 pub mod frustrations;
 
+/// What a model got to read for each line, for whoever wants to see it.
+pub mod what_he_read;
+
 /// The assistant itself.
 pub mod assistant;
 

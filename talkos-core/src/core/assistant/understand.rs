@@ -921,6 +921,9 @@ fn learning(said: &Said) -> Option<Intent> {
     ]) {
         return Some(Intent::WhatYouKnow);
     }
+    if let Some(wish) = super::window::understand(&said.text()) {
+        return Some(Intent::WhatHeRead(wish));
+    }
     if said.is_any(super::frustrated::ASKS) {
         return Some(Intent::WhatFrustratedThem);
     }

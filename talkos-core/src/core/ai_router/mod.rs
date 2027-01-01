@@ -39,6 +39,9 @@ pub mod embedding;
 // LLM client abstractions (request/response, error, trait).
 pub mod llm_client;
 
+// What really went out with a question, so that a person can look at it.
+pub mod sent;
+
 // Re-export convenience for external callers.
 // Commented out - currently unused
 // pub use arg_extract::{extract_args, ArgExtractionResult};

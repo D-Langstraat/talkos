@@ -226,6 +226,10 @@ fn all() -> [(&'static str, Vec<&'static str>); 22] {
     ];
     let a_test = vec![
         t!("news.a_test_version"),
+        t!("news.what_i_read"),
+        t!("news.rules_first"),
+        t!("news.fresh_character"),
+        t!("news.older_chats_wait"),
         t!("news.longer_chats"),
         t!("news.nothing_whispered"),
     ];

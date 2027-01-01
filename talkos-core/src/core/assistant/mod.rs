@@ -211,6 +211,7 @@ mod which_setting;
 pub mod while_it_runs;
 mod why;
 mod wifi_password;
+pub mod window;
 pub mod windows;
 mod with_tools;
 mod without_an_ai;

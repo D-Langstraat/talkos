@@ -300,8 +300,9 @@ fn after_a_page_a_hidden_file_is_changed_only_with_a_yes() {
 fn an_answer_with_a_word_of_its_own_still_names_its_source() {
     let (mut s, _server) = with_web(&[]);
     s.order("always look things up without asking me");
-    let says = "As of December 2026, Pale Kites are a folk band from Vell, formed in 1994.";
-    let asks = [looks("Who are the Pale Kites?"), says.into()];
+    let now = chrono::Local::now().format("%B %Y");
+    let says = format!("As of {now}, Pale Kites are a folk band from Vell, formed in 1994.");
+    let asks = [looks("Who are the Pale Kites?"), says];
     let reply = s.by_tools("who r the pale kits", &asks);
     assert_eq!(from(&reply), ["Pale Kites"], "{reply:?}");
 }

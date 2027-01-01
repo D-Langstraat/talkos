@@ -21,6 +21,7 @@ mod open_now;
 mod pictures;
 mod timers;
 mod toggle;
+mod what_he_read;
 mod words;
 
 use pictures::Which;
@@ -288,6 +289,8 @@ enum Message {
     ShowAll(i64),
     /// All pages that an answer rests on, and only the first of them again.
     Sources(i64),
+    /// What the model read for an answer: the button under it and all behind it.
+    Read(what_he_read::Step),
     SelectAll,
     /// Ctrl+R, for a command that ran before. Once more goes further back.
     SearchBack,
@@ -451,6 +454,8 @@ struct App {
     all_shown: Option<i64>,
     /// The answer that shows all pages it rests on.
     sources_shown: Option<i64>,
+    /// The answer whose "What I read" is open.
+    read: what_he_read::Opened,
     /// How many of the exchanges before are drawn.
     shown: usize,
     /// Something long that they wrote, shown to its end.
@@ -784,6 +789,8 @@ struct Exchange {
     /// What stood on the other buttons, and which of them was taken.
     offered: Vec<String>,
     picked: Option<String>,
+    /// The number under which it is kept what was read for it.
+    read: Option<i64>,
 }
 
 /// A line of his that nobody answered, and that the hello on top says too.
@@ -1103,6 +1110,7 @@ impl App {
                 | Message::Aside(..)
                 | Message::ShowAll(_)
                 | Message::Sources(_)
+                | Message::Read(_)
         );
         let next = self.take(message);
         let same = self.same_in_the_box(secure);
@@ -1789,6 +1797,7 @@ impl App {
                 self.sources_shown = (self.sources_shown != Some(place)).then_some(place);
                 Task::none()
             }
+            Message::Read(step) => self.read.take(step),
             Message::CopiedIsOld => {
                 self.copied = None;
                 Task::none()
@@ -3243,6 +3252,7 @@ impl App {
                     cloud: said.cloud.clone(),
                     pictures: said.things.pictures.clone(),
                     credit: None,
+                    read: said.things.read,
                     from_where: said.things.from_where.clone(),
                     choices: said.things.choices.clone(),
                     offered: said.things.offered.clone(),
@@ -3914,6 +3924,7 @@ impl App {
                 choices: things.choices,
                 offered: things.offered,
                 picked: things.picked,
+                read: reply.read,
             });
             // Small as they are, only those in sight are kept.
             let from = self.past.len().saturating_sub(self.shown);
@@ -4730,6 +4741,7 @@ impl App {
                 body = body.push(details);
             }
             let all = self.with_chats_and_source(body, reply);
+            let all = all.push(self.read.view(reply.read));
             return self.with_the_time(all, self.at, alone, whose_alone);
         }
         let mut body = if reply.chats.is_empty() {
@@ -4743,6 +4755,7 @@ impl App {
         if let Some(line) = source_line(reply) {
             body = body.push(line);
         }
+        body = body.push(self.read.view(reply.read));
         self.with_the_time(body, self.at, alone, whose_alone)
     }
 
@@ -5106,7 +5119,8 @@ impl App {
             let says = Source::Cloud(model).label();
             text(says).size(12).color(look::cloud())
         });
-        self.with_the_time(body.push(cloud), exchange.at, alone, String::new())
+        let body = body.push(cloud).push(self.read.view(exchange.read));
+        self.with_the_time(body, exchange.at, alone, String::new())
     }
 
     /// The buttons of an answer that is over, as a quiet line: the one that

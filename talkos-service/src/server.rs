@@ -19,7 +19,7 @@ use talkos_core::core::assistant::matches::Matcher;
 use talkos_core::core::assistant::schedule::notification;
 use talkos_core::core::assistant::self_test;
 use talkos_core::core::assistant::setups::Setups;
-use talkos_core::core::assistant::{menu, while_it_runs};
+use talkos_core::core::assistant::{menu, while_it_runs, window as context_window};
 use talkos_core::core::assistant::{Assistant, Session};
 use talkos_core::core::day_by_day::{watch::Watch, Area};
 use talkos_core::core::desktop::apps;
@@ -37,6 +37,7 @@ use talkos_core::core::{paths, stores};
 use crate::client::Now;
 use crate::closes;
 use crate::corner::Corner;
+use crate::exporting::desktop;
 use crate::off_disk::OffDisk;
 use crate::on_air::Air;
 use crate::protocol::{FromService, OnTimer, ToService};
@@ -594,6 +595,23 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
                 let ran = ran_before.as_ref().map_or(&[][..], |(_, ran)| ran);
                 let found = earlier::find(&text, ran, chrono::Local::now(), counts_to_24);
                 send(&FromService::Matches(found))?;
+            }
+            // Without waiting for the assistant, and for nobody but them. What
+            // was read in a private chat was never kept.
+            ToService::WhatHeRead(id) => {
+                let rounds = match is_ours {
+                    true => context_window::of_an_answer(id),
+                    false => Vec::new(),
+                };
+                send(&FromService::WhatHeRead(rounds))?;
+            }
+            ToService::SaveWhatHeRead(id) => {
+                let saved = match is_ours {
+                    true => context_window::save(id, &desktop()),
+                    false => Err(t!("service.not_from_a_command").to_string()),
+                };
+                let saved = saved.map(|path| paths::friendly(&path));
+                send(&FromService::Saved(saved))?;
             }
             ToService::Saw(record) => shared.assistant().saw(record),
             ToService::HadTheWindow(record) => {

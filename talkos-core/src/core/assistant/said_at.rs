@@ -65,6 +65,9 @@ pub struct Things {
     /// It was behind a button from the start.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub folded: bool,
+    /// The number under which what the model read for the answer is kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read: Option<i64>,
 }
 
 /// More of an output than this isn't kept with a chat. The end of it is what
@@ -139,6 +142,7 @@ impl Things {
             output: output.map(|all| to_keep(all)),
             used: reply.used.clone(),
             folded: reply.folded || reply.details.is_none(),
+            read: reply.read,
         }
     }
 }

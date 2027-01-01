@@ -6,12 +6,15 @@
 
 use super::gate::{CloudModel, Gate, Personal, Refused};
 use super::plain_math;
+use super::window::as_a_round;
+use crate::core::ai_router::sent::Witness;
 use crate::core::ai_router::{
     LlmChatMessage, LlmClient, LlmError, LlmRequest, LlmResponse, Tool, ToolCall,
 };
 use crate::core::characters::prompt_guardrails::{equals, guarded};
 use crate::core::exec::runner::stopping;
 use crate::core::settings::{AiMode, LocalSettings, Settings, Thinking};
+use crate::core::what_he_read::Round;
 use crate::t;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -330,6 +333,8 @@ pub struct Brain {
     pub models: LocalSettings,
     /// Answers to questions about unchanged evidence, so asking twice is free.
     remembered: HashMap<[u8; 32], Answer>,
+    /// What was read since somebody took this, round by round.
+    rounds: Mutex<Vec<Round>>,
 }
 
 /// The time that the cloud can't answer.
@@ -374,6 +379,7 @@ impl Brain {
             max_answer_tokens: settings.ai.max_answer_tokens,
             models: settings.local.clone(),
             remembered: HashMap::new(),
+            rounds: Mutex::default(),
         }
     }
 
@@ -570,6 +576,30 @@ impl Brain {
         fits.min(usual * self.context_tokens as usize / usual_room.max(1))
     }
 
+    /// Everything that was read since the last time, in its order.
+    pub(super) fn take_rounds(&self) -> Vec<Round> {
+        std::mem::take(&mut self.rounds.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// Notes what `who` got to read with `messages`. Nothing is noted when
+    /// nothing went out.
+    fn note_a_round(
+        &self,
+        witness: &Witness,
+        messages: &Option<Vec<LlmChatMessage>>,
+        who: &Source,
+    ) {
+        let sent = witness.take();
+        if sent.parts.is_empty() {
+            return;
+        }
+        let room = matches!(who, Source::Local(_)).then_some(self.context_tokens);
+        let messages = messages.as_deref().unwrap_or_default();
+        let round = as_a_round(sent, messages, who, room);
+        let mut rounds = self.rounds.lock().unwrap_or_else(|e| e.into_inner());
+        rounds.push(round);
+    }
+
     /// Get an answer, streaming it to `on_text` as it arrives.
     pub fn ask(
         &mut self,
@@ -616,8 +646,10 @@ impl Brain {
             pictures: question.pictures.clone(),
             tools: question.tools.clone(),
             must_call: question.must_call,
+            witness: Some(Witness::default()),
             ..LlmRequest::default()
         };
+        let witness = request.witness.clone().unwrap_or_default();
 
         let stays = matches!(question.carries, Carries::StaysHere(_)) && !self.shares();
         let personal = question.carries.personal();
@@ -638,7 +670,10 @@ impl Brain {
                 model: Some(self.model_for(question.task).to_string()),
                 ..request.clone()
             };
-            match self.ask_local(here, on_text) {
+            let source = Source::Local(self.model_for(question.task).to_string());
+            let answer = self.ask_local(here, on_text);
+            self.note_a_round(&witness, &request.messages, &source);
+            match answer {
                 Ok(answer) => {
                     let as_is = question.is_for_the_program();
                     return Ok(Answer {
@@ -689,7 +724,11 @@ impl Brain {
         for message in request.messages.iter_mut().flatten() {
             message.as_it_came.retain(Value::is_object);
         }
-        match self.gate.send(&cloud, request, &personal, agreed, on_text) {
+        let messages = request.messages.clone();
+        let source = Source::Cloud(cloud.model().to_string());
+        let answer = self.gate.send(&cloud, request, &personal, agreed, on_text);
+        self.note_a_round(&witness, &messages, &source);
+        match answer {
             Ok(answer) => {
                 self.nothing_went_along = personal.is_empty();
                 // It's back, and the next time is a new one.
@@ -816,11 +855,15 @@ impl Brain {
             tools: question.tools.clone(),
             begins: question.begins.clone(),
             stop_sequences: question.stops_at.clone(),
+            witness: Some(Witness::default()),
             ..LlmRequest::default()
         };
-        self.ask_local(request, &mut |_| {})
-            .ok()
-            .map(|answer| answer.text)
+        let witness = request.witness.clone().unwrap_or_default();
+        let messages = request.messages.clone();
+        let source = Source::Local(self.model_for(question.task).to_string());
+        let answer = self.ask_local(request, &mut |_| {});
+        self.note_a_round(&witness, &messages, &source);
+        answer.ok().map(|answer| answer.text)
     }
 
     /// The same for the cloud, when nobody asked for an answer. It is nobody
@@ -1270,7 +1313,10 @@ pub(crate) mod tests {
     fn here_and_in_the_cloud_they_are_the_same() {
         let first = |request: &LlmRequest| {
             let messages = request.messages.clone().unwrap_or_default();
-            messages.first().map(|m| m.content.clone()).unwrap_or_default()
+            messages
+                .first()
+                .map(|m| m.content.clone())
+                .unwrap_or_default()
         };
         let local = FakeModel::saying(&["Here."]);
         let (_dir, mut here, _) = brain(AiMode::Local, Arc::clone(&local));

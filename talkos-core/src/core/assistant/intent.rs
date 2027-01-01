@@ -99,6 +99,8 @@ pub enum Intent {
     WhatYouKnow,
     /// The list of what he got wrong.
     WhatFrustratedThem,
+    /// How much is kept of what he got to read for his answers.
+    WhatHeRead(super::window::Wish),
     /// Every place something about the user is kept.
     ShowStores,
     /// Paco out loud, on or off.

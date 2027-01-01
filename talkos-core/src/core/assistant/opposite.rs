@@ -119,6 +119,7 @@ impl Intent {
             | Intent::InspectSelf(_)
             | Intent::WhatYouKnow
             | Intent::WhatFrustratedThem
+            | Intent::WhatHeRead(_)
             | Intent::ShowStores
             | Intent::Boxes(_)
             | Intent::WhichSettings

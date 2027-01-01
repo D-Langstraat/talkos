@@ -293,7 +293,12 @@ fn the_beginning_of_a_long_chat_is_found_again_late() {
             "{}",
             &got[..600]
         );
-        assert_eq!(got.matches("opens with the green key").count(), 1);
+        // At most it stands in the notes on the early part. Nothing comes along
+        // by itself.
+        assert!(
+            got.matches("opens with the green key").count() <= 1,
+            "{got}"
+        );
         assert!(got.contains("They went through many parts."), "{got}");
         let all = [look("key of the door"), "Green.".into(), short()];
         let (_, got) = does(&mut s, "say that again, i forgot", &all);
@@ -402,7 +407,7 @@ fn the_cloud_gets_none_of_it_before_they_said_so() {
     // A yes is for one chat, and the list of what went out names it.
     new_chat(&mut s);
     asks(&mut s);
-    *s.cloud.answers.lock().unwrap() = vec!["890.".into()];
+    *s.cloud.answers.lock().unwrap() = vec![look("sofa"), "890.".into()];
     let reply = s.say("yes");
     assert_eq!(reply.text, "890.", "{reply:?}");
     let got = s.cloud.got.lock().unwrap().last().cloned().unwrap();
@@ -413,11 +418,11 @@ fn the_cloud_gets_none_of_it_before_they_said_so() {
     new_chat(&mut s);
     assert!(asks(&mut s).0.asks);
     // And for good, until they take it back.
-    *s.cloud.answers.lock().unwrap() = vec!["890.".into()];
+    *s.cloud.answers.lock().unwrap() = vec![look("sofa"), "890.".into()];
     let always = "the cloud may see what you know about me and our older chats";
     assert_eq!(s.say(always).text, "890.");
     new_chat(&mut s);
-    assert!(asks(&mut s).1[0].contains("890 at Holloway's"));
+    assert!(asks(&mut s).1[1].contains("890 at Holloway's"));
     s.say("keep what you know about me and our older chats out of the cloud");
     new_chat(&mut s);
     assert!(asks(&mut s).0.asks);

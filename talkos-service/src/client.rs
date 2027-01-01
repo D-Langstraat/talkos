@@ -40,6 +40,7 @@ use talkos_core::t;
 use crate::protocol::{FromService, OnPlayer, OnTimer, ToService};
 use talkos_core::core::desktop::players::OnAir;
 use talkos_core::core::timers::Timer;
+use talkos_core::core::what_he_read::Round;
 
 // ============================================================================
 // Public API: The Client and What It Tells
@@ -426,6 +427,31 @@ impl Client {
         }
     }
 
+    /// What the model read for the answer with this number, round by round, over
+    /// a line of its own. It is empty when that isn't kept any more.
+    pub fn what_he_read(socket: &Path, id: i64) -> std::io::Result<Vec<Round>> {
+        let mut client = Self::for_typing(socket)?;
+        client.send(&ToService::WhatHeRead(id))?;
+        match client.receive()? {
+            FromService::WhatHeRead(rounds) => Ok(rounds),
+            _ => Err(std::io::Error::other("the service gave an odd answer")),
+        }
+    }
+
+    /// The same into a file on the desktop. Returns where it is, or why there is
+    /// none.
+    pub fn save_what_he_read(socket: &Path, id: i64) -> Result<String, String> {
+        let asked = || -> std::io::Result<Result<String, String>> {
+            let mut client = Self::for_typing(socket)?;
+            client.send(&ToService::SaveWhatHeRead(id))?;
+            match client.receive()? {
+                FromService::Saved(saved) => Ok(saved),
+                _ => Err(std::io::Error::other("the service gave an odd answer")),
+            }
+        };
+        asked().unwrap_or_else(|e| Err(e.to_string()))
+    }
+
     /// How far things are, and what a command asks. Needs a client of its own,
     /// like typing.
     pub fn going(&mut self) -> std::io::Result<Now> {
@@ -698,6 +724,8 @@ impl Client {
                 | FromService::Matches(_)
                 | FromService::Menu(_)
                 | FromService::Aside(_)
+                | FromService::WhatHeRead(_)
+                | FromService::Saved(_)
                 | FromService::ByTheWay(_)
                 | FromService::Going { .. } => {}
             }

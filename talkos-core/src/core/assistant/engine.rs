@@ -1756,6 +1756,8 @@ impl Assistant {
         }
         self.cut_off = None;
         self.brain.answered = None;
+        // What a model read in the background belongs to no answer.
+        self.brain.take_rounds();
         // What went wrong in the background has nothing to do with this one.
         *self
             .brain
@@ -1925,6 +1927,7 @@ impl Assistant {
             self.kept_request = true;
         }
         if self.kept_request {
+            self.keep_what_he_read(&mut reply);
             let message = self.remember("assistant", &reply.with_its_credit(), private);
             if let Source::Cloud(model) = &reply.source {
                 self.it_was_the_cloud(message, model);
@@ -3306,6 +3309,7 @@ impl Assistant {
             Intent::Boxes(page) => self.open_the_boxes(page),
             Intent::WhatYouKnow => self.what_you_know(),
             Intent::WhatFrustratedThem => self.what_frustrated_them(),
+            Intent::WhatHeRead(wish) => self.about_what_he_read(wish),
             Intent::Forget(words) => self.forget(session, &words),
             Intent::SetMode(mode) => self.set_mode(session, mode, progress),
             Intent::AskCloud(question) => self.ask_the_cloud(session, question, progress),
@@ -7551,6 +7555,7 @@ impl Assistant {
                 .erase_text(wording)
                 .map_err(|e| e.to_string())
                 .and_then(|()| chat_indexer::erase_text(wording))
+                .and_then(|()| self.what_he_read().forget_text(wording).map(|_| ()))
                 .and_then(|()| stores::scrub_records(wording).map_err(|e| e.to_string()));
             if let Err(e) = erased {
                 self.log("WARN", &format!("old chats not cleaned: {e}"));

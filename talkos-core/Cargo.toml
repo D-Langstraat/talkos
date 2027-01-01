@@ -16,7 +16,7 @@
 
 [package]
 name = "talkos-core"
-version = "0.5.29-test1"
+version = "0.5.29-test2"
 edition = "2021"
 rust-version.workspace = true
 

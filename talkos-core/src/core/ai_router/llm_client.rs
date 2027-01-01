@@ -111,6 +111,10 @@ pub struct LlmRequest {
     /// The first words of the answer. A model on this computer goes on from
     /// there, so it can't do something else instead. The others don't see it.
     pub begins: String,
+
+    /// Whoever sends this writes down here what really went out, so that the
+    /// person can look at it.
+    pub witness: Option<super::sent::Witness>,
 }
 
 /// Something of ours that a model may call: a calculator, a look at a picture.

@@ -11,7 +11,7 @@
 //     belong to it.
 //   - Pieces of older chats don't come along by themselves. There is a place
 //     for them in what a model reads, and it is empty until the search that is
-//     to fill it is built (`from_older_chats`).
+//     to fill it is built (`the_older_chats`).
 //   - Whoever answers has a tool that looks through all older chats, the early
 //     part of this one included, and another that keeps or forgets a fact.
 //   - For the model on this computer that is all there is to it. In the cloud,
@@ -420,7 +420,7 @@ impl Assistant {
             true => String::new(),
             false => t!("tools.about_them", facts = facts),
         };
-        known + &self.from_older_chats()
+        known + &self.the_older_chats()
     }
 
     /// What older chats bring to a line by themselves, at most
@@ -429,7 +429,7 @@ impl Assistant {
     /// STUB: this is always empty. The search by meaning (HNSW) that is to fill
     /// this place isn't built yet. Until it is, nothing stands here and no room
     /// is taken for it. Older chats are found with the tool `search_old_chats`.
-    fn from_older_chats(&self) -> String {
+    fn the_older_chats(&self) -> String {
         String::new()
     }
 
@@ -475,9 +475,7 @@ impl Assistant {
         };
         let facts = match words.is_empty() {
             true => String::new(),
-            false => self
-                .learned
-                .told(&words, FACTS),
+            false => self.learned.told(&words, FACTS),
         };
         let free = |piece: &Piece| {
             let known = piece.said.iter().all(|m| things_in(m).goes);

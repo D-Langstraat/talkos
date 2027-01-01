@@ -749,6 +749,7 @@ impl Assistant {
         ];
         for chat in &doomed.ids {
             each.push(self.frustrations.forget_chat(*chat).map(|_| ()));
+            each.push(self.what_he_read().forget_chat(*chat).map(|_| ()));
         }
         self.brain.forget_answers();
         if with_facts {

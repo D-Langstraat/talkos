@@ -14,6 +14,7 @@ use reqwest::blocking::{Client, Response};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use talkos_core::core::ai_router::sent::{handed_over, Is, Part};
 use talkos_core::core::ai_router::{
     validate_chat_messages, LlmChatMessage, LlmClient, LlmError, LlmRequest, LlmResponse, ToolCall,
 };
@@ -24,7 +25,7 @@ use talkos_core::core::settings::LocalSettings;
 mod at_work;
 mod written;
 
-use written::{written, Coming, ANSWER, A_CALL, END, THINKS, THOUGHT};
+use written::{beginning, joined, written, Coming, ANSWER, A_CALL, END, THINKS, THOUGHT};
 
 /// Keep the model in memory between questions; loading it is the slow part.
 const KEEP_ALIVE: &str = "30m";
@@ -187,7 +188,7 @@ impl OllamaClient {
     /// it stopped reading. Written out by Ollama, a conversation never
     /// continues exactly where the last one ended, so all of it is read again
     /// every time. Written out here, it does, and only what is new is read.
-    fn written_out(&self, request: &LlmRequest) -> Result<Option<(String, Value)>, LlmError> {
+    fn written_out(&self, request: &LlmRequest) -> Result<Option<Written>, LlmError> {
         let messages = request.messages.as_deref().unwrap_or_default();
         let pictures =
             !request.pictures.is_empty() || messages.iter().any(|m| !m.pictures.is_empty());
@@ -195,10 +196,16 @@ impl OllamaClient {
             return Ok(None);
         }
         let mut body = self.chat_body(request)?;
-        let (beginning, prompt) = written(messages, &request.tools);
+        let mut parts = written(messages, &request.tools);
+        let beginning = beginning(&parts);
+        let prompt = joined(&parts);
         let begins = begins_with(request);
         body["options"]["stop"] =
             json!([request.stop_sequences.clone(), vec![END.into()]].concat());
+        let opening = match thinks(request) {
+            true => THINKS.to_string(),
+            false => [ANSWER, begins].concat(),
+        };
         body["prompt"] = match thinks(request) {
             true => {
                 let room = room_to_think(&prompt, &body["options"]);
@@ -209,9 +216,9 @@ impl OllamaClient {
                 body["options"]["top_k"] = json!(20);
                 body["options"]["presence_penalty"] = json!(1.5);
                 body["options"]["stop"] = json!([THOUGHT, END]);
-                json!(format!("{prompt}{THINKS}"))
+                json!([prompt.as_str(), &opening].concat())
             }
-            false => json!(format!("{prompt}{ANSWER}{begins}")),
+            false => json!([prompt.as_str(), &opening].concat()),
         };
         body["raw"] = json!(true);
         if let Some(body) = body.as_object_mut() {
@@ -219,7 +226,12 @@ impl OllamaClient {
                 body.remove(one);
             }
         }
-        Ok(Some((beginning, body)))
+        parts.push(Part::new(Is::Opening, opening));
+        Ok(Some(Written {
+            beginning,
+            body,
+            parts,
+        }))
     }
 
     /// While the model reads ahead, the next one waits here. That can take a
@@ -416,6 +428,16 @@ impl OllamaClient {
     }
 }
 
+/// A question written out for the model letter by letter.
+struct Written {
+    /// What is the same from line to line.
+    beginning: String,
+    /// What goes to the server.
+    body: Value,
+    /// The prompt in there, piece by piece.
+    parts: Vec<Part>,
+}
+
 /// One line of a streamed answer. The last one carries the timings.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -430,6 +452,8 @@ struct Piece {
     load_duration: Option<u64>,
     eval_duration: Option<u64>,
     eval_count: Option<u32>,
+    /// How much it read, in pieces of words, what it knew already included.
+    prompt_eval_count: Option<u32>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -461,8 +485,8 @@ impl LlmClient for OllamaClient {
         if self.sign_of_life().is_err() {
             return;
         }
-        if let Ok(Some((beginning, body))) = self.written_out(&request) {
-            self.read_ahead(&beginning, &body);
+        if let Ok(Some(all)) = self.written_out(&request) {
+            self.read_ahead(&all.beginning, &all.body);
         }
     }
 
@@ -471,7 +495,12 @@ impl LlmClient for OllamaClient {
     /// Reading the rules by themselves first makes that place again, and costs
     /// nothing, because all that follows goes on from there.
     fn read_through(&self, request: LlmRequest) {
-        if let Ok(Some((beginning, mut body))) = self.written_out(&request) {
+        if let Ok(Some(all)) = self.written_out(&request) {
+            let Written {
+                beginning,
+                mut body,
+                ..
+            } = all;
             if let Ok(mut ready) = self.ready() {
                 ready.beginnings.clear();
             }
@@ -515,13 +544,20 @@ impl LlmClient for OllamaClient {
         self.ready()?
             .used
             .insert(self.model_for(&request).to_string());
-        let (path, body) = match self.written_out(&request)? {
-            Some((beginning, body)) => {
-                self.read_ahead(&beginning, &body);
-                ("/api/generate", body)
+        let (path, body, mut parts) = match self.written_out(&request)? {
+            Some(all) => {
+                self.read_ahead(&all.beginning, &all.body);
+                ("/api/generate", all.body, all.parts)
             }
-            None => ("/api/chat", self.chat_body(&request)?),
+            // The server puts the messages together itself.
+            None => (
+                "/api/chat",
+                self.chat_body(&request)?,
+                handed_over(&request),
+            ),
         };
+        let witness = request.witness.clone().unwrap_or_default();
+        witness.sends(parts.clone());
         let wrote_it_out = path == "/api/generate" && !request.tools.is_empty();
         let mut coming = Coming::default();
         if wrote_it_out {
@@ -569,6 +605,7 @@ impl LlmClient for OllamaClient {
                 }
                 let done = piece.done;
                 if done {
+                    witness.counted(piece.prompt_eval_count);
                     end = Some((
                         piece.model,
                         [
@@ -591,7 +628,11 @@ impl LlmClient for OllamaClient {
             let close = format!("\n{THOUGHT}\n\n{begins}");
             let thoughts = coming.thoughts.trim_end().to_string();
             coming.thoughts = thoughts;
-            let answers = json!([so_far.as_str(), &coming.thoughts, &close].concat());
+            let own = [coming.thoughts.as_str(), &close].concat();
+            let answers = json!([so_far.as_str(), &own].concat());
+            // Its thoughts are part of what it reads for the answer.
+            parts.push(Part::new(Is::Opening, own));
+            witness.sends(parts.clone());
             let as_ever = self.chat_body(&request)?;
             body["options"] = as_ever["options"].clone();
             body["options"]["stop"] =

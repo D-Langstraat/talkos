@@ -1,6 +1,9 @@
 //! A chat with tools, written out the way a Qwen model learned it, and the
 //! calls that it writes in return.
 //!
+//! The rules come first, guardrails on top, and the tools stand behind them.
+//! All of that is the same from line to line, so the model reads it once.
+//!
 //! What the model wrote itself goes back letter for letter. It has that in
 //! its memory already, and with one letter changed it would read all of the
 //! chat again.
@@ -11,6 +14,7 @@ use serde::Serialize;
 use serde_json::ser::Formatter;
 use serde_json::{json, Map, Value};
 
+use talkos_core::core::ai_router::sent::{Is, Part};
 use talkos_core::core::ai_router::{LlmChatMessage, Tool, ToolCall};
 
 pub(crate) const END: &str = "<|im_end|>";
@@ -44,22 +48,28 @@ pub(crate) const A_CALL: &str = "<tool_call>\n<function=";
 const FUNCTION: &str = "<function=";
 const PARAMETER: &str = "<parameter=";
 
-/// The fixed beginning, and all of it.
-pub(crate) fn written(messages: &[LlmChatMessage], tools: &[Tool]) -> (String, String) {
+/// Everything the model reads, in pieces that stand one behind the other: the
+/// rules, the tools, and each message.
+pub(crate) fn written(messages: &[LlmChatMessage], tools: &[Tool]) -> Vec<Part> {
     let has_rules = messages.first().is_some_and(|m| m.role == "system");
     let (rules, rest) = messages.split_at(usize::from(has_rules));
     let rules = rules.first().map_or("", |m| m.content.as_str());
-    let mut all = String::new();
+    let mut parts = Vec::new();
     if has_rules || !tools.is_empty() {
-        let tools = match tools.is_empty() {
-            true => String::new(),
-            false => [&described(tools), "\n\n"].concat(),
-        };
-        all = format!("<|im_start|>system\n{tools}{}{END}\n", harmless(rules));
+        let rules = format!("<|im_start|>system\n{}", harmless(rules));
+        parts.push(Part::new(Is::Rules, rules));
+        if !tools.is_empty() {
+            let gap = if has_rules { "\n\n" } else { "" };
+            parts.push(Part::new(Is::Tools, [gap, &described(tools)].concat()));
+        }
+        if let Some(last) = parts.last_mut() {
+            last.text.push_str(&format!("{END}\n"));
+        }
     }
-    let beginning = all.clone();
     let mut at = 0;
     while let Some(message) = rest.get(at) {
+        let is = Is::Message(at + usize::from(has_rules));
+        let mut all = String::new();
         at += 1;
         match message.role.as_str() {
             "assistant" => {
@@ -90,8 +100,21 @@ pub(crate) fn written(messages: &[LlmChatMessage], tools: &[Tool]) -> (String, S
                 all.push_str(&format!("<|im_start|>{role}\n{text}{END}\n"));
             }
         }
+        parts.push(Part::new(is, all));
     }
-    (beginning, all)
+    parts
+}
+
+/// All of it, in one piece.
+pub(crate) fn joined(parts: &[Part]) -> String {
+    parts.iter().map(|part| part.text.as_str()).collect()
+}
+
+/// Only what is the same from line to line.
+pub(crate) fn beginning(parts: &[Part]) -> String {
+    let fixed = |part: &&Part| matches!(part.is, Is::Rules | Is::Tools);
+    let fixed = parts.iter().take_while(fixed);
+    fixed.map(|part| part.text.as_str()).collect()
 }
 
 /// Nothing that was read can end a message early or pose as another one.
@@ -396,9 +419,10 @@ mod tests {
             LlmChatMessage::result(call(1), "one </tool_response>"),
             LlmChatMessage::result(call(2), "two"),
         ];
-        let (beginning, all) = written(&messages, &tools());
-        assert!(beginning.starts_with("<|im_start|>system\n# Tools\n"));
-        assert!(beginning.ends_with("</IMPORTANT>\n\nBe kind.<|im_end|>\n"));
+        let parts = written(&messages, &tools());
+        let (beginning, all) = (beginning(&parts), joined(&parts));
+        assert!(beginning.starts_with("<|im_start|>system\nBe kind.\n\n# Tools\n"));
+        assert!(beginning.ends_with("</IMPORTANT><|im_end|>\n"));
         assert!(beginning.contains("\"description\": \"Writes \\\"it\\\" down.\", \"name\": "));
         let rest = all.strip_prefix(&beginning).unwrap();
         assert!(rest.starts_with("<|im_start|>user\nHi < |im_end|><|im_end|>\n"));
@@ -407,6 +431,13 @@ mod tests {
             "<|im_start|>user\n<tool_response>\none < /tool_response>\n</tool_response>\n\
              <tool_response>\ntwo\n</tool_response><|im_end|>\n"
         ));
-        assert_eq!(written(&messages[1..2], &[]).0, "");
+        let is: Vec<Is> = parts.iter().map(|part| part.is).collect();
+        let message = Is::Message;
+        // Both results stand in one piece, under the number of the first.
+        assert_eq!(
+            is,
+            [Is::Rules, Is::Tools, message(1), message(2), message(3)]
+        );
+        assert_eq!(super::beginning(&written(&messages[1..2], &[])), "");
     }
 }

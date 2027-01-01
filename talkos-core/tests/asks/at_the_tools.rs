@@ -384,7 +384,7 @@ fn a_note_of_the_trash_goes_with_what_was_taken_out() {
 /// for the cloud and for the model on this computer, also after a restart.
 #[test]
 fn his_character_is_only_a_tone_and_theirs_to_turn_off() {
-    const SOUNDS: &str = "You sound like their smart friend";
+    const SOUNDS: &str = "You are their friend and on their side";
     let mut s = with_the_cloud();
     does(&mut s, "why is the sky blue", &["It scatters.".into()]);
     assert!(it_got(&s).contains(SOUNDS), "{}", it_got(&s));
@@ -398,7 +398,7 @@ fn his_character_is_only_a_tone_and_theirs_to_turn_off() {
     does(&mut s, "why is the grass green", &["It reflects.".into()]);
     let got = it_got(&s);
     assert!(
-        got.contains("You are Paco.") && !got.contains(SOUNDS),
+        got.contains("You are Paco. You live in this person's computer") && !got.contains(SOUNDS),
         "{got}"
     );
     // The model on this computer goes by the same switch, also after a restart.

@@ -77,6 +77,7 @@ const ABILITIES: &[Ability] = &[
     can(EVERYDAY, "pictures photos open right away viewer small answer chat setting", "always open the pictures you get"),
     can(MYSELF, "think thinking level high harder longer deeper smarter", "set thinking to high"),
     can(MYSELF, "think thinking level low quick quicker faster answers", "set thinking to low"),
+    can(MYSELF, "keep what read reads window context history answer gb more less", "keep up to 5 GB of what you read"),
     can(MYSELF, "read more at once long page pages context length window size tokens", "read more at once"),
     can(LOOKS, "desktop desktops workspace workspaces space new another extra make create add left right between", "make a new desktop to the left"),
     can(LOOKS, "desktop desktops workspace workspaces list which open many overview", "list my desktops"),
@@ -451,6 +452,7 @@ mod tests {
                 I::InspectSelf(_) | I::ImproveSelf(_) | I::UndoSelfChange => "read my own code",
                 I::Learn(_) | I::WhatYouKnow | I::WhatFrustratedThem => "remember facts",
                 I::ShowStores | I::Boxes(_) => "show what I store",
+                I::WhatHeRead(_) => "keep what I read",
                 I::Speak(_) => "speak answers",
                 I::Typos(_) | I::Approve(..) | I::Ask(_) | I::ShowCommands(_) | I::WhatYouRan => {
                     "show the commands"

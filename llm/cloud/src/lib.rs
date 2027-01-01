@@ -14,6 +14,7 @@ use std::time::Duration;
 use reqwest::blocking::{Client, Response};
 use serde_json::{json, Value};
 
+use talkos_core::core::ai_router::sent::handed_over;
 use talkos_core::core::ai_router::{LlmChatMessage, LlmError, LlmRequest, LlmResponse, ToolCall};
 use talkos_core::core::assistant::gate::{CloudModel, Permit};
 use talkos_core::core::exec::runner::stopping;
@@ -307,6 +308,8 @@ struct Coming {
     finished: bool,
     /// Tokens that it wrote, where the service counts them.
     wrote: Option<u64>,
+    /// The same for what it read.
+    read: Option<u64>,
 }
 
 impl Coming {
@@ -337,6 +340,7 @@ impl Coming {
         }
         self.finished |= choice["finish_reason"].is_string();
         self.wrote = piece["usage"]["completion_tokens"].as_u64().or(self.wrote);
+        self.read = piece["usage"]["prompt_tokens"].as_u64().or(self.read);
     }
 
     /// One event in the newer one.
@@ -361,6 +365,7 @@ impl Coming {
             "response.completed" | "response.incomplete" => {
                 self.model = event["response"]["model"].as_str().map(str::to_string);
                 self.wrote = event["response"]["usage"]["output_tokens"].as_u64();
+                self.read = event["response"]["usage"]["input_tokens"].as_u64();
                 self.finished = true;
             }
             "response.failed" => return Err(event["response"]["error"].clone()),
@@ -395,6 +400,8 @@ impl CloudModel for CloudClient {
     ) -> Result<LlmResponse, LlmError> {
         let mut coming = Coming::default();
         let newer = self.is_newer(&request);
+        let witness = request.witness.clone().unwrap_or_default();
+        witness.sends(handed_over(&request));
         let lines = match newer {
             true => self.lines("responses", self.newer_body(&request)),
             false => self.lines("chat/completions", self.body(&request)),
@@ -429,6 +436,7 @@ impl CloudModel for CloudClient {
         if !coming.finished {
             return Err(LlmError::Protocol("the answer ended early".to_string()));
         }
+        witness.counted(coming.read.and_then(|count| count.try_into().ok()));
         let calls = coming.calls.into_iter();
         let calls: Vec<ToolCall> = calls
             .filter(|(call, _)| !call.name.is_empty())

@@ -3321,6 +3321,7 @@ make_your_bubble_dark_blue = "give the bubbles, the background and the text here
 keep_an_empty_desktop_ready = "keep an empty desktop ready at the end, or show only the real ones"
 what_frustrated_me_lately = "look at what I got wrong lately, and forget any line of it"
 always_open_the_pictures_you_get = "open the pictures you get right away, or show them small in the answer"
+keep_up_to_5_gb_of_what_you_read = "keep what I read for your answers, and choose how much room that may take"
 read_more_at_once = "read more at once, so a long page or file takes fewer parts"
 make_a_new_desktop_to_the_left = "make another desktop wherever you want it, with a name if you like"
 list_my_desktops = "list your desktops with what's open on each"
@@ -3520,6 +3521,36 @@ settings = "Settings and permissions"
 cloud_key = "Keys for the cloud and web search"
 frustrations = "Frustration log"
 
+[what_he_read]
+# Behind the button under an answer: exactly what the AI got to read for it.
+button = "What I read"
+fold = "Fold it"
+save = "Save to a file"
+saved = "Saved as {place}"
+gone = "That one isn't kept any more. The oldest go first when there is no more room."
+round = "Round {nth} of {of}: {who}, {size}"
+size = "{tokens} tokens"
+size_of = "{tokens} of {room} tokens"
+about = "about {tokens} tokens"
+empty = "empty, room for {room} tokens"
+guardrails = "Guardrails"
+character = "Paco's character"
+rules = "Rules"
+tools = "Tools"
+notes = "My notes on the early part of this chat"
+chat = "This chat so far"
+older_chats = "From older chats (HNSW)"
+extras = "Extras for this line"
+line = "What you typed"
+results = "What my tools gave back"
+file = "What Paco read {when}"
+about_the_file = "Exactly what the AI got to read for one answer. Only the lines with names and sizes were added. Passwords and keys are blanked."
+row = "What I read for answers"
+more = "Under each answer, \"What I read\" shows exactly what the AI got. This is how much of that stays on this PC. When it's full, the oldest go first. Private chats leave nothing here, and it goes with the chat it belongs to."
+keeps_now = "I keep up to {gb} GB of what I read for my answers. The oldest go first."
+there_is = { one = "I keep what I read for one answer. It takes {mb} MB, and it may take {gb} GB.", other = "I keep what I read for {count} answers. It takes {mb} MB, and it may take {gb} GB." }
+forgotten = "Deleted. What I read for my answers is gone."
+
 [your_boxes]
 # The pages "Delete your data" and "Export your data". {many} is put in by the window.
 delete = "Delete your data"
@@ -3548,7 +3579,7 @@ tick_to_export = "Tick what you want to have, under \"Export your data\". It goe
 
 [boxes_more]
 # Behind the small "i": what is in it. The place is added by the code.
-chats = "Everything you and I said to each other, the pictures you put into it, the names of your chats, and what I look through to find them. What I learned from them is under How you talk and About you."
+chats = "Everything you and I said to each other, the pictures you put into it, the names of your chats, what I read for my answers, and what I look through to find them. What I learned from them is under How you talk and About you."
 how_you_talk = "Your own words and what they do, what I took your sentences for, and what you put right."
 about_you = "What you told me about yourself, what I should call you, and the films and music I know of."
 lists = "Your lists, reminders and timers, what opens together, and what happens at a set time."
@@ -4211,6 +4242,10 @@ only_looks = "A question like \"is the microphone on?\" only looks, and changes 
 a_test_version = "This is a test version, to try and not to keep. The AI on this computer and the one in the cloud have the same tools and work the same way now"
 longer_chats = "A chat can get a lot longer before I lose its beginning. Before something leaves, I write down what you said and what I answered. That can take a minute, and you see that I'm on it"
 nothing_whispered = "The notes about what you could ask for, that went to the AI with some of your lines, are gone"
+what_i_read = "\"What I read\" under an answer shows exactly what the AI got for it, with sizes. \"Save to a file\" puts it on your desktop"
+rules_first = "Eight rules stand in front of everything the AI reads, word for word the same on this computer and in the cloud"
+fresh_character = "Right behind them comes who I am, in new words. I ask when yours could mean two things and the wrong one would matter"
+older_chats_wait = "Pieces of older chats don't come along by themselves any more. Ask about one, and I look for it"
 local_goes_on = "When the cloud can't answer, the AI on this computer goes on in the same chat and I say why. That is a switch in the menu, on from the start"
 off_in_two_hours = "\"Shut down in 2 hours\" is planned right away. I tell you a minute before, and \"what's planned\" shows it, so you can call it off"
 a_look_for_a_question = "\"Is the microphone on?\" gets looked up, however you say it"

@@ -449,12 +449,24 @@ pub struct WindowSettings {
     pub programs_apart: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ChatSettings {
     /// Delete one chat without asking first. It can come back for a few
     /// seconds. Deleting all of them always asks.
     pub delete_without_asking: bool,
+    /// How many GB of what he got to read for each answer stay here, for the
+    /// button under the answer. The oldest go first.
+    pub what_he_read_gb: u32,
+}
+
+impl Default for ChatSettings {
+    fn default() -> Self {
+        Self {
+            delete_without_asking: false,
+            what_he_read_gb: 1,
+        }
+    }
 }
 
 /// Running commands for the user.
@@ -952,6 +964,7 @@ mod tests {
             "window.goes_to_new",
             "window.programs_apart",
             "chats.delete_without_asking",
+            "chats.what_he_read_gb",
             "self_repair.check",
             "self_repair.build",
         ];

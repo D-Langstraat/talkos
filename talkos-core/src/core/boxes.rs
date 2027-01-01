@@ -72,6 +72,7 @@ pub const ALL: [Bin; 10] = [
             "chat_names",
             "old_chats",
             "episodic_memory",
+            "what_he_read",
         ],
         keys: &["last_user_text", "last_open_app", "last here"],
         ..NOTHING

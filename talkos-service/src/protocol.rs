@@ -14,6 +14,7 @@ use talkos_core::core::exec::answers::Question;
 use talkos_core::core::exec::journal::Record;
 use talkos_core::core::keys::Secret;
 use talkos_core::core::timers::Timer;
+use talkos_core::core::what_he_read::Round;
 
 impl ToService {
     /// Sent by a window that is only open. Nobody did anything.
@@ -63,6 +64,12 @@ pub enum ToService {
     /// The same among the commands that ran before, and whether the clock counts
     /// to 24.
     Earlier(String, bool),
+    /// What the model read for the answer with this number. Answered with
+    /// [`FromService::WhatHeRead`], whatever else is going on.
+    WhatHeRead(i64),
+    /// The same into a new text file on the desktop. Answered with
+    /// [`FromService::Saved`].
+    SaveWhatHeRead(i64),
     /// A command ended in one of the user's terminals. Not answered.
     Saw(Record),
     /// A program that had the window ended.
@@ -168,6 +175,10 @@ pub enum FromService {
     /// How things are set now, sent just before each reply.
     Status(Status),
     Reply(Box<Reply>),
+    /// Round by round. Nothing when it isn't kept any more.
+    WhatHeRead(Vec<Round>),
+    /// Where the file is, or why there is none.
+    Saved(Result<String, String>),
     /// Nothing when it isn't about what runs, so it has to wait.
     Aside(Option<Box<Reply>>),
 }

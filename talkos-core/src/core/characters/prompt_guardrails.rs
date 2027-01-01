@@ -66,7 +66,7 @@ mod tests {
 
     /// The fingerprint of the rules as they were agreed on. Whoever changes a
     /// word has to change this too, so it can't happen by accident.
-    const AGREED: &str = "@@";
+    const AGREED: &str = "a722d21fd006d2923c8152a3de1920850455060428310d15d4603612b6d81626";
 
     /// Fails as soon as one letter of the rules is another one.
     #[test]
