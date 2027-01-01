@@ -698,6 +698,8 @@ pub struct Assistant {
     pub(super) opens_in: String,
     /// What was asked, in full also when it was only a button or a number.
     pub(super) asked_for: String,
+    /// The order behind this line, for when our code does it without the AI.
+    did_itself: Option<String>,
     /// What opens goes to another desktop, and they stay on this one.
     pub(super) opens_elsewhere: bool,
     /// Something was started, and its window isn't there yet.
@@ -998,6 +1000,7 @@ impl Assistant {
             asked_about: std::cell::Cell::new(None),
             opens_in: String::new(),
             asked_for: String::new(),
+            did_itself: None,
             opens_elsewhere: false,
             on_its_way: false,
             in_an_order: None,
@@ -1741,6 +1744,7 @@ impl Assistant {
             None => text.to_string(),
         };
         self.asked_for.clone_from(&theirs);
+        self.did_itself = Some(theirs.trim().to_string());
         let offered = session.choices.iter().any(|c| c.say == text);
         let in_exact_words = std::mem::take(&mut session.in_exact_words);
         let by_a_press = session.choices.iter().any(|c| c.say == theirs) && !in_exact_words;
@@ -1930,6 +1934,10 @@ impl Assistant {
             self.kept_request = true;
         }
         if self.kept_request {
+            let by_our_code = reply.source == Source::BuiltIn && !reply.to_bash && !was_asked;
+            if let Some(order) = self.did_itself.take().filter(|_| by_our_code) {
+                reply.used = self.done_by_our_code(&order, &reply);
+            }
             self.keep_what_he_read(&mut reply);
             let message = self.remember("assistant", &reply.with_its_credit(), private);
             if let Source::Cloud(model) = &reply.source {
@@ -2233,6 +2241,7 @@ impl Assistant {
             return None;
         }
         let way = self.their_words_for(text)?;
+        self.did_itself = Some(way.clone());
         let reply = self.as_settled(session, &way, progress);
         if !self.is_private() {
             self.learned.was_used(text);

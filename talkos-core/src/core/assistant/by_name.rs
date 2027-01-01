@@ -104,6 +104,22 @@ pub(super) fn as_an_order(input: &Value) -> Option<String> {
     meant(input["setting"].as_str()?, input["to"].as_str()?)?.in_words()
 }
 
+/// The name of the setting and its value for something that is done already, the
+/// way the AI would have asked for it. `order` is the same in words, for a value
+/// that is a number. None when it isn't in the list.
+pub(super) fn as_a_setting(intent: &Intent, order: &str) -> Option<Value> {
+    let numbers = order
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|number| !number.is_empty());
+    let numbers: Vec<&str> = numbers.collect();
+    catalog().lines().find_map(|line| {
+        let (name, values) = line.split_once(": ")?;
+        let mut values = values.split(", ").map(str::trim).chain(numbers.clone());
+        let to = values.find(|to| meant(name, to).as_ref() == Some(intent))?;
+        Some(json!({ "setting": name, "to": to }))
+    })
+}
+
 /// Why it didn't work, and what stands on the buttons under that.
 fn with_what_helps(reply: Reply) -> String {
     let orders: Vec<String> = reply.choices.into_iter().map(|one| one.say).collect();

@@ -25,6 +25,7 @@ use super::chat_tool;
 use super::engine::{Assistant, Session};
 use super::lists;
 use super::music;
+use super::paco;
 use super::programs;
 use super::reply::{Choice, Reply};
 use super::undo_tool;
@@ -243,6 +244,16 @@ impl Assistant {
     /// Returns which folder an order in words belongs to, or None when it has
     /// none and stays with do_it.
     pub(super) fn folder_for(&self, order: &str) -> Option<&'static str> {
+        self.folder_of(order, self.is_about_himself(order))
+    }
+
+    /// The same without a look at the menu, which asks the computer how it is
+    /// set and takes a moment. It misses only buttons of Paco's own settings.
+    pub(super) fn folder_by_its_words(&self, order: &str) -> Option<&'static str> {
+        self.folder_of(order, paco::is_its(order))
+    }
+
+    fn folder_of(&self, order: &str, is_about_himself: bool) -> Option<&'static str> {
         let is_its_own = [
             (PLANS, self.is_a_plan(order)),
             // "Go back to before the update" is no desktop.
@@ -254,7 +265,7 @@ impl Assistant {
             (WEATHER, weather_tool::is_its(order)),
             (CHATS, chat_tool::is_its(order)),
             (PHRASES, self.is_a_phrase(order)),
-            (PACO, self.is_about_himself(order)),
+            (PACO, is_about_himself),
             (UNDO, undo_tool::is_its(order)),
         ];
         let mut all = is_its_own.into_iter();

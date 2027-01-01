@@ -56,4 +56,24 @@ fn a_picture_is_it_for_one_line() {
     }
 }
 
+/// The same when the line after the picture was done by our code.
+#[test]
+fn a_line_of_our_code_counts_too() {
+    let mut s = setup(&[]);
+    let sees = &s.model.sees;
+    sees.store(true, std::sync::atomic::Ordering::Relaxed);
+    let file = a_picture(&s);
+    s.assistant.is_here(&mut s.session, &[file]);
+    s.order("set the volume to 40%");
+    let got = read_for(&mut s, "close it");
+    assert!(!got.contains(IT_IS_THE_PICTURE), "{got}");
+    assert!(
+        got.contains("The picture they put in earlier lies at"),
+        "{got}"
+    );
+    // And what our code did stands in the chat as something that was done.
+    let done = "Done. This is what happened: ";
+    assert!(got.contains(done) && got.contains("40%"), "{got}");
+}
+
 // END OF FILE
