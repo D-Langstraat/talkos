@@ -16,6 +16,7 @@
 mod lists;
 mod music;
 mod plans;
+mod programs;
 mod windows;
 
 use super::*;

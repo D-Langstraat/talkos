@@ -52,6 +52,14 @@ pub(super) fn understand(text: &str) -> Option<Ask> {
     understand_on(text, Local::now().date_naive())
 }
 
+/// Reads only a day, like "tomorrow", "sunday" or "this weekend". None when it
+/// is none.
+pub(super) fn only_a_day(day: &str) -> Option<When> {
+    understand(&["weather ", day].concat())
+        .filter(|ask| ask.town.is_empty() && !ask.keep)
+        .map(|ask| ask.when)
+}
+
 fn understand_on(text: &str, today: NaiveDate) -> Option<Ask> {
     let text = text.trim().replace('\u{2019}', "'");
     let low = text.to_lowercase();

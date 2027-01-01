@@ -205,6 +205,7 @@ pub mod voice;
 mod was_busy;
 mod way_out;
 mod weather;
+mod weather_tool;
 mod what_file_it_is;
 mod what_it_is;
 mod what_stands_in;

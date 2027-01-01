@@ -41,6 +41,7 @@ use super::said_at::by_the_clock;
 use super::save_it;
 use super::shortcuts::Wish;
 use super::thinking;
+use super::weather_tool;
 use super::window_tool;
 use super::{shape, temper, work};
 use crate::core::ai_router::{LlmChatMessage, Tool, ToolCall};
@@ -716,6 +717,15 @@ const SKILLS: &[Skill] = &[
         here: None,
         is_there: |_| true,
         run: Assistant::in_programs,
+    },
+    Skill {
+        name: blanks::WEATHER,
+        purpose: || t!("folders.weather"),
+        doing: || t!("tools.doing_it"),
+        inputs: weather_tool::inputs,
+        here: None,
+        is_there: |_| true,
+        run: Assistant::in_weather,
     },
 ];
 
