@@ -128,6 +128,12 @@ const ON_A_COMPUTER: &[&str] = &[
     "renam", "remov", "sav", "switch", "turn", "updat",
 ];
 
+/// More of those that can stand alone: "Paused.", "Cancelled."
+const ALONE: &[&str] = &[
+    "cancel", "lock", "maximi", "minimi", "paus", "restart", "restor", "skipp", "start", "stopp",
+    "unlock",
+];
+
 /// What somebody makes here.
 const MADE: &[&str] = &[
     "it",
@@ -268,8 +274,14 @@ fn no_act(verb: &str) -> bool {
     })
 }
 
+/// Whether it is no more than one word, like "Closed.". After an order that is a
+/// report. After a question, like whether a shop is open, it is the answer.
+pub(super) fn is_one_word(answer: &str) -> bool {
+    answer.split_whitespace().count() == 1
+}
+
 /// "Opening your folder.", "I've moved it.", "I'll check that.", "It's been
-/// deleted."
+/// deleted.", "Closed."
 pub(super) fn reports_an_act(sentence: &str) -> bool {
     if sentence.trim().ends_with('?') {
         return false;
@@ -307,6 +319,10 @@ pub(super) fn reports_an_act(sentence: &str) -> bool {
     let has = |w: &str| words.contains(&w);
     let past = |w: &str| (w.ends_with("ed") && w.len() > 3) || PAST.contains(&w);
     match words.as_slice() {
+        [verb] if verb.ends_with("ed") || PAST.contains(verb) => {
+            let of_this = |all: &[&str]| all.iter().any(|start| verb.starts_with(start));
+            FINISHED.contains(verb) || of_this(ON_A_COMPUTER) || of_this(ALONE)
+        }
         // "I made a mistake" is talk.
         ["i've" | "i", "made", rest @ ..] | ["i", "have", "made", rest @ ..] => rest
             .iter()
@@ -498,6 +514,10 @@ mod tests {
             "Yes\u{2014}I made chile.txt on your desktop with the capital in it.",
             "I made it.",
             "I made the folder you wanted.",
+            "Closed.",
+            "Okay, closed.",
+            "**Deleted.**",
+            "Cancelled!",
         ] {
             assert!(sentences(said).iter().any(|s| reports_an_act(s)), "{said}");
         }
@@ -532,6 +552,9 @@ mod tests {
             "I got that from page 6, which says that Oslo comes out on top.",
             "I read it on the page about harbors.",
             "I compared the two of them.",
+            "Married.",
+            "Red.",
+            "Agreed.",
         ] {
             assert!(!sentences(said).iter().any(|s| reports_an_act(s)), "{said}");
         }

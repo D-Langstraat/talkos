@@ -1740,7 +1740,9 @@ impl Assistant {
 
     /// He says that something is done or under way, and nothing did anything.
     fn says_so_in_vain(&self, answer: &str, used: &[Used]) -> bool {
-        claims_too_much(answer, used)
+        let is_an_answer = !self.may_do && super::claims::is_one_word(answer);
+        !is_an_answer
+            && claims_too_much(answer, used)
             && !self.has_changed_something()
             && !self.speaks_of_before(answer)
     }

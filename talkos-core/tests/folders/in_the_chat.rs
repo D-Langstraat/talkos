@@ -76,4 +76,18 @@ fn a_line_of_our_code_counts_too() {
     assert!(got.contains(done) && got.contains("40%"), "{got}");
 }
 
+/// "Closed." alone is a report after an order, and our line stands under it.
+/// After a question it is the answer.
+#[test]
+fn one_word_can_say_too_much() {
+    let mut s = setup(&[]);
+    let reply = s.by_tools("close that thing over there", &["Closed.".into()]);
+    assert_eq!(
+        reply.text,
+        "Closed.\n\nThat isn't done yet. Nothing has changed."
+    );
+    let reply = s.by_tools("is a museum open or closed on mondays", &["Closed.".into()]);
+    assert_eq!(reply.text, "Closed.");
+}
+
 // END OF FILE
