@@ -116,13 +116,8 @@ fn a_wrong_key_is_asked_for_again_and_not_kept() {
 fn a_key_makes_him_look_facts_up() {
     let (mut s, site) = with_a_key(&[]);
     s.order("always look things up without asking me");
-    // Sure and wrong, out of its memory. It is sent back once.
     let question = "How much is an ounce of plum gold in December 2026?";
-    let all = [
-        "Silver costs more, about 99 dollars.".to_string(),
-        looks(question),
-        GOLD.into(),
-    ];
+    let all = [looks(question), GOLD.into()];
     let reply = s.by_tools("how much is plum gld", &all);
     assert_eq!(reply.text, "4,120.50 dollars an ounce on Monday.");
     assert_eq!(from(&reply), ["Gold today"]);

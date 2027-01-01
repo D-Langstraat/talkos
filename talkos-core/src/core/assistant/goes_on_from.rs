@@ -19,8 +19,7 @@
 // ============================================================================
 
 use super::engine::Assistant;
-use super::from_pages::{cited, has_something_new, years_in};
-use crate::t;
+use super::from_pages::years_in;
 use chrono::{Datelike, NaiveDate};
 
 // ============================================================================
@@ -148,24 +147,6 @@ impl Assistant {
             }
         }
         (!said.is_empty()).then(|| said.trim().to_string())
-    }
-
-    /// The note for whoever wrote the last answer once more, in other words.
-    /// It may be right: "are you sure?" wants the same. So it is told what the
-    /// code sees, and decides by itself what to do with it.
-    pub(super) fn said_that_already(&self, answer: &str) -> Option<String> {
-        let typed = self.was_read.as_deref()?;
-        let last = self.last_looked_up()?;
-        // The number of a page is no figure of the answer.
-        let (says, _) = cited(answer, usize::MAX);
-        // "Any time" has neither a name nor a figure, so it repeats nothing.
-        let tells = has_something_new(&says, typed) && !says.contains("```");
-        if !tells || has_something_new(&says, &[&last, " ", typed].concat()) {
-            return None;
-        }
-        let when = when_it_was(&last, chrono::Local::now().date_naive());
-        let when = when.map_or_else(String::new, |day| t!("from_pages.it_was_about", day = day));
-        Some(t!("from_pages.the_same_again", when = when))
     }
 }
 

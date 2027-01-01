@@ -43,13 +43,14 @@ fn a_whole_answer_from_the_cloud_stays_whole() {
         let reply = s.say(asks);
         assert_eq!(reply.text, says, "{asks}");
     }
-    // A claim is still none that he may make: nothing moved a song, so it goes
-    // back to whoever wrote it.
+    // A claim is still none that he may make: nothing moved a song, so our line
+    // stands under it. Nobody sends it back to whoever wrote it.
     let says = "I've moved your songs to Music. That's done.";
     let then = "They are still where they were. Shall I move them to Music?";
     *s.cloud.answers.lock().unwrap() = vec![says.into(), then.into()];
     let reply = s.say("my songs are all over the place");
-    assert_eq!(reply.text, then, "{reply:?}");
+    let line = talkos_core::t!("work.nothing_was_done");
+    assert_eq!(reply.text, [says, line].join("\n\n"), "{reply:?}");
 }
 
 /// "Shorter" after a long answer: what it is about goes along, here as well as

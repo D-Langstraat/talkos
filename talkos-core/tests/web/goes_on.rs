@@ -104,23 +104,7 @@ fn the_next_question_is_about_the_same_page() {
     assert_eq!(from(&reply), ["Honey by state, first nine months"]);
 }
 
-/// A year's figure in a ranking of nine months: it goes back, and what comes
-/// then is what stands there.
-#[test]
-fn a_figure_of_another_page_goes_back() {
-    let (mut s, _site) = with_two_lists();
-    asks_who_is_first(&mut s);
-    let all = [
-        "Utah is third, with about 14 million pounds in 2024. [1]".to_string(),
-        "Utah is third, with 11.9 million pounds. [1]".into(),
-    ];
-    let reply = s.by_tools("ok and whos 3rd on that list", &all);
-    assert_eq!(reply.text, "Utah is third, with 11.9 million pounds.");
-    let asked = s.last_question();
-    assert!(asked.contains("14 isn't on page [1]"), "{asked}");
-}
-
-/// Whoever insists gets no page under it, since none says so.
+/// A figure that no page has gets no page under it. What he wrote stays.
 #[test]
 fn no_page_stands_under_a_figure_that_it_doesnt_have() {
     let (mut s, _site) = with_two_lists();
@@ -173,8 +157,8 @@ fn talk_about_something_else_is_left_alone() {
     assert!(!s.last_question().contains("bees.example.org"));
 }
 
-/// "The game before that" with the last answer once more: whoever wrote it is
-/// told what day that was, and looks again.
+/// "The game before that": whoever searches is told what day the last one was,
+/// and the question goes out once it says who it is about.
 #[test]
 fn the_one_before_is_another_one() {
     let (mut s, site) = with_two_lists();
@@ -187,7 +171,6 @@ fn the_one_before_is_another_one() {
     let all = [
         looks("Who won the game before that?"),
         looks("What was the Kites game before December 25, 2026?"),
-        "That was also on December 25, 2026, 24-20 for the Herons [1].".into(),
         "They beat the Terns 31-30 on December 20, 2026 [1].".into(),
     ];
     let reply = s.by_tools("what about the game before that?", &all);
@@ -202,10 +185,10 @@ fn the_one_before_is_another_one() {
     assert!(!went("Who won the game before that"), "{sent:?}");
     let asked = s.last_question();
     let day = "The last answer was about December 25, 2026.";
-    assert!(asked.matches(day).count() >= 2, "{asked}");
+    assert!(asked.contains(day), "{asked}");
 }
 
-/// The note is only a note. An answer that stays the same is the answer.
+/// An answer that stays the same is the answer.
 #[test]
 fn whoever_answers_may_stay_with_it() {
     let (mut s, _site) = with_two_lists();

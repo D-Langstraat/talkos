@@ -19,7 +19,6 @@ mod backup;
 pub mod bash_or_talk;
 mod beside_time;
 mod bookmarks;
-mod borne_out;
 pub mod brain;
 pub mod brought;
 mod browser;

@@ -641,22 +641,13 @@ const SKILLS: &[Skill] = &[
     },
 ];
 
-/// What an answer says that nothing in this turn bears out, for the one who
-/// wrote it.
-pub(super) fn doubts(answer: &str, used: &[Used]) -> Option<&'static str> {
-    if !super::engine::has_something_to_see(answer) {
-        return Some(t!("tools.nothing_said"));
-    }
-    claims_too_much(answer, used).then(|| t!("tools.nothing_did_that"))
-}
-
 fn did_something(used: &[Used]) -> bool {
     used.iter()
         .any(|one| one.went_well && does_something(&one.name))
 }
 
 /// It says that something was done, and nothing was.
-fn claims_too_much(answer: &str, used: &[Used]) -> bool {
+pub(super) fn claims_too_much(answer: &str, used: &[Used]) -> bool {
     if did_something(used) || super::claims::is_a_whole_answer(answer) {
         return false;
     }
@@ -667,16 +658,11 @@ fn claims_too_much(answer: &str, used: &[Used]) -> bool {
         .any(|one| super::claims::reports_an_act(one))
 }
 
-/// What an answer goes back for.
-struct Doubt {
-    note: String,
-    /// It said so twice, or the disk says otherwise. Now it has to look or do
-    /// it.
-    must_call: bool,
+/// His words, and our line under them.
+pub(super) fn with_our_line(says: &str) -> String {
+    let both = [says.trim(), t!("work.nothing_was_done")].join("\n\n");
+    both.trim().to_string()
 }
-
-/// So often an answer goes back.
-const TOLD_AT_MOST: usize = 2;
 
 /// Each sum by itself, with ten digits, so one that can't be read doesn't take
 /// the others along.
@@ -1263,8 +1249,6 @@ impl Assistant {
         let mut took_ms = 0;
         let mut pictures = messages.iter().any(|m| !m.pictures.is_empty());
         let mut looked_at = 0;
-        let mut sent_back = 0;
-        let mut must_call = false;
         let mut handed_over = false;
         let mut repeats = 0;
         let answer = loop {
@@ -1304,7 +1288,6 @@ impl Assistant {
                 messages: messages.clone(),
                 tools: tools.clone(),
                 max_tokens: None,
-                must_call: std::mem::take(&mut must_call),
                 ..Question::with(Carries::these(goes))
             };
             let mut held = Held::default();
@@ -1404,32 +1387,7 @@ impl Assistant {
             };
             took_ms += answer.took_ms;
             if answer.calls.is_empty() || tools.is_empty() || no_more {
-                // Only the one who has seen it all can put it right, so it is
-                // told, and the second time it can't answer in words alone.
-                let is_out = sent_back >= TOLD_AT_MOST || tools.is_empty() || no_more;
-                let doubt = match is_out || stopping() {
-                    true => None,
-                    false => self.whats_off(session, &answer.text, &used, &messages, sent_back),
-                };
-                let Some(doubt) = doubt else {
-                    break answer;
-                };
-                sent_back += 1;
-                must_call = doubt.must_call;
-                self.log(
-                    "INFO",
-                    &format!("sent back: {}", shorten(&answer.text, 200)),
-                );
-                messages.push(LlmChatMessage {
-                    as_it_came: answer.as_it_came.clone(),
-                    ..LlmChatMessage::new("assistant", answer.text.clone())
-                });
-                // Small models take the note for what was said last, and what
-                // they were asked is gone then. So it stands there once more.
-                let asked = shorten(text, 600);
-                let note = t!("tools.note_and_question", note = doubt.note, asked = asked);
-                messages.push(LlmChatMessage::new("user", note));
-                continue;
+                break answer;
             }
             let looks = |call: &ToolCall| !TELLS_NOTHING.contains(&call.name.as_str());
             if waits && answer.calls.iter().any(looks) {
@@ -1510,23 +1468,17 @@ impl Assistant {
             pictures |= !to_see.is_empty();
             messages.append(&mut to_see);
         };
-        // It was told that nothing came of it, and still says that it's done.
-        // What it says stays the answer. What the check knows stands after it.
-        let in_vain = sent_back > 0 && self.still_says_so(session, &answer.text, &used);
+        // What he writes first is the answer, and nobody sends it back to him.
+        // When he says that something is done and nothing was, one line of ours
+        // stands under it.
+        let in_vain = self.says_so_in_vain(&answer.text, &used);
         let says = match here && !answer.calls.is_empty() {
             // What stands before a call says what comes next, and nothing does.
             true => String::new(),
             false => super::engine::not_to_himself(&answer.text),
         };
         let says = match in_vain {
-            true => {
-                let really = self.what_really_was(session, &answer.text, &used);
-                let really = t!("work.my_check", what = really);
-                [says.as_str(), really.as_str()]
-                    .join("\n\n")
-                    .trim()
-                    .to_string()
-            }
+            true => with_our_line(&says),
             false => says,
         };
         if here {
@@ -1593,76 +1545,16 @@ impl Assistant {
         reply
     }
 
-    /// A file that this answer speaks of as if it were there, and that isn't.
-    fn made_up(&self, session: &Session, answer: &str, used: &[Used]) -> Option<String> {
-        if did_something(used) || self.has_changed_something() {
-            return None;
-        }
-        let home = &self.parts.home;
-        let here = session.cwd.as_deref().unwrap_or(home);
-        super::borne_out::missing(answer, used, home, here)
-    }
-
     fn has_changed_something(&self) -> bool {
         let job = self.open_job.as_ref();
         job.is_some_and(work::Job::has_changed_something)
     }
 
-    /// What nothing in this turn, and nothing on the disk, bears out.
-    fn whats_off(
-        &self,
-        session: &Session,
-        answer: &str,
-        used: &[Used],
-        messages: &[LlmChatMessage],
-        sent_back: usize,
-    ) -> Option<Doubt> {
-        if let Some(file) = self.made_up(session, answer, used) {
-            return Some(Doubt {
-                note: t!("tools.it_isnt_there", file = file),
-                must_call: true,
-            });
-        }
-        if let Some(note) = self.may_look_again(answer, used) {
-            return Some(Doubt {
-                note: note.to_string(),
-                must_call: false,
-            });
-        }
-        if sent_back > 0 {
-            let still = self.still_says_so(session, answer, used);
-            return still.then(|| Doubt {
-                note: t!("tools.nothing_did_that").to_string(),
-                must_call: true,
-            });
-        }
-        let note = self.is_another_hour(answer);
-        let note = note.or_else(|| self.isnt_on_its_page(answer));
-        if let Some(note) = note.or_else(|| self.said_that_already(answer)) {
-            return Some(Doubt {
-                note,
-                must_call: false,
-            });
-        }
-        let offers = self.may_do && used.is_empty() && super::borne_out::only_offers(answer);
-        let looks = || match used.is_empty() {
-            true => self.could_be_looked_up(answer, messages),
-            false => None,
-        };
-        let note = doubts(answer, used)
-            .filter(|_| !self.speaks_of_before(answer))
-            .or_else(|| offers.then(|| t!("tools.do_it_then")))
-            .or_else(looks)?;
-        Some(Doubt {
-            note: note.to_string(),
-            must_call: false,
-        })
-    }
-
-    /// It was told, and it says so again.
-    fn still_says_so(&self, session: &Session, answer: &str, used: &[Used]) -> bool {
-        let claims = claims_too_much(answer, used) && !self.speaks_of_before(answer);
-        !self.has_changed_something() && (claims || self.made_up(session, answer, used).is_some())
+    /// He says that something is done or under way, and nothing did anything.
+    fn says_so_in_vain(&self, answer: &str, used: &[Used]) -> bool {
+        claims_too_much(answer, used)
+            && !self.has_changed_something()
+            && !self.speaks_of_before(answer)
     }
 
     /// "Did you make it?" "Yes, I made the file." They only asked, so what he
@@ -1691,30 +1583,6 @@ impl Assistant {
                 .iter()
                 .any(|said| said.intersection(&claim).count() >= THE_SAME)
         })
-    }
-
-    /// Before an answer that says it's done when it isn't: what stands in the
-    /// way, or that nothing has changed. It stands after his own words.
-    fn what_really_was(&self, session: &Session, answer: &str, used: &[Used]) -> String {
-        const OF_A_REASON: usize = 200;
-        let failed = used.iter().rev().find(|one| !one.went_well);
-        let why = failed.and_then(|one| {
-            let mut lines = one.result.lines().map(str::trim);
-            // The command, its folder and its exit code stand before what it said.
-            let around = ['[', '$', '(', '-'];
-            let says = lines.find(|line| {
-                let of_it = line.starts_with("in /") || line.starts_with("exit code");
-                !line.is_empty() && !line.starts_with(around) && !of_it && !line.contains(": $ ")
-            })?;
-            Some(says.strip_prefix("not run: ").unwrap_or(says))
-        });
-        let tried = self.open_job.as_ref().is_some_and(work::Job::only_tried);
-        match (why, self.made_up(session, answer, used)) {
-            (Some(why), _) if tried => t!("work.didnt_work", why = shorten(why, OF_A_REASON)),
-            (_, Some(file)) => t!("work.it_isnt_there", file = file),
-            _ if tried => t!("work.nothing_came_of_it").to_string(),
-            _ => t!("work.nothing_was_done").to_string(),
-        }
     }
 
     /// Nobody answers here right now, so for a while the rules do what they

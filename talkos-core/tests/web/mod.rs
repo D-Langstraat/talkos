@@ -128,13 +128,11 @@ fn the_answer_comes_first_and_the_page_under_it() {
 }
 
 #[test]
-fn not_knowing_makes_it_look_and_nothing_found_is_said_shortly() {
+fn nothing_found_is_said_shortly() {
     let (mut s, server) = with_web(&[]);
     s.order("always look things up without asking me");
     let all = [
-        "I don't know who they are.".to_string(),
         looks("What is the florbleworm?"),
-        "I couldn't find a good answer.".into(),
         looks("florbleworm animal or plant"),
         "I couldn't find a good answer.".into(),
     ];

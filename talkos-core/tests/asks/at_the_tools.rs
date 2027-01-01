@@ -544,10 +544,15 @@ fn a_check_adds_a_note_and_replaces_nothing() {
     assert!(!reply.text.contains("isn't done"), "{reply:?}");
 
     let says = "I saved the list in your documents.";
-    let answers = vec![says.to_string(); 4];
+    let answers = [says.to_string()];
     let reply = does(&mut s, "save a list of cakes in documents", &answers);
     assert!(reply.text.starts_with(says), "{reply:?}");
-    assert!(reply.text.contains("My own check"), "{reply:?}");
+    assert!(
+        reply
+            .text
+            .contains(talkos_core::t!("work.nothing_was_done")),
+        "{reply:?}"
+    );
 }
 
 /// What is wrong with the computer is looked at as a whole, whatever words the

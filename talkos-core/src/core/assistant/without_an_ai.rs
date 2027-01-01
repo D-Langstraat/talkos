@@ -21,7 +21,7 @@ use super::intent::Intent;
 use super::reading;
 use super::reply::{Choice, Progress, Reply};
 use super::understand::exactly;
-use super::with_tools::doubts;
+use super::with_tools::{claims_too_much, with_our_line};
 use super::{abilities, bash_or_talk, my_data, said_at, shape, temper};
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::desktop::preferences;
@@ -158,7 +158,7 @@ impl Assistant {
             false => t!("tools.about_them", facts = theirs),
         };
         let here = [extra.as_str(), &known].concat();
-        let mut messages = self.with_what_was_said(&system, &here, text, true);
+        let messages = self.with_what_was_said(&system, &here, text, true);
         // The cloud gets none of what is theirs.
         let out = (!self.brain.keeps_it_here())
             .then(|| self.with_what_was_said(&system, &extra, text, false));
@@ -168,19 +168,18 @@ impl Assistant {
         if let Some(turn) = self.turns.last_mut().filter(|turn| turn.role == "user") {
             turn.sent = put;
         }
-        let mut out = out;
         let mut reply = self.ask_plainly(session, &messages, &out, progress);
-        // The model hears why its answer can't stand, in both versions of the
-        // talk.
-        if let Some(doubt) = doubts(&reply.text, &[]).filter(|_| reply.ok) {
-            for all in std::iter::once(&mut messages).chain(&mut out) {
-                all.push(LlmChatMessage::new("assistant", reply.text.clone()));
-                all.push(LlmChatMessage::new("user", doubt));
-            }
-            reply = self.ask_plainly(session, &messages, &out, progress);
-            if reply.ok && doubts(&reply.text, &[]).is_some() {
-                return Reply::sorry(t!("without_an_ai.only_talks"));
-            }
+        // What it writes first is the answer. When it says that something is done,
+        // our line stands under it, because nothing here can do anything.
+        if reply.ok && !super::engine::has_something_to_see(&reply.text) {
+            return Reply::sorry(t!("without_an_ai.only_talks"));
+        }
+        if reply.ok && claims_too_much(&reply.text, &[]) {
+            reply = Reply {
+                text: with_our_line(&reply.text),
+                ok: false,
+                ..reply
+            };
         }
         reply.anyones = theirs.is_empty() || !comes_from(&reply.text, &theirs, text);
         reply

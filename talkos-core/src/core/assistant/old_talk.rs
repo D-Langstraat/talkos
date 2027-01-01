@@ -181,51 +181,6 @@ fn is_about_the_hour(text: &str) -> bool {
     lines.any(|(_, line)| text.contains(line))
 }
 
-/// "Five PM" and "17:00" at half past eight. Which half of the day it is only
-/// counts where it's said.
-fn names_another_hour(text: &str, now: chrono::NaiveTime) -> bool {
-    use chrono::Timelike;
-    const HOURS: [&str; 12] = [
-        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven",
-        "twelve",
-    ];
-    const AN_HOUR: i64 = 60;
-    let low = text
-        .to_lowercase()
-        .replace("a.m", "am")
-        .replace("p.m", "pm");
-    let words: Vec<&str> = low
-        .split(|c: char| !c.is_alphanumeric() && c != ':')
-        .filter(|word| !word.is_empty())
-        .collect();
-    let now = i64::from(now.hour() * 60 + now.minute());
-    let is_off = |minutes: i64| {
-        let apart = (minutes - now).rem_euclid(24 * 60);
-        apart.min(24 * 60 - apart) > AN_HOUR
-    };
-    (0..words.len()).any(|at| {
-        let word = words[at];
-        let bare = word.trim_end_matches(['a', 'p', 'm']);
-        let half = match word.len() - bare.len() {
-            2 => &word[bare.len()..],
-            _ => words.get(at + 1).copied().unwrap_or_default(),
-        };
-        let (hour, minute) = bare.split_once(':').unwrap_or((bare, "0"));
-        let by_name = HOURS.iter().position(|name| *name == word);
-        let hour = by_name.map(|at| at as i64 + 1).or(hour.parse().ok());
-        let (Some(hour), Ok(minute)) = (hour, minute.parse::<i64>()) else {
-            return false;
-        };
-        match half {
-            "am" if hour <= 12 => is_off(hour % 12 * 60 + minute),
-            "pm" if hour <= 12 => is_off((hour % 12 + 12) * 60 + minute),
-            _ if !bare.contains(':') || hour > 23 => false,
-            _ if hour > 12 => is_off(hour * 60 + minute),
-            _ => is_off(hour * 60 + minute) && is_off((hour + 12) * 60 + minute),
-        }
-    })
-}
-
 /// The part of something long that has most of the words in it.
 fn best_part(text: &str, words: &[String], letters: usize) -> String {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -598,14 +553,6 @@ impl Assistant {
         told == Some(asked)
     }
 
-    /// What to tell whoever answered a hello with a line about another hour.
-    pub(super) fn is_another_hour(&self, answer: &str) -> Option<String> {
-        let now = Local::now();
-        let asked = self.was_read.as_deref().unwrap_or_default();
-        let off = tokenizer::is_a_hello(asked) && names_another_hour(answer, now.time());
-        off.then(|| t!("old_talk.another_hour", now = now.format("%-I:%M %p")))
-    }
-
     /// Before it goes to the cloud they see what it is, and say whether.
     fn ask_for_old_talk(&mut self, session: &mut Session, shown: &str) -> Found {
         let last = self.turns.last().map(|turn| turn.text.clone());
@@ -778,25 +725,7 @@ mod tests {
     }
 
     #[test]
-    fn a_line_about_another_hour_is_noticed() {
-        let at = |hour, minute| chrono::NaiveTime::from_hms_opt(hour, minute, 0).unwrap();
-        for off in [
-            "Hey Sam. Five PM. Wrap it up.",
-            "It's 17:05.",
-            "5pm already?",
-        ] {
-            assert!(names_another_hour(off, at(20, 39)), "{off}");
-            assert!(!names_another_hour(off, at(17, 10)), "{off}");
-        }
-        for fine in [
-            "Hey Sam. What's up?",
-            "8:30 already.",
-            "One more thing.",
-            "Give me five.",
-        ] {
-            assert!(!names_another_hour(fine, at(20, 39)), "{fine}");
-        }
-        assert!(!names_another_hour("Midnight, 12:10 AM", at(23, 58)));
+    fn a_line_about_an_hour_is_known_as_one() {
         // Every line that he has for an hour is known as one.
         for line in crate::core::lang::list("paco.greetings") {
             let said = crate::core::assistant::voice::without_clock(line, Some("Sam"));

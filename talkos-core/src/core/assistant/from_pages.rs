@@ -18,7 +18,7 @@ use super::looked_up::{self, admits_it, carrying, is_said_in, Kept, Wanted};
 use super::read_page;
 use super::reply::{FromWhere, Progress, Reply};
 use super::reserved::Stays;
-use super::with_tools::{text_in, Found, Ran, Used};
+use super::with_tools::{text_in, Found, Ran};
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::encyclopedia::{self, Page};
 use crate::core::settings::LookUp;
@@ -41,8 +41,6 @@ const ROOM_THERE: usize = 14_000;
 const READ_WHOLE: usize = 3;
 /// More than two pages of an encyclopedia only make it slow.
 const OF_AN_ENCYCLOPEDIA: usize = 2;
-/// An answer of more letters than this explains something.
-const LONG: usize = 700;
 
 /// One page that was found, with the part of it that is about the question.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -144,55 +142,6 @@ fn is_secret(word: &str) -> bool {
         || a_file
         || only_numbers && parts.len() == 4
         || digits > 6 && !word.contains(',')
-}
-
-/// "350 million", "18.8M" or "$2,540" as a number and what it counts in.
-fn figures(text: &str) -> Vec<(f64, String)> {
-    let words: Vec<&str> = text.split_whitespace().collect();
-    let each = words.iter().enumerate().filter_map(|(at, word)| {
-        let word = word.trim_matches(|c: char| !c.is_alphanumeric());
-        let end = word.find(|c: char| !(c.is_ascii_digit() || [',', '.'].contains(&c)));
-        let (number, scale) = word.split_at(end.unwrap_or(word.len()));
-        let number: f64 = number.replace(',', "").parse().ok()?;
-        let next = words.get(at + 1).copied().unwrap_or_default();
-        let next = next
-            .trim_matches(|c: char| !c.is_alphanumeric())
-            .to_lowercase();
-        let counts_in = match (scale.to_lowercase().as_str(), next.as_str()) {
-            ("m", _) | ("", "million") => "million".to_string(),
-            ("b" | "bn", _) | ("", "billion") => "billion".to_string(),
-            ("k", _) | ("", "thousand") => "thousand".to_string(),
-            _ => return None,
-        };
-        Some((number, counts_in))
-    });
-    each.collect()
-}
-
-/// Asked for the most, somebody names one, and another one with more.
-fn isnt_the_most(asked: &str, answer: &str) -> bool {
-    const MOST: &[&str] = &[
-        "most",
-        "top",
-        "biggest",
-        "largest",
-        "highest",
-        "greatest",
-        "bestselling",
-        "best",
-        "number",
-        "leading",
-    ];
-    let asked = asked.to_lowercase();
-    let mut asked = asked.split(|c: char| !c.is_alphanumeric());
-    let all = figures(answer);
-    let Some((first, counts_in)) = all.first() else {
-        return false;
-    };
-    asked.any(|word| MOST.contains(&word))
-        && all
-            .iter()
-            .any(|(more, unit)| unit == counts_in && more > first)
 }
 
 /// A table with its columns in order, for whoever can't sort one while
@@ -381,16 +330,6 @@ fn when_they_mean(typed: &str, today: chrono::NaiveDate) -> Option<When> {
     };
     let days = low.contains("these days");
     (days || words.iter().any(is_lately)).then_some(When::Lately)
-}
-
-/// A year in an answer that stands on no page: small models add one where a
-/// page only says last week.
-fn a_year_of_its_own(says: &str, read: &str) -> Option<i32> {
-    let mut there = years_in(read);
-    there.push(chrono::Datelike::year(&chrono::Local::now()));
-    // "2024 seats" is no year, so only what a page could have said counts.
-    let mut said = years_in(says).into_iter();
-    said.find(|year| !there.contains(year))
 }
 
 /// The numbers of pages in square brackets, and the text without them.
@@ -1122,25 +1061,6 @@ impl Assistant {
         reply
     }
 
-    /// A figure that isn't on the page that the answer names for it. Whoever
-    /// wrote it is told so once.
-    pub(super) fn isnt_on_its_page(&self, answer: &str) -> Option<String> {
-        let all = self.pages_before.iter().chain(&self.on_pages);
-        let all: Vec<OnAPage> = all.cloned().collect();
-        let asked = self.was_read.as_deref().unwrap_or_default();
-        let off = figures_off(answer, &all, asked);
-        if let Some((figure, at)) = off.first() {
-            return Some(t!("from_pages.not_on_it", figure = figure, number = at + 1));
-        }
-        if self.on_pages.is_empty() {
-            return None;
-        }
-        let read = all.iter().flat_map(|p| [p.title.as_str(), &p.text]);
-        let read: Vec<&str> = read.chain([asked]).collect();
-        let year = a_year_of_its_own(answer, &read.join(" "))?;
-        Some(t!("from_pages.no_page_has_it", year = year))
-    }
-
     fn keep_what_was_read(&mut self, question: &str, answer: &str, page: &OnAPage) {
         // What a search of the web brought isn't kept, only that there was one:
         // tomorrow it's another answer.
@@ -1198,41 +1118,6 @@ impl Assistant {
             true => self.other_ways_to_look(text, reply),
             false => reply,
         }
-    }
-
-    /// One look didn't bring it, and nobody tried other words yet. Or the
-    /// first in a row isn't the biggest.
-    pub(super) fn may_look_again(&self, answer: &str, used: &[Used]) -> Option<&'static str> {
-        let looks = used.iter().filter(|one| one.name == LOOK).count();
-        if looks == 1 && says_it_isnt_there(answer) {
-            return Some(t!("from_pages.other_words"));
-        }
-        let asked = self.was_read.as_deref().unwrap_or_default();
-        (looks > 0 && isnt_the_most(asked, answer)).then(|| t!("from_pages.not_the_most"))
-    }
-
-    /// An answer with names or figures in it that came out of nobody's page,
-    /// where there is a web to look them up in. Whoever wrote it is told so
-    /// once.
-    pub(super) fn could_be_looked_up(
-        &self,
-        answer: &str,
-        messages: &[LlmChatMessage],
-    ) -> Option<&'static str> {
-        if self.settings.web.look_up == LookUp::Never || self.about_himself {
-            return None;
-        }
-        // "I couldn't find it", from somebody who never looked.
-        if says_it_isnt_there(answer) {
-            return Some(t!("from_pages.look_it_up_then"));
-        }
-        if !self.searches_the_web() || answer.len() > LONG || answer.contains("```") {
-            return None;
-        }
-        let known: Vec<&str> = messages.iter().map(|m| m.content.as_str()).collect();
-        // The number of a page is no figure.
-        let (answer, _) = cited(answer, usize::MAX);
-        has_something_new(&answer, &known.join(" ")).then(|| t!("from_pages.is_that_so"))
     }
 }
 
@@ -1405,36 +1290,6 @@ mod tests {
                        Jan 9 | Turku | tickets";
         let says = around_today("The tour", by_name, today);
         assert!(says.contains("Visby") && says.contains("Turku"), "{says}");
-    }
-
-    #[test]
-    fn the_most_has_nobody_above_it() {
-        let asked = "wich harbor has the most boats";
-        for (says, wrong) in [
-            (
-                "Oslo, with 17.9 million. Visby comes second with 18.8 million.",
-                true,
-            ),
-            ("Visby, with 18.8 million, then Oslo with 17.9M.", false),
-            ("Visby, with 18.8 million boats in 2023.", false),
-            ("Visby has 2 million, which is $3 billion.", false),
-        ] {
-            assert_eq!(isnt_the_most(asked, says), wrong, "{says}");
-        }
-        assert!(!isnt_the_most(
-            "how are they doing",
-            "From 2 million to 3 million."
-        ));
-    }
-
-    #[test]
-    fn a_year_that_no_page_has_is_noticed() {
-        let page = "Last weekend Ola Brandt ran it in 3:41.2. The old mark was from 1999.";
-        let of_its_own = |says: &str| a_year_of_its_own(says, page);
-        assert_eq!(of_its_own("It's 3:41.2, set in late 2024."), Some(2024));
-        assert_eq!(of_its_own("The old one stood since 1999."), None);
-        let now = chrono::Local::now().format("It was in %Y.").to_string();
-        assert_eq!(of_its_own(&now), None);
     }
 
     #[test]

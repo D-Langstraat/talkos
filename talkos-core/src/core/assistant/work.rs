@@ -241,12 +241,6 @@ impl Job {
         Some(since.as_millis() as i64)
     }
 
-    /// It tried, and nothing came of any of it.
-    pub(super) fn only_tried(&self) -> bool {
-        let tried = !self.tried.is_empty() || self.turned_down.is_some();
-        tried && !self.changed
-    }
-
     /// Ubuntu's own numbers say how an update of everything went.
     fn counted(&self) -> Option<String> {
         let updated = self.updated.as_ref().filter(|one| one.is_one());

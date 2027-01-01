@@ -75,18 +75,15 @@ fn a_model_that_only_talks_talks_and_does_nothing() {
     assert_eq!(s.questions_to_the_model(), 1);
 }
 
-/// A model without tools can have done nothing. If it claims that, it is asked
-/// again, and if it says so again, Paco says that nothing was done.
+/// A model without tools can have done nothing. If it claims that, our line
+/// stands under what it said.
 #[test]
-fn what_it_says_it_did_is_not_said() {
+fn what_it_says_it_did_gets_our_line() {
     let claim = "I've deleted the old folder for you.";
     let mut s = setup(&[claim, "I can't do that from here."]);
     let reply = s.say("clean up the mess from yesterday");
-    assert_eq!(reply.text, "I can't do that from here.", "{reply:?}");
-    drop(s);
-    let mut s = setup(&[claim, claim]);
-    let reply = s.say("clean up the mess from yesterday");
-    assert!(reply.text.contains("Nothing was done"), "{reply:?}");
+    let line = talkos_core::t!("work.nothing_was_done");
+    assert_eq!(reply.text, [claim, line].join("\n\n"), "{reply:?}");
 }
 
 /// A model with tools understands a sentence that is no order, and does what
