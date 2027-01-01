@@ -1865,7 +1865,8 @@ fn lists(text: &str) -> Option<Everyday> {
 
 const LONGEST_LIST_NAME: usize = 3;
 
-fn items_in(said: &str) -> Vec<String> {
+/// Takes "milk, eggs and some bread" apart.
+pub(super) fn items_in(said: &str) -> Vec<String> {
     said.replace(" and ", ",")
         .replace(" & ", ",")
         .split(',')

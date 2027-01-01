@@ -27,6 +27,7 @@ use super::from_pages;
 use super::gate::Personal;
 use super::goes_along;
 use super::intent::{Fact, Intent};
+use super::lists;
 use super::make::{self, NewPaper, Paper};
 use super::music;
 use super::old_talk;
@@ -686,6 +687,15 @@ const SKILLS: &[Skill] = &[
         here: None,
         is_there: |_| true,
         run: Assistant::in_music,
+    },
+    Skill {
+        name: blanks::LISTS,
+        purpose: || t!("folders.lists"),
+        doing: || t!("tools.doing_it"),
+        inputs: lists::inputs,
+        here: None,
+        is_there: |_| true,
+        run: Assistant::in_lists,
     },
 ];
 

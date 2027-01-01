@@ -33,7 +33,7 @@ use crate::t;
 use chrono::{DateTime, Duration, Local};
 
 /// The list that is meant when none is named.
-const TO_DO: &str = "to-do";
+pub(super) const TO_DO: &str = "to-do";
 /// Someone who says nothing for this long was away.
 const AWAY: Duration = Duration::minutes(15);
 /// A file with more lines than this is no list to take over.
@@ -393,7 +393,7 @@ fn shown(todo: &Todo) -> String {
 }
 
 /// Returns these to-dos as text, one on each line.
-fn lines(items: &[Todo]) -> String {
+pub(super) fn lines(items: &[Todo]) -> String {
     items.iter().map(shown).collect::<Vec<_>>().join("\n")
 }
 
@@ -406,7 +406,7 @@ fn lines(items: &[Todo]) -> String {
 ///
 /// The exact text wins. Else all words that count in one of the two have to be
 /// in the other: "the report" is "finish the report".
-fn meant<'a>(all: &'a [Todo], said: &str) -> Option<&'a Todo> {
+pub(super) fn meant<'a>(all: &'a [Todo], said: &str) -> Option<&'a Todo> {
     let exact = all
         .iter()
         .find(|t| t.text.eq_ignore_ascii_case(said.trim()));
@@ -573,7 +573,7 @@ impl Assistant {
     }
 
     /// Marks these to-dos as done or dropped, and says so with a way back.
-    fn close(&mut self, all: Vec<Todo>, to: State) -> Reply {
+    pub(super) fn close(&mut self, all: Vec<Todo>, to: State) -> Reply {
         let what: Vec<String> = all.iter().map(|t| t.text.clone()).collect();
         let what = capital(&together(&what));
         for todo in &all {
@@ -602,7 +602,7 @@ impl Assistant {
     /// its lines become the list, and the file stays as it is. A private chat
     /// takes nothing over, and neither is a file taken that is too long or has
     /// very long lines.
-    fn list(&self, list: &str) -> Option<Vec<Todo>> {
+    pub(super) fn list(&self, list: &str) -> Option<Vec<Todo>> {
         if self.parts.todos.has_list(list) {
             return self.parts.todos.on_list(list).ok();
         }

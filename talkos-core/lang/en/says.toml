@@ -5654,6 +5654,9 @@ plans_about = "what to open, or what to remind them of"
 plans_number = "which one to cancel, from the list"
 music = "Plays, pauses and skips songs, films and shows they have."
 music_what = "a title, an artist, or \"random\""
+lists = "Their shopping list, to-do list and other lists."
+lists_list = "its name, like \"shopping\""
+lists_items = "what to add, take off or tick off"
 
 # What the AI gets back. {ask} is always the sentence below.
 ask = "Ask them. Put your best guess on a button with offer_a_button, and say they can type what they mean."
