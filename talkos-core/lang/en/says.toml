@@ -5293,8 +5293,8 @@ nothing_yet = "Nothing yet. He asks each time."
 you_said_always = "You said \"always\" to these. He runs them without a question."
 since = "since {day}"
 since_today = "since today"
-ask_again = "Ask again"
-for_all_of_them = "Ask again for all of them"
+ask_again = "Forget"
+for_all_of_them = "Forget all of them"
 
 [how_full]
 of_ubuntu = "the drive that Ubuntu is on"
