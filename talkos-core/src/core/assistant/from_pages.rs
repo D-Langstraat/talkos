@@ -1004,17 +1004,20 @@ impl Assistant {
         all
     }
 
-    /// Which page the last answer stood on, while the talk is still about it.
+    /// Which page the last answer stood on, for the line right after a look-up.
     /// "That list" is the one on it, and no mix of all that was found.
+    ///
+    /// Two lines later "it" is mostly something else, like a window, so then
+    /// nobody is told that it means what stands on the page.
     pub(super) fn the_page_from_before(&self) -> Option<String> {
-        const STILL_THE_SAME_TALK: usize = 6;
         // A page that had to make room isn't there any more.
         let reads = self.who_reads();
-        let near = self.turns.iter().rev().take(STILL_THE_SAME_TALK);
-        let shown = near
-            .filter(|turn| turn.kept.of(reads) == Stays::Whole)
-            .filter_map(|turn| turn.things.from_where.first())
-            .next()?;
+        let last = self.turns.iter().rev().find(|turn| turn.role != "user")?;
+        let was_looked_up = last.things.used.iter().any(|used| used.name == LOOK);
+        let shown = last.things.from_where.first()?;
+        if !was_looked_up || last.kept.of(reads) != Stays::Whole {
+            return None;
+        }
         let pages = &self.pages_before;
         let at = pages
             .iter()

@@ -14,6 +14,7 @@
 // ============================================================================
 
 mod chats;
+mod in_the_chat;
 mod lists;
 mod music;
 mod names;

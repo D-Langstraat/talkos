@@ -222,7 +222,7 @@ impl Assistant {
         let one_line = text.trim().lines().count() <= 1;
         let is_about_it = self.with_words || one_line;
         let files = self.pictures_in_view(1).filter(|_| is_about_it)?;
-        self.lies_here(files.clone());
+        self.lies_here(files.clone(), self.asked_so_far);
         Some(self.look_at(session, &files, text, progress))
     }
 
@@ -264,12 +264,12 @@ impl Assistant {
             _ => Vec::new(),
         };
         if !earlier.is_empty() {
-            self.lies_here(earlier.clone());
+            self.lies_here(earlier.clone(), self.asked_so_far);
             return Some(self.look_at(session, &earlier, text, progress));
         }
         match one {
             Some(one) => {
-                self.lies_here(vec![one.clone()]);
+                self.lies_here(vec![one.clone()], self.asked_so_far);
                 Some(self.look_at(session, &[one], text, progress))
             }
             // "The picture of Dorian Gray" is a book.

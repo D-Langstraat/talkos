@@ -45,6 +45,8 @@ pub(super) struct Dropped {
     /// What it says was the last thing asked about, so the next question may
     /// be about that too, without an "it".
     read: bool,
+    /// The line of theirs that it came with, counted like `asked_so_far`.
+    came_with: usize,
 }
 
 /// What to do with it.
@@ -744,7 +746,7 @@ impl Assistant {
                 self.at_hand.note(path);
             }
             self.at_hand.is_new();
-            self.lies_here(found);
+            self.lies_here(found, self.asked_so_far + 1);
         }
         let reply = self.with_ways_to_save(reply);
         session.choices = reply.choices.clone();
@@ -753,13 +755,15 @@ impl Assistant {
         reply
     }
 
-    /// From here on "it" is this.
-    pub(super) fn lies_here(&mut self, files: Vec<PathBuf>) {
+    /// From here on "it" is this. `came_with` is the line of theirs that it
+    /// belongs to: the one that is answered now, or the next one.
+    pub(super) fn lies_here(&mut self, files: Vec<PathBuf>, came_with: usize) {
         self.dropped = Some(Dropped {
             places: vec![files],
             since: Instant::now(),
             asks: 0,
             read: false,
+            came_with,
         });
     }
 
@@ -772,11 +776,17 @@ impl Assistant {
             return String::new();
         };
         let all: Vec<String> = files.iter().map(|one| paths::friendly(one)).collect();
-        let files_are = all.join(", ");
-        // Whoever sees the picture is asked about what is on it.
+        let is_new = fresh.is_some_and(|one| one.came_with >= self.asked_so_far);
+        // Whoever sees the picture is asked about what is on it. That holds for
+        // the line it came with. Later "it" is mostly something else, like the
+        // window that was opened last, and only the place stays good to know.
         match self.brain.can_see() && files.iter().all(|one| is_a_picture(one)) {
-            true => t!("tools.lies_here_and_is_seen", files = files_are),
-            false => t!("tools.lies_here", files = files_are),
+            true if is_new => t!("tools.lies_here_and_is_seen", files = all.join(", ")),
+            true => all
+                .iter()
+                .map(|file| t!("tools.lay_here", file = file))
+                .collect(),
+            false => t!("tools.lies_here", files = all.join(", ")),
         }
     }
 

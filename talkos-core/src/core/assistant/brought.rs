@@ -53,7 +53,7 @@ impl Assistant {
             self.at_hand.note(path);
         }
         self.at_hand.is_new();
-        self.lies_here(found);
+        self.lies_here(found, self.asked_so_far + 1);
         self.with_words = true;
         let reply = self.handle(session, text, progress);
         self.with_words = false;
