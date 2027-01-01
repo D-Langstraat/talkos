@@ -56,6 +56,7 @@ use crate::core::calc::typed::{self, Wanted};
 use crate::core::desktop::preferences;
 use crate::core::exec::consent::Asking;
 use crate::core::exec::journal::redact;
+use crate::core::exec::known_names::with_its_spaces;
 use crate::core::exec::lock;
 use crate::core::exec::runner::stopping;
 use crate::core::paths;
@@ -986,6 +987,7 @@ impl Assistant {
     fn make_a_file(&mut self, session: &mut Session, input: &Value) -> Ran {
         self.they_only_asked()?;
         let (name, folder) = (text_in(input, "name")?, path_in(input, "folder")?);
+        let folder = with_its_spaces(&folder, &self.parts.home);
         if make::is_no_name(&name) || name.contains('/') {
             return Err(t!("tools.no_file_name").to_string());
         }
@@ -1049,7 +1051,8 @@ impl Assistant {
     /// checks, a copy of the old one, and a way back.
     fn change_a_file(&mut self, session: &mut Session, input: &Value) -> Ran {
         self.they_only_asked()?;
-        let path = paths::expand_home(&path_in(input, "path")?);
+        let path = with_its_spaces(&path_in(input, "path")?, &self.parts.home);
+        let path = paths::expand_home(&path);
         let path = match path.is_absolute() {
             true => path,
             false => self.parts.home.join(path),

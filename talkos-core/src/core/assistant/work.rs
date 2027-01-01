@@ -763,7 +763,7 @@ impl Assistant {
         command: &str,
         progress: OnProgress,
     ) -> Step {
-        let command = known_names::filled_in(command, &self.parts.home);
+        let command = self.with_real_names(session, command);
         let say = whole_sentence(say);
         let mut plan = Plan::new(say.clone(), vec![command.clone()]);
         plan.by_a_model = true;
@@ -1003,7 +1003,7 @@ impl Assistant {
         command: &str,
         progress: OnProgress,
     ) -> Result<Result<String, String>, Box<Reply>> {
-        let command = &known_names::filled_in(command, &self.parts.home);
+        let command = &self.with_real_names(session, command);
         if let Some(file) = self.shows_a_secret(session, command) {
             return Ok(Err(stays_with_them(&file)));
         }
@@ -1019,6 +1019,14 @@ impl Assistant {
             true => Ok(came),
             false => Err(came),
         })
+    }
+
+    /// Returns the command with the names of files as they are on the disk, before
+    /// anything judges it: `$HOME` filled in, and a space for "%20" where the
+    /// file has one.
+    fn with_real_names(&self, session: &Session, command: &str) -> String {
+        let command = known_names::filled_in(command, &self.parts.home);
+        known_names::with_spaces_in_names(&command, &self.cwd(session))
     }
 
     /// The file with a password in it that a command would print. What isn't

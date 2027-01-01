@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use super::engine::{looks_secret, Assistant, Session};
 use super::pictures::{self, WIDE_THERE};
 use crate::core::exec::journal::redact;
+use crate::core::exec::known_names::with_its_spaces;
 use crate::core::exec::plan::quote;
 use crate::core::paths;
 use crate::t;
@@ -286,7 +287,8 @@ impl Assistant {
     /// A path that is not in the folder of this chat is looked for in the home
     /// folder. `Err` says why not: a closed folder, a secret, or no real file.
     pub(super) fn may_look_into(&self, session: &Session, path: &str) -> Result<PathBuf, String> {
-        let path = paths::expand_home(path);
+        let path = with_its_spaces(path, &self.cwd(session));
+        let path = paths::expand_home(&path);
         let here = self.cwd(session).join(&path);
         let path = match path.is_absolute() || here.exists() {
             true => here,
