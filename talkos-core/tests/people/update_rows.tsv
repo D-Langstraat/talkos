@@ -1,0 +1,41 @@
+all=away	take care of my computer when I'm away
+all=ask	ask me before you update my computer by yourself
+all=never	stop updating my computer by yourself
+system=away	update TalkOS when I'm away
+system=ask	ask me before you update TalkOS by yourself
+system=never	don't touch TalkOS
+system=never	stop updating TalkOS by yourself
+snaps=away	update my snaps when I'm away
+snaps=ask	ask me before you update my snaps by yourself
+snaps=never	never update my snaps
+snaps=never	don't touch my snap apps
+snaps=themselves	let the snaps update themselves
+only snaps=away	only update my snaps automatically
+flatpaks=away	update my flatpaks when I'm away
+flatpaks=ask	ask me before you update my flatpaks by yourself
+flatpaks=never	never update my flatpaks
+clean=away	clean up after updates when I'm away
+clean=ask	ask me before you clean up after updates
+clean=never	never clean up after updates
+firmware=ask	ask me about firmware updates
+firmware=never	never update the firmware
+all but snaps=away	update everything automatically except my snaps
+now:snaps	update only my snaps
+now:snaps	update my snaps
+now:flatpaks	update my flatpaks
+now:firmware	update the firmware
+what	what would be updated?
+what	what would you update
+away:10	away means 10 minutes
+away:45	away means after 45 minutes
+away:20	wait 20 minutes before you update anything
+away:60	only update when I've been gone for an hour
+how	do you update my snaps?
+no	install spotify as a snap
+no	snap this window to the left
+no	update everything
+no	clean up my downloads
+no	set a timer for 10 minutes
+no	tell me when 10 minutes are over
+no	remind me to update the firmware on my camera
+no	what did you do while I was away

@@ -2,40 +2,40 @@
 // File: talkos-core/src/core/semantic_search/history_discovery.rs
 // Module: History Discovery
 // ----------------------------------------------------------------------------
-// PURPOSE (ST-0803)
+// PURPOSE
 // --------
-// Discovers the single history file (.talkos/history/shell.jsonl) from
-// the repo root.
+// Knows where the one file with the command history is, and whether it is
+// there (ST-0803). core/capture writes the file, history_indexer.rs reads it.
 //
-// Features:
-//   - Single-file discovery (not directory scan)
-//   - Repo-root-relative path resolution
+//   - It is always this one file. No folder is searched.
+//   - It has two names. The real path lies in the data folder of TalkOS. The
+//     short one (.talkos/history/shell.jsonl) is only a label for the index:
+//     it goes into the chunk ids and is shown with a result.
 // ============================================================================
 
-use crate::core::fs::repo_root::repo_root;
+use crate::core::stores;
 use std::path::PathBuf;
 
-/// Canonical repo-relative path to history file
+/// The name of the history file in the index. It is not where the file lies.
 const HISTORY_PATH_REL: &str = ".talkos/history/shell.jsonl";
 
 /// Returns the absolute path to the history file.
 ///
-/// Path is always derived from repo_root() (never CWD-based).
+/// It lives with the rest of the user's data, wherever TalkOS was started.
 pub fn history_path_abs() -> PathBuf {
-    repo_root().join(HISTORY_PATH_REL)
+    stores::at("history").join("shell.jsonl")
 }
 
-/// Returns the canonical repo-relative path to the history file.
-///
-/// Returns HISTORY_PATH_REL exactly.
+/// Returns the name under which the history file stands in the index. It is
+/// the same on every computer, so the chunk ids do not depend on the folder.
 pub fn history_path_rel() -> &'static str {
     HISTORY_PATH_REL
 }
 
-/// Checks if the history file exists and is a regular file.
-///
-/// Returns true only if file exists and is a regular file.
+/// Returns true if the history file exists and is a regular file.
 pub fn history_exists() -> bool {
     let path = history_path_abs();
     path.exists() && path.is_file()
 }
+
+// END OF FILE

@@ -1,0 +1,87 @@
+# Many topics, and what kind of thing is wanted about each: a look at how it
+# is, an answer in words (advice, or what it means), or something done. The
+# topic alone never says which.
+
+check	-	is there a firewall running here	LOOK
+advice	-	how strict should a firewall be on a laptop i take to cafes	TALK
+explain	-	what does a firewall do anyway	TALK
+do	-	switch the firewall on for me	DO
+undo	-	turn the firewall off again	DO
+check	-	is this disk encrypted	LOOK
+advice	-	is it worth encrypting a computer that never leaves the house	TALK
+explain	-	explain how disk encryption works	TALK
+check	-	how much swap do i have	LOOK
+advice	-	how much swap would you recommend with 16 gigs of memory	TALK
+explain	-	what is swap for	TALK
+do	-	add 4 gb of swap	DO
+check	-	is the ssh server running	LOOK
+advice	-	what are good settings for an ssh server	TALK
+explain	-	what is ssh in simple words	TALK
+do	-	can we start the ssh server	DO
+undo	-	stop the ssh server and keep it off	DO
+check	-	how hot is the processor right now	LOOK
+advice	-	what temperature is healthy for a processor	TALK
+explain	-	why do computers get hot	TALK
+check	-	how much battery is left	LOOK
+advice	-	should i keep my laptop plugged in all the time	TALK
+explain	-	why does a battery get weaker over the years	TALK
+check	-	which browser opens my links	LOOK
+advice	-	which browser is best for privacy	TALK
+explain	-	what is a browser cookie	TALK
+do	-	make firefox my default browser	DO
+check	-	which programs start when i log in	LOOK
+advice	-	which programs should start with the computer and which not	TALK
+do	-	start thunderbird when i log in	DO
+undo	-	don't start thunderbird at login any more	DO
+check	-	who else has an account on this computer	LOOK
+advice	-	should my kids have their own account	TALK
+explain	-	what is an admin account	TALK
+do	-	make an account for my sister lena	DO
+undo	-	remove the guest account	DO
+check	-	which graphics driver is in use	LOOK
+advice	-	which graphics driver should i pick for games	TALK
+explain	-	what does a graphics driver do	TALK
+do	-	install the recommended graphics driver	DO
+check	-	is a printer connected	LOOK
+advice	-	what should i look for in a home printer	TALK
+explain	-	how does a laser printer work	TALK
+undo	-	cancel everything the printer still has to print	DO
+check	-	is bluetooth on	LOOK
+advice	-	is it safe to leave bluetooth on all day	TALK
+explain	-	how far does bluetooth reach	TALK
+do	-	could you switch bluetooth on	DO
+undo	-	bluetooth off again please	DO
+check	-	is the night light on at the moment	LOOK
+advice	-	what is a good night light temperature for reading	TALK
+explain	-	does blue light really keep people awake	TALK
+do	-	can we have the night light on	DO
+undo	-	no more night light	DO
+check	-	which keyboard layout is set	LOOK
+advice	-	which keyboard layout is best for typing german and english	TALK
+explain	-	why are the letters on a keyboard in this order	TALK
+do	-	add a french keyboard layout	DO
+check	-	what time zone is this computer set to	LOOK
+advice	-	which time zone should i use for calls with people in india	TALK
+explain	-	why do time zones exist	TALK
+do	-	change the time zone to lisbon	DO
+check	-	are there updates waiting	LOOK
+advice	-	how often should i install updates	TALK
+explain	-	why do updates need a restart	TALK
+do	-	hold back updates for a week	DO
+check	-	what kernel is this	LOOK
+advice	-	should i use the newest kernel or the one that comes with it	TALK
+explain	-	what is a kernel	TALK
+undo	-	get rid of the old kernels	DO
+check	-	what is this computer called	LOOK
+advice	-	what would be a good name for a computer	TALK
+do	-	rename this computer to maple	DO
+check	-	is a webcam connected	LOOK
+advice	-	should i cover my webcam	TALK
+explain	-	how does a webcam work	TALK
+do	-	block the webcam	DO
+undo	-	let programs use the webcam again	DO
+check	-	which dns server do i use	LOOK
+advice	-	which dns server would you recommend for a family	TALK
+explain	-	what does dns mean	TALK
+do	-	use 9.9.9.9 as my dns server	DO
+undo	-	go back to the usual dns server	DO

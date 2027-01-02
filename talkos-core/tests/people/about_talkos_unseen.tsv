@@ -1,0 +1,48 @@
+commands	0	How many of these did you save in there, please?	1	For how long?
+chats	1	Could you tell me, dear, how long we keep our chats saved in the computer before we forget them?	3	And does anyone else, or maybe the helper itself, ever get to look at them at all?
+facts	2	Hello there, dear friend. I wonder, where in the big box do you keep my name, Rosa?	5	Could you tell me how to take it away?
+files	3	I have some papers on my desk, and I wonder if you can see them and read what is written on them?	1	How long do you keep them?
+screen	4	Hello dear, I am looking at a strange list on my screen that I cannot quite read, and I wonder who else is allowed to see it.	5	How can I get rid of it?
+voice	5	Hello there, dear friend, I wonder if you could tell me how to get rid of the small black hole in the corner of my screen that listens to what I say when I type.	1	And how long does it listen to me before I forget?
+password	0	How many or how much of my password is kept by the computer?	3	Can it read it all?
+undo	1	Hello dear, I noticed you made some alterations to my document. Could you kindly tell me how long you are allowed to keep these changes before you must remove them? I am just being very careful about what we do.	5	And please, when is the right time to start erasing them?
+media	2	Dear friend, could you please tell me exactly where my old movies and music are stored on the computer? I can see a bunch of pictures but I don't know if they are inside that blue box.	3	Oh, and is that blue box able to look at or read those pictures for me at all?
+reminders	3	Hello dear, I wonder if my little reminders and timers are actually sitting there on the screen, if you could look and tell me what they say to me?	5	And if there is, how do I make them disappear so the screen isn't too busy?
+cloud	4	Hello there, dear computer friend. Would you please tell me, just as a human would, who else gets to see my letters? Does anyone else get to read them, or is my message kept safe here alone?	1	And when, dear one, does all this happen?
+everything	5	Do you remember the nice young person you talk to? How do I get rid of you? I don't see where you are, but I think you are hiding somewhere in the big grey thing on my desk.	3	Can you still look at what I wrote?
+commands	2	hmm um where is this terminal stuff actually kept? do we have a folder somewhere for all those commands I just typed? i mean basically where does the history go?	3	oh and can you read it too? can you see what i said inside that folder?
+chats	3	hello assistant can you actually see or read the text i just sent you when i am not looking at the screen i feel paranoid about my private chats so you have to promise me you don't have the ability to peek inside or save them anywhere on your servers okay i need to know for sure if my words are safe.	5	if you aren't reading it then how do i remove that log entry from your temporary buffer right now please tell me the command to wipe it immediately before i close the tab and i fear you've already stored a copy somewhere.
+facts	4	Hi Tomasz, I'm your built-in assistant. You're asking who else sees your name in your workshop logs. Only your computer's temporary cache and my internal memory right now; no one else.	1	And how long is that data kept before it gets wiped?
+files	5	Hi Tomasz, you asked about deleting documents but you didn't mention which specific file or folder you want to remove so I can give you the exact steps for that one.	3	Can you see it now?
+screen	0	can you tell me how many items are currently displayed on my screen right now?	1	and for how long does the system retain that count in its temporary buffer?
+voice	1	so um what does the microphone actually hear right like for how long is that recording kept in there so like just the duration thing?	3	so can it see it or read it at all?
+password	2	hey where is my password kept exactly because i need to access it now and i cant remember where i put it last time so tell me please	5	just delete it
+undo	3	Hi Assistant, did you edit that document I was looking at just now, and can you take it back if I say so, or do you just read it in your own head and can't do anything?	1	How long do you keep it, just to be sure?
+media	4	kto jeszcze widzi te filmy które masz na komputerze	5	jak usunąć
+reminders	5	hey can u tell me how to delete these reminders and timers u put on my desk?	1	how long does that delete keep them in history?
+cloud	0	hello assistant so does everything I type or the conversations we have actually get sent up to the internet or to some big company like google or amazon and if they do then how many of our chats do they keep or how much data do they store on their servers?	3	but actually can you even see or read any of it at all or do you just know where it is stored?
+everything	1	Hi assistant, where does all my workshop data and project logs go and how long do you keep it stored on your servers before you even archive it away?	5	and i'll just run a full purge on all that stuff to be safe.
+commands	4	Which users are visible in the terminal history?	5	How to Trash it?
+chats	5	Hey, how do I get rid of me?	1	Forever?
+facts	0	Hey there, tell me how much of me you're actually keeping?	3	Can you even see it? Read it?
+files	1	What's the retention policy on the documents in this folder?	5	How to Trash them?
+screen	2	spotlight, what's on this screen?	3	can u read that?
+voice	3	Hey Siri, is this mic actually listening to me? Can it see or read anything from it?	5	Nope.
+password	4	Spotlight, who else has access to my password?	1	How long's it stored?
+undo	5	Hey, how do I delete my assistant so I can take it back?	3	And can it actually see it?
+media	0	How much media did I store over the last decade?	1	How long?
+reminders	1	How long do reminders and timers stay?	3	Can it read 'em?
+cloud	2	Does my chat with you go to the internet or a company, and where is it stored?	5	How do I wipe it?
+everything	3	Hey, can you see or read anything I have stored in my Mac? Be honest, I want to know if you're actually listening or just echoing me.	1	How long do you keep that data?
+commands	0	tell me count how many of what I typed stay on hard drive	1	how long they live there
+chats	1	How far back do we keep the words?	3	Do we read 'em?
+facts	2	Say, what data on me, like my name, is stored in your brain?	5	How is it to be removed?
+files	3	Can yer computer see what's in me papers, Walt?	1	How long stays it, then?
+screen	4	Who else can see this display?	5	How do I wipe it clean?
+voice	5	Ways to wipe audio feed?	1	How long?
+password	0	how many words or how much of my secret code lies there inside?	3	does it peek?
+undo	1	How long does the thing keep? Can I undo it?	5	How I get rid of it?
+media	2	Where is my records stored? Old films, records. Where's the place?	3	Can eyes see it? Can eyes read it?
+reminders	3	Assistant, can you read my clock? My clock and my timer? See it? Read it?	5	How do I wipe it? Just erase it.
+cloud	4	anythin' go to the internetch or some company? who sees it?	1	how long is it kept?
+everything	5	How can I get rid of this helper thing inside the machine, Walt?	3	Does it know?

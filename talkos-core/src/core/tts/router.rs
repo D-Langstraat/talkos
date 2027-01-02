@@ -1,48 +1,35 @@
 // ============================================================================
 // File: talkos-core/src/core/tts/router.rs
-// Module: Voice Router (TTS Backend Selection + Fallback)
+// Module: Voice Router
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
-// Smart TTS router that selects between Local (Piper) and Cloud (OpenAI)
-// backends based on configuration, availability, and privacy settings.
+// Chooses between the voice on this computer (Piper) and the one in the
+// cloud (OpenAI), by the settings of the user.
 //
-// Key Features:
-//   - Automatic backend selection (Local/Cloud/Auto modes)
-//   - Privacy enforcement (never-send-to-cloud override)
-//   - Graceful fallback (Cloud error -> Local + user notice)
-//   - Transparent interface (implements TtsBackend trait)
-//
-// Architecture:
-//   VoiceRouter wraps both backends and delegates speak() calls to the
-//   appropriate one based on VoiceConfig settings and runtime conditions.
-//
-// Usage:
-//   let router = VoiceRouter::new(config, local_backend, cloud_backend);
-//   router.initialize()?;
-//   router.speak("Hello!")?;  // Automatically routes to correct backend
+//   - Looks like one voice: it implements TtsBackend itself, so the older
+//     shell does not have to know which voice speaks.
+//   - Privacy goes first: when nothing may go to the cloud, the local voice
+//     is used, whatever else is set.
+//   - It does not fall silent: if the cloud voice fails, a warning is
+//     printed and the local voice says the text.
+//   - Settings: they come from VoiceConfig, which reads them from the
+//     environment. TALKOS_VOICE_MODE is "local", "cloud" or "auto".
+//     TALKOS_PRIVACY_NEVER_SEND_TO_CLOUD=1 forbids the cloud.
 // ============================================================================
 
-use std::sync::{Arc, Mutex};
 use super::{TtsBackend, TtsError};
 use crate::config::VoiceConfig;
+use std::sync::{Arc, Mutex};
 
-// ----------------------------------------------------------------------------
-// VoiceRouter
-// ----------------------------------------------------------------------------
-/// Smart TTS router that selects between local and cloud backends.
+// ============================================================================
+// Initialization
+// ============================================================================
+
+/// The two voices and the settings that choose between them.
 ///
-/// The router maintains two backends (local and cloud) and selects between
-/// them based on VoiceConfig settings. It handles:
-///   - Mode selection (local/cloud/auto)
-///   - Privacy enforcement (never-send-to-cloud)
-///   - Graceful fallback (cloud failure -> local)
-///   - Transparent operation (looks like a single TtsBackend)
-///
-/// Fallback behavior:
-///   - Cloud error -> automatically uses Local
-///   - Prints warning to stderr so user knows what happened
-///   - Does NOT crash or fail the speak() call
+/// `dyn TtsBackend` stands for any type with that trait, so the router works
+/// with every pair of voices. The cloud one is None when there is no key.
 pub struct VoiceRouter {
     config: VoiceConfig,
     local_backend: Arc<dyn TtsBackend>,
@@ -51,24 +38,15 @@ pub struct VoiceRouter {
 }
 
 impl VoiceRouter {
-    /// Create a new voice router with config and backends.
+    // ============================================================================
+    // Public API: Making a Router
+    // ============================================================================
+
+    /// Returns a router with these settings and voices.
     ///
-    /// Args:
-    ///   config - VoiceConfig loaded from environment
-    ///   local_backend - Local TTS (Piper), always available
-    ///   cloud_backend - Cloud TTS (OpenAI), optional if API key missing
-    ///
-    /// Example:
-    /// ```
-    /// let config = VoiceConfig::from_env();
-    /// let local = Arc::new(PiperTtsBackend::new(...));
-    /// let cloud = if config.is_cloud_available() {
-    ///     Some(Arc::new(OpenAiTtsBackend::new(...)) as Arc<dyn TtsBackend>)
-    /// } else {
-    ///     None
-    /// };
-    /// let router = VoiceRouter::new(config, local, cloud);
-    /// ```
+    /// `local_backend` has to be there, because everything else falls back to it.
+    /// `cloud_backend` is None if it can not be used. Nothing is started before
+    /// `initialize`.
     pub fn new(
         config: VoiceConfig,
         local_backend: Arc<dyn TtsBackend>,
@@ -82,18 +60,16 @@ impl VoiceRouter {
         }
     }
 
-    /// Get the backend to use for this request based on config.
+    // ============================================================================
+    // Internal Helpers
+    // ============================================================================
+
+    /// Returns the voice for the next text, or None if the cloud one is wanted and
+    /// not there.
     ///
-    /// Decision logic:
-    ///   1. Check privacy setting -> always Local if never-send-to-cloud
-    ///   2. Check mode setting:
-    ///      - Local -> always Local
-    ///      - Cloud -> Cloud (returns None if unavailable)
-    ///      - Auto -> Cloud if available, else Local
-    ///
-    /// Returns:
-    ///   Some(backend) - Use this backend
-    ///   None - Cloud requested but unavailable
+    /// The privacy setting is asked first, then the mode: "local" gives the local
+    /// voice, "cloud" the cloud one, and "auto" the cloud one if there is a key
+    /// for it.
     fn select_backend(&self) -> Option<Arc<dyn TtsBackend>> {
         // Privacy override: always use local
         if self.config.privacy_never_send_to_cloud {
@@ -115,13 +91,10 @@ impl VoiceRouter {
         }
     }
 
-    /// Attempt to speak using cloud, fall back to local on error.
+    /// Speaks with the cloud voice, and with the local one if that fails.
     ///
-    /// This method implements the fallback strategy:
-    ///   1. Try cloud backend
-    ///   2. If error, print warning to stderr
-    ///   3. Fall back to local backend
-    ///   4. Return local result
+    /// The reason for a failure is printed. Returns what the local voice returns,
+    /// or Ok if the cloud voice did it.
     fn speak_with_fallback(&self, text: &str) -> Result<(), TtsError> {
         if let Some(ref cloud_backend) = self.cloud_backend {
             // Try cloud first
@@ -149,7 +122,13 @@ impl VoiceRouter {
     }
 }
 
+// ============================================================================
+// Public API: The TtsBackend Trait
+// ============================================================================
+
 impl TtsBackend for VoiceRouter {
+    /// Starts the local voice, and the cloud one if there is one. Only a local
+    /// voice that does not start is an error.
     fn initialize(&self) -> Result<(), TtsError> {
         // Initialize local backend (always required)
         self.local_backend.initialize()?;
@@ -171,6 +150,11 @@ impl TtsBackend for VoiceRouter {
         Ok(())
     }
 
+    /// Speaks the text with the voice that the settings choose, and returns
+    /// when it is over.
+    ///
+    /// An empty text is no error and says nothing. Returns NotInitialized
+    /// before `initialize`, or the error of the voice that spoke last.
     fn speak(&self, text: &str) -> Result<(), TtsError> {
         // Ensure router is initialized
         if !self.is_initialized() {
@@ -208,12 +192,14 @@ impl TtsBackend for VoiceRouter {
         }
     }
 
+    /// Returns true after `initialize` worked.
     fn is_initialized(&self) -> bool {
         *self.initialized.lock().unwrap()
     }
 
+    /// Returns a name that tells whether the cloud voice is used.
     fn name(&self) -> &str {
-        // Return name based on what we're actually using
+        // The name says what is tried first, not which voice spoke last
         if self.config.should_use_cloud() && self.cloud_backend.is_some() {
             "VoiceRouter(Cloud->Local)"
         } else {
@@ -222,80 +208,4 @@ impl TtsBackend for VoiceRouter {
     }
 }
 
-// ============================================================================
-// USAGE EXAMPLES
-// ============================================================================
-//
-// Basic setup (Auto mode):
-// ```
-// use talkos_core::config::VoiceConfig;
-// use talkos_core::core::tts::{PiperTtsBackend, OpenAiTtsBackend, VoiceRouter};
-//
-// let config = VoiceConfig::from_env();
-//
-// // Local backend (always available)
-// let piper = Arc::new(PiperTtsBackend::new(
-//     "models/piper/piper",  // or "models/piper/piper.exe" on Windows
-//     "models/piper/en_US-lessac-low.onnx"
-// ));
-//
-// // Cloud backend (conditional)
-// let openai = if let Some(api_key) = &config.openai_api_key {
-//     Some(Arc::new(OpenAiTtsBackend::new(
-//         api_key.clone(),
-//         config.openai_model.clone(),
-//         config.openai_voice.clone(),
-//         config.openai_speed,
-//     )) as Arc<dyn TtsBackend>)
-// } else {
-//     None
-// };
-//
-// // Router (smart selection)
-// let tts = VoiceRouter::new(config, piper, openai);
-// tts.initialize()?;
-//
-// // Use it like any TTS backend
-// tts.speak("Hello!")?;  // Routes to cloud or local based on config
-// ```
-//
-// Force local mode:
-// ```
-// // Set env: TALKOS_VOICE_MODE=local
-// let config = VoiceConfig::from_env();
-// let router = VoiceRouter::new(config, local, cloud);
-// router.speak("This uses Piper")?;
-// ```
-//
-// Force cloud mode:
-// ```
-// // Set env: TALKOS_VOICE_MODE=cloud
-// // Set env: OPENAI_API_KEY=sk-...
-// let config = VoiceConfig::from_env();
-// let router = VoiceRouter::new(config, local, cloud);
-// router.speak("This uses OpenAI")?;
-// ```
-//
-// Auto mode with fallback:
-// ```
-// // Set env: TALKOS_VOICE_MODE=auto
-// // Set env: OPENAI_API_KEY=sk-...
-// let config = VoiceConfig::from_env();
-// let router = VoiceRouter::new(config, local, cloud);
-//
-// // If cloud is available and working: uses OpenAI
-// // If cloud errors: automatically falls back to Piper
-// router.speak("Automatic selection")?;
-// ```
-//
-// Privacy mode:
-// ```
-// // Set env: TALKOS_PRIVACY_NEVER_SEND_TO_CLOUD=1
-// let config = VoiceConfig::from_env();
-// let router = VoiceRouter::new(config, local, cloud);
-// router.speak("Always uses Piper, never cloud")?;
-// ```
-//
-// ============================================================================
 // END OF FILE
-// ============================================================================

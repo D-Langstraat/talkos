@@ -1,0 +1,22 @@
+# ============================================================================
+# File: packaging/image/files/etc/xdg/autostart/talkos-first-login.desktop
+# Module: First Login on the Stick (autostart entry)
+# ----------------------------------------------------------------------------
+# PURPOSE
+# --------
+# Sets TalkOS up once, at the first login on a system started from the stick.
+#
+#   - Files in /etc/xdg/autostart are started by the desktop at each login.
+#   - The mark "talkos-ready" in the user's own state folder says that it is
+#     done. It is only made when the setup went well, so a failed setup is
+#     tried again at the next login.
+#   - Only the stick image has this file. The normal package does not.
+# ============================================================================
+
+[Desktop Entry]
+Type=Application
+Name=TalkOS first login
+Exec=sh -c 'mark="$HOME/.local/state/talkos-ready"; [ -e "$mark" ] || { talkos --setup --minimal && mkdir -p "$HOME/.local/state" && touch "$mark"; }'
+NoDisplay=true
+
+# END OF FILE

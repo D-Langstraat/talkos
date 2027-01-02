@@ -1,0 +1,34 @@
+# ============================================================================
+# File: packaging/talkosd.service
+# Module: The TalkOS Service (user service)
+# ----------------------------------------------------------------------------
+# PURPOSE
+# --------
+# Starts the service that does the work, once for every person who signs in to
+# the desktop. The window and the "talkos" command talk to it.
+#
+#   - It runs with the rights of that person, not as root.
+#   - PartOf and After tie it to the desktop: it starts after the desktop and
+#     ends with it.
+# ============================================================================
+
+[Unit]
+Description=TalkOS, the assistant built into this computer
+Documentation=https://github.com/D-Langstraat/talkos
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+# The login screen is an account of its own, with nobody there to help yet.
+ExecCondition=/bin/sh -c 'case "$HOME" in /run/*|/var/*) exit 1 ;; esac'
+ExecStart=/usr/bin/talkosd
+# Reminders, backups and updates count on it, whatever ended it.
+Restart=always
+RestartSec=2
+# Applications TalkOS opens are the user's; a restart must not close them.
+KillMode=process
+
+[Install]
+WantedBy=graphical-session.target
+
+# END OF FILE

@@ -1,0 +1,22 @@
+[Desktop Entry]
+Type=Application
+Name=TalkOS
+GenericName=Say what you want
+Comment=Open things, find files, run commands and explain errors in plain words
+Exec=talkos-overlay %U
+Icon=talkos
+Terminal=false
+Categories=Utility;
+Keywords=paco;ask;terminal;help;search;
+MimeType=application/octet-stream;application/vnd.debian.binary-package;
+StartupWMClass=talkos-overlay
+Actions=restart;
+X-TalkOS-PasteAndPrompt=Paste and prompt
+X-TalkOS-Prompt=What should Paco do with it?
+X-TalkOS-JustAsk=What should Paco do?
+X-TalkOS-PasteAndRun=Paste and run
+X-TalkOS-Paste=Paste
+
+[Desktop Action restart]
+Name=Restart
+Exec=talkos-overlay --restart

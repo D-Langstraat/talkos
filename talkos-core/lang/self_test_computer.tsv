@@ -1,0 +1,19 @@
+# The made-up computer of the self test: a piece of the command that asks, a tab
+# and what comes out, with \n for a new line. Or "app", its id, name and kind.
+clock-format	'12h'
+PRETTY_NAME	PRETTY_NAME="Ubuntu 26.04 LTS"\nLinux 7.0.0 x86_64
+uptime -p	2026-12-28 08:10:00\nup 1 day, 2 hours
+lscpu	Model name: Quad-Core Processor\nCPU(s): 8\nCore(s) per socket: 4
+free -h	       total  used  free  available\nMem:   15Gi   6.1Gi  2.0Gi  9.0Gi\nSwap:  4.0Gi  0B  4.0Gi
+ps -eo comm	COMMAND %CPU %MEM\nfirefox 6.0 9.1\ngnome-shell 2.1 3.0
+lsblk -o NAME	NAME SIZE TYPE FSTYPE MOUNTPOINTS\nsda 477G disk\nsda2 476G part ext4 /\nMounted Size Avail Use%\n/ 468G 290G 35%
+ip -brief address	wlan0 UP 192.168.1.20/24\ndefault via 192.168.1.1
+python3 --version	Python 3.14.0\nv5.40.1\ngit version 2.51.0
+/proc/loadavg	0.4\n8\n9000
+app	firefox	Firefox	WebBrowser
+app	org.gnome.Nautilus	Files	FileManager
+app	org.gnome.Terminal	Terminal	TerminalEmulator
+app	org.gnome.TextEditor	Text Editor	TextEditor
+app	org.gnome.Calculator	Calculator	Calculator
+app	libreoffice-writer	LibreOffice Writer	WordProcessor
+app	libreoffice-calc	LibreOffice Calc	Spreadsheet

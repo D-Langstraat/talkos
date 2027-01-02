@@ -1,21 +1,16 @@
 // ============================================================================
 // File: talkos-core/src/core/skills/builtin/mod.rs
-// Module: Built-in Skills Root (v3.2)
+// Module: Built-in Skills Root
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
-// Central index for all built-in TalkOS skills.
+// Lists all files with built-in skills. The shell registers them when it
+// starts; weather is also used by the assistant itself.
 //
-// Rules:
-//   1. Each skill lives in its own file in this directory.
-//   2. Each file defines a SkillBackend implementation.
-//   3. This module ONLY exposes submodules; it performs no logic.
-//   4. When adding or removing a built-in skill, update this file.
-//
-// This version reflects the current TalkOS layout:
-//   - help.rs lists all available skills
-//   - math_eval.rs has been removed (merged into system_calc.rs)
-//   - time_now.rs has been removed
+//   - Every skill has its own file here with one type that implements
+//     SkillBackend.
+//   - This file only names the modules and does nothing itself.
+//   - Whoever adds or removes a skill has to change this list.
 // ============================================================================
 
 // Core debugging and utility skills
@@ -24,16 +19,14 @@ pub mod open_app;
 pub mod sys_info;
 
 // System capability skills
-pub mod system_time;
-pub mod system_list_dir;
-pub mod system_calc;
-pub mod system_memory_dump;
-pub mod system_weather;
 pub mod help;
+pub mod system_calc;
+pub mod system_list_dir;
+pub mod system_memory_dump;
+pub mod system_time;
+pub mod system_weather;
 
 // User-oriented or extended builtin skills
 pub mod uuid;
 
-// ============================================================================
 // END OF FILE
-// ============================================================================

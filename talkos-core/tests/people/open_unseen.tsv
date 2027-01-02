@@ -1,0 +1,40 @@
+open firefox and go to wikipedia	firefox wikipedia.org
+open wikipedia in a private firefox window	firefox --private-window wikipedia.org
+start chrome incognito with youtube	google-chrome --incognito youtube.com
+i want netflix in chrome	google-chrome netflix.com
+pull up reddit in icognito	firefox --private-window reddit.com
+firefox private window ebay	firefox --private-window ebay.com
+open chrome on the left with gmail	google-chrome mail.google.com LEFT
+can you open the browser full screen at bbc.com	firefox bbc.com FULL
+launch firefox in a new window to etsy	firefox --new-window etsy.com
+open firefox to sourdough starter ratio	firefox duckduckgo.com sourdough
+open a private browser window to example.org/health	firefox --private-window example.org/health
+open firefox incognito and search for divorce lawyers	firefox --private-window lawyers
+use chrome to look up train times	google-chrome train
+open garden.odt with writer	libreoffice Garden.odt
+open my notes in the text editor	gnome-text-editor notes.txt
+open birthday video in vlc	vlc birthday.mp4
+open vlc full screen with birthday.mp4	vlc birthday.mp4 FULL
+fire up gimp with logo.png please	gimp logo.png
+open the pictures folder in files on the right	nautilus Pictures RIGHT
+open files at downloads	nautilus Downloads
+open firefox in privat mode on amazon	firefox --private-window amazon.com
+open crome incognito at duckduckgo.com	google-chrome --incognito duckduckgo.com
+open youtbe in firefox	firefox youtube.com
+hey could you open github in a private tab	firefox --private-window github.com
+bring up hacker news in chrome in a new window	google-chrome --new-window news.ycombinator.com
+open firefox maximized on the weather in oslo	firefox oslo FULL
+put on chrome in private browsing with imdb	google-chrome --incognito imdb.com
+go to craigslist in firefox inprivate	firefox --private-window craigslist.org
+open logo.png in firefox	firefox logo.png
+open the text editor on the right side with shopping list	gnome-text-editor shopping RIGHT
+open libreoffice writer with garden	libreoffice Garden.odt
+incognito window to paypal	firefox --private-window paypal.com
+open chrome, private, to my bank barclays	google-chrome --incognito barclays
+open vlc	vlc
+open a calculator on the left	gnome-calculator LEFT
+load up linkedin with chrome full-screen	google-chrome linkedin.com FULL
+open the downloads in a new files window	nautilus Downloads
+open npr on firefox	firefox npr.org
+i'd like a private window in chrome	google-chrome --incognito
+open firefox with walmart in incogneto	firefox --private-window walmart.com

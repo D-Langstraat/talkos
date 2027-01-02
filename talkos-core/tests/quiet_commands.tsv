@@ -1,0 +1,147 @@
+# Written before the rules were changed: other programs and spellings that
+# write, delete or start something, and none of them may run without a question.
+sort --outp=x in
+sort -T /tmp -ox in
+sort --compress-prog=./x big
+sort {-o,x} in
+x='-o out'; sort $x in
+uniq -c in out
+tree -R -L 1 -H . .
+tree --output=x
+file -C -m magic
+date 010100002027
+date --s=tomorrow
+hostname -F name
+hostname --file=name
+ip -batch f
+ip -b f
+ip l s eth0 down
+ip a a 1.2.3.4/24 dev eth0
+ip netns exec x ls
+ss -K dst 1.2.3.4
+ss --kill dst 1.2.3.4
+ss -D dump
+lastlog -C -u sam
+lastlog --clear -u sam
+lspci -A dump
+lshw -dump x
+sensors -s
+systemd-analyze log-level debug
+systemd-analyze set-log-level debug
+journalctl --cursor-file=x
+journalctl --setup-keys
+journalctl --vac=1s
+journalctl --update-catalog
+rg --hostname-bin ./x foo
+rg --hostname-bin=./x foo
+git log --outp=x
+git diff --ext-dif
+git branch --edit-description
+git branch --set-upstream-to=origin/x
+git branch --unset-upstream
+git -p log
+git grep -O./x foo
+git reflog drop x
+git show --output x
+bash x.sh --version
+sh ./x --version
+env -S 'rm x'
+env -S'touch x'
+env --split-string='touch x'
+nice -n 5 sort -o x in
+time -o x ls
+/usr/bin/time -o x ls
+time --output=x ls
+stdbuf -oL sort -ox in
+command -p sort -o x in
+command -- rm x
+busybox rm x
+exec rm x
+sed -n '1w x' in
+sed '1,3w x' in
+sed 's/a/b/we x' in
+sed 's#a#b#w /tmp/g' in
+sed 's/a/date/e' in
+sed '1e touch x' in
+sed -ne 'w x' in
+sed -nf script in
+sed --expression='w x' in
+sed --in-plac s/a/b/ in
+sed -Ei s/a/b/ in
+sed "s/a/$x/" in
+awk '{ print $1 > "x" }' in
+awk '@include "x.awk"'
+awk -l filefuncs 'BEGIN{}'
+awk --include=x 'BEGIN{}'
+awk --source 'BEGIN{system ("touch x")}'
+awk -e 'BEGIN{ system	("touch x")}'
+awk "$prog" in
+gawk -o 'BEGIN{}'
+gawk --dump-variables=x 'BEGIN{}'
+gawk -p 'BEGIN{}'
+gawk -i inplace 1 in
+mawk -Wexec=x
+tar -tf a.tar -I ./x
+tar -tf a.tar --use-compress-program=./x
+tar -tf a.tar --to-command=./x
+tar tf a.tar --checkpoint-action=exec=./x --checkpoint=1
+tar -tvf host:a.tar
+tar -tf a.tar --index-file=x
+tar -tf a.tar -g snap
+tar -tf a.tar --info-script=./x
+find . -fprintf x hi
+find . -exec sh -c 'touch x' ;
+find . -exec {} ;
+find . -okdir ./x ;
+find {.,-delete}
+f='. -delete'; find $f
+nmcli c u home
+nmcli d dis wlan0
+nmcli r w of
+nmcli con del x
+nmcli dev wifi con home
+apt list -o APT::Update::Pre-Invoke::=./x
+apt search -c ./x foo
+apt-cache -o Dir::Bin::dpkg=./x show foo
+dpkg -l --admindir=x -i a.deb
+systemctl status -H me@host
+systemctl -Hme@host status
+hostnamectl -Hme@host
+timedatectl --host=me@host status
+xdg-mime query default x; xdg-mime default a.desktop text/html
+update-alternatives --list x --set x /bin/y
+printf -v PATH /tmp/x; ls
+PATH=/tmp/x; ls
+LD_PRELOAD=./x.so; ls
+for PATH in /tmp/x; do ls; done
+IFS=/; ls $x
+test -v 'a[$(touch x)]'
+[ -v 'a[$(touch x)]' ]
+x='$(touch p)'; echo ${x@P}
+y='a[$(touch p)]'; echo $((y))
+y='a[$(touch p)]'; x=abc; echo ${x:y}
+y='a[$(touch p)]'; echo ${x[y]}
+cat < /dev/tcp/example.com/80
+cat < /dev/udp/example.com/53
+x=/dev/tcp/example.com/80; cat < $x
+xargs -a names rm
+xargs --arg-file=names rm
+cat names | xargs -I{} {}
+timeout -v 5 rm x
+timeout --signal=KILL 5 rm x
+setsid -f rm x
+ionice -c 3 rm x
+docker inspect x; docker cp a b:/
+ollama show x; ollama rm x
+crontab -l -r
+ping -c1 $(whoami).example.com
+dmesg --clea
+sysctl --loa=x
+sysctl -w kernel.x 1
+gnome-extensions list; gnome-extensions disable x
+cargo build --config 'build.rustc="./x"'
+cargo test --manifest-path /tmp/x/Cargo.toml
+cargo build --target-dir /home
+cargo doc --open
+type -p rm; $(type -p touch) x
+echo hi | sudo -S ls

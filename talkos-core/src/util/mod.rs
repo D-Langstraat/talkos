@@ -1,24 +1,14 @@
-// -------------------------------------------------------------
+// ============================================================================
 // File: talkos-core/src/util/mod.rs
-// -------------------------------------------------------------
-// Utilities (stub)
+// Module: Utilities
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// The place for small helpers that several parts of TalkOS Core share.
 //
-// Shared helpers used across TalkOS Core.
-// Examples later:
-//   - logging
-//   - parsing
-//   - id generation
-//
-// Stubbed for v0.x so the crate compiles.
-// -------------------------------------------------------------
-
-// -------------------------------------------------------------
-// File: talkos-core/src/util/mod.rs
-// -------------------------------------------------------------
-// Utilities (stub)
-// -------------------------------------------------------------
+//   - logging: a STUB, see logging.rs. There is nothing else yet.
+// ============================================================================
 
 pub mod logging;
 
-// v0.x stub - helpers land here soon.
-
+// END OF FILE

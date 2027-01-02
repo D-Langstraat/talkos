@@ -12,12 +12,11 @@
 //   - UTC milliseconds timestamps
 // ============================================================================
 
-use std::fs::OpenOptions;
-use std::io::{Write, BufWriter};
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use serde_json::json;
 use super::{ensure_capture_dirs, get_history_path};
+use serde_json::json;
+use std::fs::OpenOptions;
+use std::io::{BufWriter, Write};
+use std::sync::{Arc, Mutex};
 
 /// History capture for shell commands
 #[derive(Clone)]
@@ -70,13 +69,19 @@ impl HistoryCapture {
             "command": command
         });
 
-        let line = format!("{}\n", record.to_string());
+        let line = format!("{}\n", record);
 
         if let Ok(mut file) = self.file.lock() {
             if let Err(e) = file.write_all(line.as_bytes()) {
-                eprintln!("[WARN] capture_failed kind=\"history\" err=\"Failed to write history: {}\"", e);
+                eprintln!(
+                    "[WARN] capture_failed kind=\"history\" err=\"Failed to write history: {}\"",
+                    e
+                );
             } else if let Err(e) = file.flush() {
-                eprintln!("[WARN] capture_failed kind=\"history\" err=\"Failed to flush history: {}\"", e);
+                eprintln!(
+                    "[WARN] capture_failed kind=\"history\" err=\"Failed to flush history: {}\"",
+                    e
+                );
             }
         }
     }

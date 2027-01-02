@@ -1,45 +1,35 @@
 // ============================================================================
 // File: talkos-core/src/core/skills/builtin/system_calc.rs
-// Module: Built-in Skill - system.calc (v4 - TTS ENABLED)
+// Module: Built-in Skill: Calculator
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
-// Evaluates a mathematical expression using the meval crate.
+// Works out a mathematical expression with the meval crate, and speaks the
+// result. It needs neither a language model nor the internet.
 //
-// Accepted arguments:
-//   * args["expr"]  : preferred canonical format
-//   * args["raw"]   : fallback used by router or /skill interface
-//
-// Safety:
-//   * No function calls
-//   * No variables
-//   * No code execution
-//   * Deterministic evaluation only
-//
-// TTS Support:
-//   * Provides speech-friendly result text
-//   * Example: "2 + 2" -> "The answer is 4"
-//
-// This provides a stable math engine for TalkOS without depending on
-// inference or external services.
+//   - The expression is read from the argument "expr", or else from "raw",
+//     which is what the router and the shell send.
+//   - What it can read: numbers, the usual signs and brackets, the functions
+//     that meval knows, like sqrt, and the constants pi and e. There are no
+//     other variables, and nothing is run as code.
+//   - Example: "2 + 2" speaks "The answer is 4".
 // ============================================================================
 
-use serde_json::{json, Value};
-use meval::eval_str;
-
 use crate::core::skills::skill::{SkillBackend, SkillResult};
+use meval::eval_str;
+use serde_json::{json, Value};
 
-// ----------------------------------------------------------------------------
-// CalcSkill
-// ----------------------------------------------------------------------------
-
+/// The skill that calculates. It holds no data.
 pub struct CalcSkill;
 
 impl SkillBackend for CalcSkill {
+    /// Returns the fixed name of this skill.
     fn id(&self) -> &'static str {
         "calc"
     }
 
+    /// Returns the expression with its result, and speaks the result. An empty
+    /// expression, or one that meval can not read, gives an error.
     fn execute(&self, args: Value) -> SkillResult {
         // Extract mathematical expression.
         // Try explicit "expr", then fallback to "raw".
@@ -62,15 +52,11 @@ impl SkillBackend for CalcSkill {
                     "expr": expr_raw,
                     "result": result
                 });
-                
+
                 // Format result for speech (make it natural)
                 let speech_text = format!("The answer is {}", format_number_for_speech(result));
-                
-                SkillResult::ok_with_speech(
-                    "Math expression evaluated.",
-                    data,
-                    speech_text
-                )
+
+                SkillResult::ok_with_speech("Math expression evaluated.", data, speech_text)
             }
 
             Err(err) => {
@@ -81,30 +67,25 @@ impl SkillBackend for CalcSkill {
     }
 }
 
-// ----------------------------------------------------------------------------
-// Helper: Format numbers for speech
-// ----------------------------------------------------------------------------
-// Makes numbers more natural for TTS:
-//   - 4.0 -> "4"
-//   - 3.14159 -> "3.14" (rounded to 2 decimals)
-//   - Large numbers kept as-is for now
-// ----------------------------------------------------------------------------
-// Note: Scaffolded for TTS integration, not currently used
+/// Returns a number the way one would say it: 4.0 becomes "4", and 3.14159
+/// becomes "3.14". It has at most two places after the point, and large numbers
+/// stay as they are.
 #[allow(dead_code)]
 fn format_number_for_speech(num: f64) -> String {
     // Check if it's a whole number
     if num.fract() == 0.0 {
         return format!("{:.0}", num);
     }
-    
+
     // Round to 2 decimal places for speech clarity
     let rounded = (num * 100.0).round() / 100.0;
-    
+
     // Remove unnecessary trailing zeros
     let formatted = format!("{:.2}", rounded);
-    formatted.trim_end_matches('0').trim_end_matches('.').to_string()
+    formatted
+        .trim_end_matches('0')
+        .trim_end_matches('.')
+        .to_string()
 }
 
-// ============================================================================
 // END OF FILE
-// ============================================================================

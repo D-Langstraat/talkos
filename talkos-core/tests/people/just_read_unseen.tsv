@@ -1,0 +1,24 @@
+# Said about a file of a few words or a long one. READ: the text itself is
+# wanted. ASK: something about it is asked, and the text alone is no answer.
+READ	read that doc
+READ	read me the note
+READ	could you read this file for me please
+READ	show me what the letter says
+READ	what does that text say
+READ	let me see what's in the document
+READ	read it out loud
+READ	read the whole thing to me
+READ	what's written in there
+READ	would you mind reading that paper to me
+READ	what's in that txt
+READ	hey paco read this one
+ASK	read it and tell me when i have to pay
+ASK	what does it say about pets
+ASK	read this and explain it
+ASK	is there a phone number in it
+ASK	read me the part about the deposit
+ASK	who signed that letter
+ASK	what does the note mean
+ASK	read it and translate it to spanish
+ASK	does it say how long i can stay
+ASK	read the last paragraph

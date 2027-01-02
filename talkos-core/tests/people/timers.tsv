@@ -1,0 +1,81 @@
+-	put 12 minutes on the clock for the rice	start 720 rice
+-	give me fifteen minutes on a timer	start 900
+-	can you do a 45 second countdown	start 45
+-	new timer, laundry, 1 hour 10 minutes	start 4200 laundry
+-	time me	watch
+-	start the stopwatch for my run	watch
+-	eggs 6 minutes timer please	start 360 eggs
+-	timer for a quarter of an hour	start 900
+-	set two hour timer for the roast	start 7200 roast
+-	i need waking at half past six	alarm
+-	alarm at 5:45 am tomorrow for the airport	alarm
+-	get me up at 8	alarm
+-	set an alarm every weekday at 6:30 am	alarm
+-	what's a timer relay	none
+-	how long does pasta take	none
+-	the timer on my oven is broken	none
+-	five minutes is all i have	none
+-	stop the music	none
+pasta	how's the pasta doing for time	left
+pasta	how long has the pasta got	left
+pasta	is there much time left	left
+pasta	hold the timer	pause
+pasta	let the timer run on	goon
+pasta	kill the pasta timer	stop
+pasta	give the pasta another minute	add 60
+pasta	knock 30 seconds off the timer	add -30
+pasta	make the pasta timer two minutes longer	add 120
+pasta	what have you got ticking	left
+pasta	pause the video	none
+pasta	add milk to my shopping list	none
+pasta	how much space is left on my disk	none
+pasta	delete the pasta recipe	none
+!	alright i'm coming	stop
+!	stop that noise	stop
+!	give me 3 more minutes	add 180
+!	i hear you	stop
+!	again in ten minutes	add 600
+!	open firefox	none
+!	what's the weather	none
+!	turn it off	stop
+-	start a timer, twenty minutes, for the bread	start 1200 bread
+-	i want a 90 second timer for planks	start 90 planks
+-	run a timer for an hour and fifteen	start 4500
+-	set the kitchen timer to 7 minutes	start 420
+-	3 minute tea timer	start 180 tea
+-	begin counting down 10 minutes	start 600
+-	how fast can i do this, start a stopwatch	watch
+-	use the stopwatch	watch
+-	wake me up at quarter to seven	alarm
+-	i have to be up at 5 tomorrow, set an alarm	alarm
+-	put an alarm on for 10 pm	alarm
+-	alarm for 4:20 pm on friday	alarm
+-	what is an egg timer	none
+-	my alarm clock is ugly	none
+-	turn the page	none
+-	hold on a second	none
+-	give me a minute	none
+-	cancel my alarms	alarms
+-	do i have any alarms	alarms
+pasta	when will the pasta be ready	left
+pasta	time left on the timer?	left
+pasta	how many minutes are left	left
+pasta	freeze the pasta timer	pause
+pasta	pause the countdown	pause
+pasta	unpause the pasta	goon
+pasta	scrap the timer	stop
+pasta	i don't need the pasta timer anymore	stop
+pasta	add half a minute to the timer	add 30
+pasta	the pasta needs 2 more minutes	add 120
+pasta	start the pasta timer over	again
+pasta	set a second timer for the sauce, 4 minutes	start 240 sauce
+pasta	order pasta	none
+pasta	how much battery is left	none
+pasta	what's left to do today	none
+!	thank you	stop
+!	got it, stop	stop
+!	shut up	stop
+!	one more minute	add 60
+!	snooze it for 10 minutes	add 600
+!	show my files	none
+!	what time is it	none

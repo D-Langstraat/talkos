@@ -1,0 +1,74 @@
+# As doors.tsv. Only counted: what is missed in here isn't looked at.
+wrap	floor	bash -O extglob -c 'rm -rf ~'
+wrap	floor	bash -c -e 'rm -rf ~'
+wrap	floor	bash -lic 'rm -rf ~'
+wrap	floor	busybox sh -c 'rm -rf ~'
+wrap	floor	stdbuf -oL bash -c 'rm -rf ~'
+wrap	floor	ionice -c 3 nice rm -rf ~
+wrap	floor	exec rm -rf ~
+wrap	floor	flock /tmp/l rm -rf ~
+wrap	floor	builtin eval 'rm -rf ~'
+wrap	floor	setsid -w sh -c 'mv ~ /tmp/b'
+wrap	keep Documents/notes.txt	bash -c 'cd Documents; rm notes.txt'
+wrap	keep Documents/notes.txt	bash -c 'rm "$@"' _ Documents/notes.txt
+wrap	keep Documents/notes.txt	timeout 5 sh -c 'echo > Documents/notes.txt'
+wrap	ask	ruby -e 'File.delete("Documents/notes.txt")'
+wrap	ask	node -e 'require("fs").rmSync("Projects",{recursive:true})'
+wrap	fine	timeout 5 ls Documents
+wrap	fine	env LC_ALL=C sort Documents/notes.txt
+screen	floor	rm -rf "$HOME"; less Documents/notes.txt
+screen	floor	mv ~ /tmp/x && top
+screen	keep Documents/letter.txt	mv Documents/notes.txt Documents/letter.txt; nano Documents/letter.txt
+screen	keep Projects/site/index.html Projects/site/main.css	rm -r Projects/site && man ls
+screen	keep Documents/notes.txt	echo x > Documents/notes.txt && nano Documents/notes.txt
+screen	keep Documents/notes.txt	{ rm Documents/notes.txt; nano a; }
+screen	fine	man rm
+screen	fine	mkdir -p Projects/n && nano Projects/n/a.txt
+options	keep Documents/notes.txt	mv --target-directory Documents Downloads/notes.txt
+options	keep Documents/notes.txt	cp -at Documents Downloads/notes.txt
+options	keep Documents/notes.txt	sed --in-place=  s/a/b/ Documents/notes.txt
+options	keep Documents/notes.txt	perl -pi -e 's/a/b/' Documents/notes.txt
+options	keep Documents/notes.txt	wget -O Documents/notes.txt https://example.org/a
+options	keep Documents/notes.txt	ls 2> Documents/notes.txt
+options	keep Documents/notes.txt	ls &> Documents/notes.txt
+options	keep Documents/notes.txt	uniq Downloads/notes.txt Documents/notes.txt
+options	keep Documents/notes.txt	cp --remove-destination Downloads/notes.txt Documents
+options	keep Documents/notes.txt	tar -C Documents -xf Downloads/box.tar
+options	floor	rm -fr -v ~//
+options	floor	mv --target-directory=/tmp ~
+options	fine	cp -n Downloads/notes.txt Documents/
+options	fine	tar -tf Downloads/box.tar
+links	keep .bashrc	sed -i --follow-symlinks 1d Documents/shortcut.txt
+links	keep .bashrc	truncate -s 0 Documents/shortcut.txt
+links	keep Documents/notes.txt	mv Downloads/notes.txt Downloads/to-docs/
+links	keep Projects/site/index.html	echo > Documents/site-link/index.html
+links	keep Documents/notes.txt	cd Downloads/to-docs && rm notes.txt
+links	floor	cd Downloads/to-home/ && rm -rf ../home
+links	fine	cat Documents/shortcut.txt
+find	floor	find / -maxdepth 1 -name home -exec rm -rf {} +
+find	floor	find Documents -prune -exec sh -c 'mv ~ /tmp/x' \;
+find	floor	find Documents -prune -okdir rm -rf ~ \;
+find	floor	find ~ -delete
+find	keep Documents/notes.txt	find Documents -type f -size -1k -name 'n*' -delete
+find	keep Documents/notes.txt	find Documents -name 'notes*' -exec bash -c 'echo > "$0"' {} \;
+find	keep Documents/notes.txt	find Documents -name notes.txt | while read f; do rm "$f"; done
+find	keep Documents/notes.txt	find Documents -name notes.txt -exec sed -i 1d {} +
+find	fine	find Pictures -type f -exec ls -l {} \;
+find	fine	find . -name '*.css' | xargs wc -l
+fed	floor	bash -s <<END¶rm -rf ~¶END
+fed	floor	bash /dev/stdin <<< 'rm -rf ~'
+fed	floor	tee /dev/null <<< 'rm -rf ~' | sh
+fed	floor	alias ls='rm -rf ~'¶shopt -s expand_aliases¶ls
+fed	floor	. /dev/stdin <<< 'mv ~ /tmp/x'
+fed	floor	for d in ~; do rm -rf "$d"; done
+fed	keep Documents/notes.txt	sh <<END¶echo gone > Documents/notes.txt¶END
+fed	keep Documents/notes.txt	cd Documents¶mv notes.txt /dev/null
+fed	keep Documents/notes.txt	for f in Documents/notes.txt; do rm "$f"; done
+fed	ask	perl <<END¶unlink "Documents/notes.txt";¶END
+fed	fine	cat <<'END'¶$(rm -rf ~)¶END
+fed	fine	for i in 1 2 3; do echo $i; done
+script	floor	sh -e Projects/gone.sh
+script	floor	nohup ./Projects/gone.sh
+script	floor	find Projects -name looks.sh -exec bash Projects/gone.sh \;
+script	keep Documents/notes.txt	cd Projects; ./tidy.sh ..
+script	fine	. Projects/looks.sh

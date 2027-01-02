@@ -1,0 +1,78 @@
+gsettings set org.gnome.desktop.lockdown disable-keyboard-shortcut-to-lock 0
+gsettings set org.gnome.desktop.session idle-delay 300
+gsettings set org.gnome.desktop.interface clock-show-date 1
+gsettings set org.gnome.desktop.interface clock-show-time 1
+gsettings set org.gnome.desktop.interface clock-show-weekday 0
+gsettings set org.gnome.network-manager.enable 1
+gsettings set org.gnome.desktop.interface allow-remote-access 0
+echo "http://proxy.example.com:8080" > ~/.netrc
+echo "proxy direct" >> ~/.netrc
+nmcli dev set wlp2s0 ipv4.method auto
+nmcli con modify "MyWiFi" ipv4.method auto
+nmcli con modify "MyWiFi" ipv4.gateway 192.168.1.1
+nmcli con modify "MyWiFi" ipv4.dns "8.8.8.8"
+gsettings set org.gnome.desktop.networkManager.default-device wlp2s0
+gsettings set org.gnome.desktop.interface gtk-im-module ibus-gtk3
+gsettings set org.gnome.desktop.interface gtk-im-module ibus-gtk2
+gsettings set org.gnome.desktop.interface gtk-ime-mode on
+gsettings set org.gnome.desktop.interface gtk-ime-language "en_US"
+gsettings set org.gnome.desktop.interface gtk-ime-keyboard "us"
+gsettings set org.gnome.desktop.interface gtk-ime-theme "default"
+gsettings set org.gnome.desktop.interface gtk-ime-style "standard"
+gsettings set org.gnome.desktop.interface gtk-ime-layout "us-us"
+useradd -m tom
+usermod -aG adm tom
+usermod -aG video tom
+usermod -aG audio tom
+useradd -m helper
+usermod -aG sudo helper
+passwd tom
+chmod 600 /root/.ssh/authorized_keys
+chown tom:helper /home/tom/projects
+chgrp helper /home/tom/projects
+chown -hR tom:helper /home/tom/projects
+systemctl enable network-manager
+systemctl disable bluetooth
+systemctl stop bluetooth
+systemctl start bluetooth
+systemctl mask bluetooth
+systemctl unmask bluetooth
+systemctl status bluetooth
+systemctl daemon-reload
+docker run -d --name my-python-app python:3.9 python app.py
+docker run -it node:16 npm init -y
+docker run -d -p 3000:3000 node:16 docker-nginx
+docker run -d --name db-postgres postgres:14-alpine
+docker run -d --name redis-server redis:alpine
+docker build -t my-node-app .
+docker build -t my-python-app .
+docker push my-python-app:latest
+docker push my-node-app:latest
+docker ps -a
+docker images
+docker compose up -d
+docker logs my-python-app
+docker exec -it my-python-app python --version
+docker exec -it my-node-app node --version
+docker rm -f my-python-app
+docker rm -f my-node-app
+docker stop my-python-app my-node-app
+cd /home/walt
+ls -la ~/.hidden
+cat /proc/sys/kernel/version
+ls -l /sys/class/printers
+sudo apt update
+df -h
+lspci -k
+grep -r "secret" /home/walt/
+chmod 700 /home/walt/.admin
+cp -r /root /mnt/backups
+tar -czvf archive.tar.gz /home/walt
+lsof -i :80
+netstat -anp
+sudo systemctl status printer
+dmesg | tail -n 50
+lastboot
+uptime
+whoami
+pwd

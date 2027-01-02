@@ -1,57 +1,46 @@
 // ============================================================================
 // File: talkos-core/src/core/skills/builtin/system_time.rs
-// Module: Built-in Skill - system.time (v3.2)
+// Module: Built-in Skill: System Time
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
-// Returns the current system time in strict ISO 8601 UTC format.
+// Tells what time it is, on the clock of this computer and in its time zone.
+// It needs neither a language model nor the internet.
 //
-// Design goals:
-//   * deterministic (no inference)
-//   * safe for logging, dashboards, and scripting
-//   * clear JSON structure
-//   * beginner-friendly implementation
-//
-// This skill powers questions like "What time is it?" without relying on
-// external inference or environment-specific logic.
+// The data holds the time with the date and the distance to UTC (RFC 3339).
+// Spoken is only the time, for example "The time is 07:21 PM".
 // ============================================================================
 
+use crate::core::skills::skill::{SkillBackend, SkillResult};
 use chrono::Local;
 use serde_json::{json, Value};
 
-use crate::core::skills::skill::{SkillBackend, SkillResult};
-
-// ----------------------------------------------------------------------------
-// Skill Implementation
-// ----------------------------------------------------------------------------
-
+/// The skill that tells the time. It holds no data.
 pub struct SystemTimeSkill;
 
 impl SkillBackend for SystemTimeSkill {
+    /// Returns the fixed name of this skill. The shell registers it as
+    /// "system_time".
     fn id(&self) -> &'static str {
         "system.time"
     }
 
+    /// Returns the time now, as data and as a sentence. The arguments are not
+    /// used.
     fn execute(&self, _args: Value) -> SkillResult {
-    let local_now = Local::now();
-    
-    // Format for speech: "The time is 7:21 PM"
-    let speech_text = format!(
-        "The time is {}",
-        local_now.format("%I:%M %p")
-    );
+        let local_now = Local::now();
 
-    SkillResult::ok_with_speech(
-        "System time retrieved.",
-        json!({
-            "local": local_now.to_rfc3339()
-        }),
-        speech_text,
-    )
-}
+        // %I is the hour from 01 to 12, and %p is AM or PM
+        let speech_text = format!("The time is {}", local_now.format("%I:%M %p"));
+
+        SkillResult::ok_with_speech(
+            "System time retrieved.",
+            json!({
+                "local": local_now.to_rfc3339()
+            }),
+            speech_text,
+        )
     }
+}
 
-
-// ============================================================================
 // END OF FILE
-// ============================================================================

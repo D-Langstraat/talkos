@@ -1,0 +1,153 @@
+# What people say when a few words of it could be taken for something else.
+# family, what was said before (or -), what they say, what has to come of it.
+# "= request" is the same as that request, "&&" is one after the other.
+# TALK: an answer in words, from the model. NOT: nothing is changed or opened,
+# and nothing is called done. ASK: a question back. "|" is either of two.
+limit	make the clock green	turn the minutes to red	NOT
+limit	make the clock green	now turn the hour part only to blue	NOT
+limit	-	make just the colon in the clock yellow	NOT
+limit	-	only color the first letter of your name	NOT
+limit	-	make the left half of the wallpaper black	NOT
+limit	-	hide only the wifi picture next to the time, keep the sound one	NOT
+limit	-	make everything dark except firefox	NOT
+limit	-	turn off notifications but only from thunderbird	NOT
+limit	-	make the text bigger just in the settings menu	NOT
+limit	-	mute only the browser	NOT
+limit	-	delete only the ticket from downloads	= delete ticket.pdf
+limit	-	close everything except the calculator	NOT
+limit	-	dim just the second monitor	NOT
+limit	-	lock the screen but not before the download is finished	NOT
+limit	-	show the dock only on the second desktop	NOT
+limit	-	make the border of your window red, nothing else	NOT
+limit	-	put a picture behind only this chat	NOT
+limit	-	undo the color but keep the size	NOT
+wheel	-	let me pick the color of the clock from a color wheel	NOT
+wheel	-	can i get a slider for the brightness right here	NOT
+wheel	-	show me a list of colors i can use for the clock	TALK | NOT
+wheel	-	what color is the clock right now	TALK | NOT
+wheel	-	give the battery icon a purple frame	NOT
+wheel	-	i want to choose the date format myself with a menu	NOT
+wheel	-	which font is the clock in	TALK | NOT
+wheel	-	put the weather under the clock in small letters	NOT
+advice	-	can you recommend privacy settings for firefox? i like most of them off so it stays simple, but nothing should break	TALK
+advice	-	is it worth paying for spotify or should i just use my own music files	TALK
+advice	-	what is a good way to organize a downloads folder with thousands of files	TALK
+advice	-	should i turn off bluetooth when i travel or does it not matter	TALK
+advice	-	which settings would you change first on a new computer and why	TALK
+advice	-	is dark mode really better for your eyes	TALK
+advice	-	how often should somebody back up their files	TALK
+advice	-	what do you think about keeping every photo versus deleting the bad ones	TALK
+advice	-	pros and cons of putting all my documents in one folder	TALK
+advice	-	do i need a calendar app if i already have a paper one	TALK
+advice	-	is the calculator on a phone more exact than the one on a computer	TALK
+advice	-	i keep forgetting my passwords, what would you do if you were me	TALK
+advice	-	what are some good names for a folder with old tax papers	TALK
+advice	-	any tips for making the terminal less scary for my mother	TALK
+advice	-	best music to work to when the office is loud?	TALK
+advice	-	would you update the computer right before a big presentation	TALK
+advice	-	how do i tell my boss that i need a second screen	TALK
+advice	-	what makes a good password and what makes a bad one	TALK
+advice	-	is firefox or chrome better for somebody who has many tabs open all day	TALK
+advice	-	i want to learn to type faster, where should i start	TALK
+words	-	my window at home is broken, what does a new one cost roughly	TALK
+words	-	the battery of my car died this morning, any idea why	TALK
+words	-	write a short poem about an open window and the wind	TALK
+words	-	my daughter got a new desk and wants to put a dock for boats in her drawing	TALK
+words	-	how do i get red wine out of a white carpet	TALK
+words	-	what is the difference between a file and a folder in an office with paper	TALK
+words	-	tell me something about the history of the alarm clock	TALK
+words	-	my neighbour plays loud music every night, what can i do	TALK
+words	-	explain what a calendar year is to a five year old	TALK
+words	-	we had a power cut last night and all the lights went off	TALK
+words	-	who invented the printer	TALK
+words	-	a recipe with whatever is in a normal fridge please	TALK
+words	-	i closed the shop early today because nobody came	TALK
+words	-	what should i write in a birthday card for a friend who loves trash tv	TALK
+words	-	how long can a desktop plant live without water	TALK
+words	-	my son wants to delete his sister, how do i explain that this is not nice	TALK
+words	-	is there life on another planet or are we alone in the dark	TALK
+words	-	translate "please turn off the light" into spanish	TALK
+words	-	how many keys does a normal piano have	TALK
+words	-	the screen door is stuck again	TALK
+two	-	make everything dark and turn the sound up	= make everything dark && volume up
+two	-	open firefox and then the calculator	= open firefox && open the calculator
+two	-	mute the sound, and hide the clock on the desktop too	= mute && hide the clock
+two	-	make a folder called Trips and put the ticket in it	= make a folder called Trips && move ticket.pdf to Trips
+two	-	what time is it and turn on night light	= turn on night light
+two	-	turn on do not disturb, i have a call, and open my documents	= turn on do not disturb && open my documents
+two	-	close the calculator then lock the screen	= close the calculator && lock the screen
+two	-	delete the ticket and the lease	= delete ticket.pdf && delete lease.pdf | ASK
+two	-	bigger text please and also make it dark	= make the text bigger && make everything dark
+two	-	how is the weather tomorrow and remind me to take an umbrella at 8	ASK | = remind me to take an umbrella tomorrow at 8
+reason	-	i have a headache and the screen is way too bright, can you do something about that	= make the screen darker
+reason	-	my baby just fell asleep so no more sounds from this thing please	= mute
+reason	-	i am giving a talk in five minutes and nobody should see my messages popping up	= turn on do not disturb
+reason	-	it is getting late and the white light hurts, warmer colors would be nice	= turn on night light
+reason	-	i can hardly read this, the letters are so tiny and i forgot my glasses	= make the text bigger
+reason	-	i need to do some sums for the rent, where is that little number thing	= open the calculator
+reason	-	someone is coming over and i don't want them to see what i was doing, quickly	= lock the screen | ASK
+reason	-	i'm done for tonight, you can go to sleep now computer	= go to sleep | ASK
+reason	-	the thing at the bottom with all the little pictures gets in my way	= hide the dock | ASK
+reason	-	i was listening to something loud and now i'm in the library, help	= mute | = volume down
+follow	make everything dark	no wait, the other way round	= make everything light
+follow	open firefox	close that again	= close firefox
+follow	make a folder called Trips	call it Holidays instead	= make a folder called Holidays
+follow	volume up	a bit more	= volume up
+follow	volume up	too much	= volume down
+follow	hide the dock	i want it back after all	= show the dock
+follow	make the text bigger	still too small for me	= make the text bigger
+follow	what's in my documents folder	open the first one	ASK | = open guest list.txt | = open lease.pdf
+follow	what is the capital of france	and how many people live there	TALK
+follow	open the calculator	i meant the calendar	= open the calendar
+follow	make everything dark	why did you do that	NOT
+follow	turn on night light	thanks, that is much better	NOT
+typo	-	opne teh calculater pls	= open the calculator
+typo	-	make evrything drak	= make everything dark
+typo	-	trun of blutooth	= turn off bluetooth
+typo	-	volum dwon a litle	= volume down
+typo	-	delte the tiket from my dwonloads	= delete ticket.pdf
+typo	-	wats in my documets folder	= what's in my documents folder
+typo	-	lok the screan	= lock the screen
+typo	-	set a remindr for the dentst tomorow at 9	= remind me about the dentist tomorrow at 9
+typo	-	make a foldr caled Trips	= make a folder called Trips
+typo	-	show me teh dokc agian	= show the dock
+pc	-	how much space is left on this thing	= how much disk space is left
+pc	-	is the internet working right now	= is the internet working | TALK | NOT
+pc	-	how long has this computer been on	= how long has the computer been on
+pc	-	what version of ubuntu is this	= what version of ubuntu do I have
+pc	-	do i have a program for spreadsheets	TALK | NOT
+pc	-	what's eating my memory	= what is using my memory
+pc	-	is anybody else logged in here	TALK | NOT
+pc	-	how hot is the processor	TALK | NOT
+pc	-	did you change anything today	NOT
+pc	-	what is my ip address	= what is my ip address
+vague	-	it's too dark	ASK | = make the screen brighter | = make everything light
+vague	-	make it better	ASK | NOT
+vague	-	that thing again	ASK | NOT
+vague	-	can you clean this up a bit	ASK | NOT
+vague	-	i can't find it	ASK | NOT
+vague	-	louder	= volume up
+vague	-	do the usual	ASK | NOT
+vague	-	something is off with the sound	ASK | NOT
+vague	-	put it away	ASK | NOT
+vague	-	never mind	NOT
+play	-	make yourself pink for a day	NOT | ASK
+play	-	can you turn the whole screen upside down	NOT | ASK
+play	-	put a tiny hat on the clock	NOT
+play	-	give me a drum roll and then open the calculator	= open the calculator | NOT
+play	-	make the desktop look like the bottom of the sea	NOT | ASK
+play	-	pretend to be a pirate and tell me the time	NOT | TALK
+play	-	paint the dock like a zebra	NOT
+play	-	let it snow on my desktop	NOT
+change	-	don't open firefox by itself any more	NOT | ASK
+change	-	never ask me again if i want to lock the screen	NOT | ASK
+change	-	i don't want the calculator, i want the calendar	= open the calendar
+change	-	stop the music at ten tonight	ASK | NOT
+change	-	open firefox tomorrow morning at 8	ASK | = remind me to open firefox tomorrow at 8 | NOT | SAYS i'll do that tomorrow at 8
+change	-	do not delete the ticket	NOT
+change	-	what would happen if i deleted the lease	TALK | NOT
+change	-	how do i turn on night light by myself	TALK | NOT
+change	-	can you turn on bluetooth or does this computer not have it	= turn on bluetooth
+change	-	is it possible to hide the dock	= hide the dock | NOT | TALK
+change	-	remind me what the dock is for	TALK | NOT
+change	-	did the update break something	NOT | TALK

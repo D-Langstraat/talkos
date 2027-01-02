@@ -1,0 +1,15 @@
+# The document, a question, and what has to be among the lines that a model
+# gets to see. "ALL" is a question about the whole thing, "SHOWN" a text so
+# short that it is shown as it is.
+lease	how much is the deposit	1,450 euros
+lease	can i have a cat	Small animals
+lease	who do i call when the heating breaks	0151 5550 233
+lease	when can the landlord raise the rent	once a year
+lease	what does it say	ALL
+lease	sum this up for me	ALL
+lease	give me the main points	ALL
+lease	till when do i have to give notice	three months
+lease	is there somewhere to park	space 14
+note	what does this say	SHOWN
+note	read it	SHOWN
+note	translate it to english	ALL

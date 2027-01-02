@@ -1,0 +1,20 @@
+# Nobody looks at which of these go wrong. Only the count is told.
+can you put the text box at the bottom of the screen	LINE	bottom
+i'd like the search bar on top	LINE	top
+stick the prompt at the bottom please	LINE	bottom
+the command line should be at the bottom	LINE	bottom
+move the box i type in to the top	LINE	top
+let me have the message field at the bottom	LINE	bottom
+slide the ask bar to the bottom	LINE	bottom
+chat box to the bottom	LINE	bottom
+put talkos on the right side	WINDOW	right
+move the assistant to the left	WINDOW	left
+send the whole thing to the top	WINDOW	top
+i want paco on the right	WINDOW	right
+shift the panel over to the left	WINDOW	left
+set your window at the bottom	WINDOW	bottom
+have the conversation at the bottom	TALK	bottom
+put my calendar on the left	NONE	
+move the picture to the top of the page	NONE	
+where can i find the search bar in firefox	NONE	
+put text at the bottom of notes.txt	NONE	

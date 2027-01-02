@@ -1,0 +1,17 @@
+# ============================================================================
+# File: packaging/sudoers
+# Module: Setting That Passes sudo (sudoers rule)
+# ----------------------------------------------------------------------------
+# PURPOSE
+# --------
+# TalkOS keeps commands that an AI wrote out of the folders that somebody
+# closed. For that, systemctl has to take the way that these rules can read,
+# also behind sudo. This lets it be told so, and allows nobody anything.
+#
+# sudo normally drops most environment variables. "env_keep" names one that it
+# hands on. The package puts this file at /etc/sudoers.d/talkos.
+# ============================================================================
+
+Defaults env_keep += "SYSTEMCTL_FORCE_BUS"
+
+# END OF FILE

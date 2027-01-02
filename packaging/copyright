@@ -1,0 +1,9 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: TalkOS
+Source: https://github.com/D-Langstraat/talkos
+
+Files: *
+Copyright: The TalkOS authors
+License: Apache-2.0
+ On Debian and Ubuntu systems the full text of the Apache License 2.0 is in
+ /usr/share/common-licenses/Apache-2.0.

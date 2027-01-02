@@ -2,24 +2,28 @@
 // File: talkos-core/src/core/capture/build_log.rs
 // Module: Build Log Capture
 // ----------------------------------------------------------------------------
-// PURPOSE (ST-0801.5)
+// PURPOSE
 // --------
-// Captures build/tool process output to `.talkos/logs/build/build_*.log`
+// Writes the output of a build or tool to `<data>/logs/build/build_*.log`.
 //
 // Features:
-//   - Conditional capture (only when builds happen)
 //   - Canonical 4-line header format
-//   - Tee stdout/stderr to build log
+//   - Each piece of output is written to the file at once
 //   - Best-effort error handling
+//
+// Status: nothing in TalkOS starts such a capture at the moment. The search
+// already reads the files in that folder, see core/semantic_search.
 // ============================================================================
 
+use super::{create_build_log_path, ensure_capture_dirs};
 use std::fs::OpenOptions;
-use std::io::{Write, BufWriter};
-use std::path::PathBuf;
+use std::io::{BufWriter, Write};
 use std::sync::Mutex;
-use super::{ensure_capture_dirs, create_build_log_path};
 
-/// Build log capture for tool process output
+/// Build log capture for tool process output.
+///
+/// The file is behind a Mutex, so the output and the errors of a program can be
+/// written from two threads.
 pub struct BuildLogCapture {
     file: Mutex<BufWriter<std::fs::File>>,
 }
@@ -28,7 +32,7 @@ impl BuildLogCapture {
     /// Create new build log capture and write header.
     ///
     /// Creates build log file and writes canonical 4-line header:
-    /// ```
+    /// ```text
     /// Build started: [YYYY-MM-DD HH:MM:SS] UTC
     /// Command: {full_command_line}
     /// Working directory: {cwd}
@@ -36,6 +40,9 @@ impl BuildLogCapture {
     /// ```
     ///
     /// Best-effort: if initialization fails, returns None (caller should continue).
+    ///
+    /// `command` and `cwd` are only written into the header. Nothing is run
+    /// here.
     pub fn new(command: &str, cwd: &str) -> Option<Self> {
         // Ensure directories exist
         if let Err(e) = ensure_capture_dirs() {
@@ -54,7 +61,10 @@ impl BuildLogCapture {
         {
             Ok(f) => f,
             Err(e) => {
-                eprintln!("[WARN] capture_failed kind=\"build\" err=\"Failed to open build log: {}\"", e);
+                eprintln!(
+                    "[WARN] capture_failed kind=\"build\" err=\"Failed to open build log: {}\"",
+                    e
+                );
                 return None;
             }
         };
@@ -71,12 +81,18 @@ impl BuildLogCapture {
         );
 
         if let Err(e) = writer.write_all(header.as_bytes()) {
-            eprintln!("[WARN] capture_failed kind=\"build\" err=\"Failed to write header: {}\"", e);
+            eprintln!(
+                "[WARN] capture_failed kind=\"build\" err=\"Failed to write header: {}\"",
+                e
+            );
             return None;
         }
 
         if let Err(e) = writer.flush() {
-            eprintln!("[WARN] capture_failed kind=\"build\" err=\"Failed to flush header: {}\"", e);
+            eprintln!(
+                "[WARN] capture_failed kind=\"build\" err=\"Failed to flush header: {}\"",
+                e
+            );
             return None;
         }
 
@@ -88,13 +104,23 @@ impl BuildLogCapture {
     /// Append a line of tool output to the build log.
     ///
     /// Best-effort: catches errors and emits warnings, never panics.
+    ///
+    /// `line` is written as it is, so the line break has to be in it already.
     pub fn tee_output(&self, line: &str) {
         if let Ok(mut file) = self.file.lock() {
             if let Err(e) = file.write_all(line.as_bytes()) {
-                eprintln!("[WARN] capture_failed kind=\"build\" err=\"Failed to write output: {}\"", e);
+                eprintln!(
+                    "[WARN] capture_failed kind=\"build\" err=\"Failed to write output: {}\"",
+                    e
+                );
             } else if let Err(e) = file.flush() {
-                eprintln!("[WARN] capture_failed kind=\"build\" err=\"Failed to flush output: {}\"", e);
+                eprintln!(
+                    "[WARN] capture_failed kind=\"build\" err=\"Failed to flush output: {}\"",
+                    e
+                );
             }
         }
     }
 }
+
+// END OF FILE

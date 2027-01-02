@@ -1,5 +1,13 @@
-# TalkOS CODEOWNERS
-# All files in this repository are owned by Douglas Langstraat (@D-Langstraat)
-# GitHub will automatically request your review for all pull requests.
+# ============================================================================
+# File: .github/CODEOWNERS
+# Module: Code Owners (GitHub)
+# ----------------------------------------------------------------------------
+# PURPOSE
+# --------
+# All files in this repository are owned by Douglas Langstraat (@D-Langstraat).
+# GitHub automatically asks the owner to review all pull requests.
+# ============================================================================
 
 * @D-Langstraat
+
+# END OF FILE

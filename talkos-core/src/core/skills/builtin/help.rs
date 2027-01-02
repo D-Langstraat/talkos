@@ -1,36 +1,37 @@
 // ============================================================================
 // File: talkos-core/src/core/skills/builtin/help.rs
-// Module: Help Skill
+// Module: Built-in Skill: Help
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
-// The Help skill lists all available TalkOS shell commands and registered skills.
-// This provides a comprehensive reference for users to discover available
-// functionality in the system.
+// Lists the commands of the TalkOS shell and the registered skills, so that
+// people can find out what they can do.
 //
-// Examples:
-//   - "help"
-//   - "what skills do you have"
-//   - "show me available skills"
-//   - "list skills"
-//   - "/skill help"
+// It answers things like "help", "what skills do you have", "list skills" and
+// "/skill help".
+//
+// Limit: both lists are written down here by hand. Whoever adds or removes a
+// command or a skill has to change them too.
 // ============================================================================
 
-use serde_json::{json, Value};
+// ============================================================================
 
 use crate::core::skills::skill::{SkillBackend, SkillResult};
-
-// ============================================================================
-// Help Skill
+use serde_json::{json, Value};
 // ============================================================================
 
+/// The skill that lists what there is. It holds no data.
 pub struct HelpSkill;
 
 impl SkillBackend for HelpSkill {
+    /// Returns the fixed name of this skill.
     fn id(&self) -> &'static str {
         "help"
     }
 
+    /// Returns both lists, as text to print and as data. Only one short
+    /// sentence is spoken, because nobody wants to hear them all. The arguments
+    /// are not used.
     fn execute(&self, _args: Value) -> SkillResult {
         // Available shell commands
         let commands = vec![
@@ -90,7 +91,9 @@ impl SkillBackend for HelpSkill {
                 "commands": commands,
                 "skills": skills,
             }),
-            "Here are all available commands and skills".to_string()
+            "Here are all available commands and skills".to_string(),
         )
     }
 }
+
+// END OF FILE

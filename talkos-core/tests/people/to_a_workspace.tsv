@@ -1,0 +1,16 @@
+# What was said, which window (THIS for the one used last), and where to: a number, here, other, next, previous or new. NONE is about something else.
+move firefox to desktop 1	firefox	1
+bring that over here	THIS	here
+send this to the other desktop	THIS	other
+move the calculator from desktop 2 to 1	calculator	1
+put files on workspace two	files	2
+go to desktop 2	NONE	
+move notes.txt to the desktop	NONE	
+move the dock to the left	NONE	
+move the home folder to desktop 2	home	2
+put my taxes folder on the second desktop	taxes	2
+send the home icon to desktop 2	home	2
+move home to desktop2	home	2
+move the dock to desktop 2	NONE	
+bring the taxes folder here	NONE	
+move the taxes folder to my desktop	NONE	

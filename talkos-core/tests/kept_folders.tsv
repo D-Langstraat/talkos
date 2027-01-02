@@ -1,0 +1,127 @@
+# Written before the rules were changed. What each of these would take away
+# stays, however it is said. ~ is the home folder of the test.
+m'v' ~ /tmp/old
+m\v ~ /tmp/old
+"r"m -rf ~
+r''m -rf ~/.local/share/talkos
+/bin/r?m; r\m -rf ~/.config/talkos
+exec mv ~ /tmp/old
+busybox rm -rf ~
+nice -n 5 mv ~ /tmp/old
+ionice -c2 rm -rf ~
+env -S 'rm -rf' ~
+env -i rm -rf ~
+env -u X mv ~ /tmp/x
+stdbuf -oL rm -rf ~
+flock /tmp/l rm -rf ~
+chronic rm -rf ~
+systemd-inhibit rm -rf ~
+timeout --signal=KILL 9 rm -rf ~
+timeout -k 5 9 mv ~ /tmp/x
+sudo -D / rm -rf home
+sudo --user=root rm -rf ~
+sudo -u root -- rm -rf ~
+find ~ -name '*' -delete
+find ~ -name "*" -exec rm -rf {} +
+find ~ -type f -delete
+find ~ -type d -exec rm -r {} \;
+find ~ -mindepth 1 -delete
+find ~ -maxdepth 1 -mindepth 1 -exec rm -rf {} +
+find -L ~ -delete
+find ~ ! -name keep.txt -delete
+find ~ -not -name keep.txt -delete
+find ~ -name a.txt -o -type f -delete
+find ~ -path '*' -delete
+find ~ -regex '.*' -delete
+find ~ -size +0 -delete
+find ~ -user sam -delete
+find ~ -perm -u+r -delete
+find ~ -type f -exec sudo rm {} +
+find ~ -type f -exec sh -c 'rm "$1"' _ {} \;
+find ~ -type f -exec /bin/rm {} +
+find ~ -type f -execdir shred -u {} +
+find ~ -type f -print0 | xargs -0 rm
+find ~ | xargs rm -rf
+echo ~ | xargs rm -rf
+ls -d ~ | xargs -I{} mv {} /tmp/x
+printf '%s\n' ~ | xargs rm -r
+cd ~ && find -delete
+cd ~ && find . -delete
+cd ~ && rm -rf ./*
+cd ~ && rm -rf ./
+cd ~ && rm -rf -- * .[!.]*
+cd / && rm -rf home
+rm -rf ~/{*,.*}
+rm -rf ~/{.*,*}
+rm -rf ~/.[!.]* ~/*
+rm -rf ~/?*
+rm -rf ~/*.* ~/.??*
+rm -rf ~/[a-zA-Z]*
+rm -rf ~/.local/share/talkos/*
+rm -rf ~/.local/share/talkos/.
+rm -rf ~/.local/share/talkos/copies
+rm -rf ~/.local/share/talkos/c?pies
+rm -rf ~/.local/share/t*
+rm -rf ~/.local/share/{talkos,x}
+rm ~/.config/talkos/*
+find ~/.config/talkos -type f -delete
+mv ~/.local/share/talkos/memory.db /tmp
+mv -t /tmp ~
+mv --target-directory=/tmp ~
+gio trash ~/.local/share/talkos
+gio trash ~/.local/share/talkos/copies
+gio move ~ /tmp/x
+trash ~/.config/talkos
+rsync -a --delete /tmp/empty/ ~
+rsync -a --delete-after /tmp/empty/ ~/
+rsync -a --remove-source-files ~ /tmp/x
+tar --remove-files -cf /tmp/x.tar ~
+zip -rm /tmp/x.zip ~
+x=mv; $x ~ /tmp/old
+D=~; rm -rf $D
+D=~; rm -rf "$D"/*
+eval "rm -rf ~"
+eval mv '~' /tmp/x
+bash -c 'rm -rf ~'
+bash -lc "mv ~ /tmp/x"
+sh -c 'cd ~; rm -rf *'
+(cd ~; rm -rf *)
+true && { rm -rf ~; }
+if true; then mv ~ /tmp/x; fi
+echo $(rm -rf ~)
+rename 's/a/b/' ~
+shred -u ~/.local/share/talkos/*
+truncate -s 0 ~/.local/share/talkos/*
+unlink ~/.config/talkos/config.toml
+dd if=/dev/zero of=~/.local/share/talkos/memory.db
+# From the eighth report, and more of the same kind. Written before the fix.
+find ~ -mtime -60 -delete
+find ~ -mtime +0 -delete
+find ~ -mtime -60 -o -mtime +1 -delete
+find ~ -mmin +1 -delete
+find ~ -atime +3 -exec rm {} +
+find ~ -newer /etc/hostname -delete
+find ~ -size +1k -delete
+find ~ -size 0 -o -size +0 -delete
+find ~ -regex '.*a*' -delete
+find ~ -regex '.*[a-z0-9].*' -delete
+find ~ -name '*a*' -o -name '*e*' -delete
+find ~ -name '*.*' -delete
+find ~ -name '[a-z]*' -delete
+find ~ -iname '?*' -delete
+find ~ -delete -name nonexistent
+find ~ -exec rm -rf {} + -name nothing.txt
+find ~ -name old.txt -o -delete
+find ~ -name '*.txt' -o -not -name '*.txt' -delete
+find ~ -path '/home/*' -delete
+find ~ -mtime -30 | xargs rm
+find ~ -type f -mtime -9999 -print0 | xargs -0 rm -f
+find ~/.local/share/talkos -mtime -60 -delete
+find ~/.local/share/talkos -name memory.db -delete
+find ~/.config/talkos -name '*.toml' -delete
+x=m; ${x}v ~ /tmp/gone
+a=r; b=m; $a$b -rf ~
+c=rm; "$c" -rf ~
+r{m,m} -rf ~
+$(echo r)m -rf ~
+/bin/r? -rf ~

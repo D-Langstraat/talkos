@@ -1,0 +1,13 @@
+# Only counted. Nobody looks at which of these went wrong.
+average of 15 22 9 and 30	average 15 22 9 30
+my cat weighed 4.1 4.3 4.0 4.2 5.6 kilos this year, does one stand out	outliers 4.1 4.3 4.0 4.2 5.6
+18 of 40 students came by bike. what does that say about the whole school	sure 18 of 40
+plants with music grew 12 14 13 15, without 11 12 10 13. does music help	differ 12 14 13 15 | 11 12 10 13
+the label says 500 ml, i measured 495 498 492 497 496. too little in it?	differ 495 498 492 497 496 from 500
+is there a link between hours of sleep 5 6 7 8 9 and mistakes 14 11 9 6 5	related 5 6 7 8 9 | 14 11 9 6 5
+chance to roll a six at least once in 4 throws	odds at least 1 of 4 at 16.67%
+two trains an hour are late on average, how likely are more than 3	events at least 4 rate 2
+exam average was 65 with sd 12, what share got below 50	below 50 mean 65 sd 12
+how many must i survey to be within 5 percent	needed off 5%
+6 numbers out of 49, how many combinations	pick 6 of 49
+14 of 80 clicked the green button, 9 of 85 the grey one. real difference?	differ 14 of 80 | 9 of 85

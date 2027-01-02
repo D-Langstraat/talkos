@@ -1,15 +1,17 @@
-// -------------------------------------------------------------
+// ============================================================================
 // File: talkos-core/src/util/logging.rs
-// -------------------------------------------------------------
-// Basic Logging Stub (v0.1)
-//
-// This module provides a minimal logging initializer. In the future
-// this will expand into a full logging framework for TalkOS Core.
-// -------------------------------------------------------------
+// Module: Logging (stub)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// STUB: a place to set up logging for the whole of TalkOS Core. It sets up
+// nothing, and nothing calls it now.
+// ============================================================================
 
-/// Initialize logging subsystem (stub).
+/// STUB: prints one line and sets up nothing.
 pub fn init() {
-    // v0.1: no-op stub, just keeps the system compiling.
-    // Future: integrate env_logger or custom TalkOS logger.
+    // TODO: start a real logger here, for example env_logger.
     println!("[talkos-core] logging initialized (stub)");
 }
+
+// END OF FILE

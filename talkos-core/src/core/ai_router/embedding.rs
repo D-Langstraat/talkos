@@ -1,37 +1,34 @@
 // ============================================================================
 // File: talkos-core/src/core/ai_router/embedding.rs
-// Module: Semantic Embedding Router (v2.2 - TF-IDF Local Semantics)
+// Module: Skill Scoring (by words)
 // ----------------------------------------------------------------------------
 // PURPOSE
-// ----------------------------------------------------------------------------
-// This module implements a lightweight, local semantic router that helps the
-// inference engine estimate which skill best matches a user's input. It uses:
-//   - Tokenization
-//   - Stopword filtering
-//   - TF-IDF style scoring
-//   - Schema-based semantic boosting
+// --------
+// Guesses which skill a sentence is about, by comparing its words with the
+// description and the sample phrases of each built-in skill. InferenceRouter
+// uses the scores when none of its fixed rules fits.
 //
-// The resulting system provides fast, deterministic, offline-friendly semantic
-// ranking that supplements the larger inference router.
+//   - Method: TF-IDF style weights. A word that only few skills use counts
+//     more than one that many use, and a long word more than a short one.
+//     Words like "the" and "please" count nothing.
+//   - No model: despite the file name there are no embeddings here. It runs
+//     offline, and the same text always gives the same scores.
+//   - Limit: only equal words match. A synonym or a misspelling scores nothing.
 // ============================================================================
 
-use std::collections::{HashMap, HashSet};
 use crate::core::skills::metadata::{SkillLibrary, SkillSpec};
+use std::collections::{HashMap, HashSet};
 
 // ----------------------------------------------------------------------------
 // Stopwords
 // ----------------------------------------------------------------------------
 
+/// Returns the common English words that say nothing about a skill.
 fn stopwords() -> HashSet<&'static str> {
     [
-        "the","a","an","of","to","and","or",
-        "is","are","was","were","be",
-        "on","in","at","for","with",
-        "that","this","it",
-        "do","does","did",
-        "me","my","your","you","we","us",
-        "what","how","can","could","would","should",
-        "please","show","tell",
+        "the", "a", "an", "of", "to", "and", "or", "is", "are", "was", "were", "be", "on", "in",
+        "at", "for", "with", "that", "this", "it", "do", "does", "did", "me", "my", "your", "you",
+        "we", "us", "what", "how", "can", "could", "would", "should", "please", "show", "tell",
     ]
     .iter()
     .copied()
@@ -42,6 +39,8 @@ fn stopwords() -> HashSet<&'static str> {
 // Tokenizer
 // ----------------------------------------------------------------------------
 
+/// Returns the words of `text` in lower case, without punctuation and without
+/// the stopwords.
 fn tokenize(text: &str) -> Vec<String> {
     let stops = stopwords();
 
@@ -57,10 +56,13 @@ fn tokenize(text: &str) -> Vec<String> {
 // Document Frequencies
 // ----------------------------------------------------------------------------
 
+/// Counts for each word how many skills use it, in the description or a sample
+/// phrase.
 fn build_doc_frequencies(library: &SkillLibrary) -> HashMap<String, u32> {
     let mut df = HashMap::new();
 
     for spec in &library.specs {
+        // A set, so that a skill counts once however often it uses the word.
         let mut seen = HashSet::new();
 
         for tok in tokenize(spec.description) {
@@ -85,6 +87,10 @@ fn build_doc_frequencies(library: &SkillLibrary) -> HashMap<String, u32> {
 // Skill Token Bag (TF-IDF)
 // ----------------------------------------------------------------------------
 
+/// Returns the words of one skill with their weights.
+///
+/// `df` tells how many skills use each word, and `doc_count` how many skills
+/// there are. The rarer a word is among the skills, the higher its weight.
 fn skill_tokens_with_idf(
     spec: &SkillSpec,
     df: &HashMap<String, u32>,
@@ -98,10 +104,14 @@ fn skill_tokens_with_idf(
                 continue;
             }
 
+            // Longer words get a bit more weight, 0.1 for each byte.
             let base = 1.0 + (tok.len() as f32 / 10.0);
 
             let df_t = *df.get(&tok).unwrap_or(&1);
             let ratio = doc_count as f32 / df_t as f32;
+            // The logarithm keeps a rare word from outweighing everything else.
+            // A word that every skill uses ends at 0 here and keeps only its
+            // base weight.
             let idf = ratio.ln().max(0.0);
 
             let weight = base * (1.0 + idf);
@@ -123,6 +133,8 @@ fn skill_tokens_with_idf(
 // Scoring
 // ----------------------------------------------------------------------------
 
+/// Returns how much of the weight of a skill is covered by the words of the
+/// user, from 0.0 (nothing) to 1.0 (all of it).
 fn compute_score(user_tokens: &[String], skill_bag: &HashMap<String, f32>) -> f32 {
     if skill_bag.is_empty() {
         return 0.0;
@@ -146,13 +158,14 @@ fn compute_score(user_tokens: &[String], skill_bag: &HashMap<String, f32>) -> f3
 }
 
 // ----------------------------------------------------------------------------
-// Schema Relevance Boost
-// ----------------------------------------------------------------------------
-// A simple heuristic that increases score if the user input includes tokens
-// that strongly match the skill's terminology. This helps differentiate skills
-// with similar TF-IDF scores.
+// Boost for Long Words
 // ----------------------------------------------------------------------------
 
+/// Returns a small extra score: 0.05 for each word of six letters or more that
+/// the skill uses too, up to 0.15.
+///
+/// A long shared word is a strong sign. This helps to tell skills with similar
+/// scores apart.
 fn schema_relevance_boost(user_tokens: &[String], skill_bag: &HashMap<String, f32>) -> f32 {
     let mut boost: f32 = 0.0;
 
@@ -169,6 +182,8 @@ fn schema_relevance_boost(user_tokens: &[String], skill_bag: &HashMap<String, f3
 // Public API
 // ----------------------------------------------------------------------------
 
+/// Scores all built-in skills for `text` and returns their ids with a score
+/// from 0.0 to 1.0, the best one first.
 pub fn match_skills(text: &str) -> Vec<(String, f32)> {
     let user_tokens = tokenize(text);
     let library = SkillLibrary::builtin();
@@ -190,7 +205,10 @@ pub fn match_skills(text: &str) -> Vec<(String, f32)> {
     scored
 }
 
+/// Returns the same scores as match_skills as a map, for looking at them while
+/// debugging.
 pub fn debug_scores(text: &str) -> HashMap<String, f32> {
     match_skills(text).into_iter().collect()
 }
+
 // END OF FILE

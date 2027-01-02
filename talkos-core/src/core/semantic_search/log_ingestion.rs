@@ -2,15 +2,17 @@
 // File: talkos-core/src/core/semantic_search/log_ingestion.rs
 // Module: Log Ingestion
 // ----------------------------------------------------------------------------
-// PURPOSE (ST-0802)
+// PURPOSE
 // --------
-// Safe reading of log files with conditional tail guard to prevent
-// indexing partial trailing writes.
+// Reads a log file so that a line which is just being written is not indexed
+// half finished (ST-0802). The search service uses it for every log.
 //
-// Features:
-//   - Conditional tail guard (only if mtime <= 2s)
-//   - Safe-end at last newline (never partial trailing writes)
-//   - UTF-8 validation happens at pipeline level (not here)
+//   - What is returned ends at a line break.
+//   - A log that was changed in the last two seconds also loses its last
+//     kilobyte, because more may be on its way to the disk.
+//   - A file without any line break is taken whole if it is older than that.
+//   - The size is not limited here; log_discovery.rs has done that. The caller
+//     checks if the text is valid UTF-8.
 // ============================================================================
 
 use std::fs::{self, File};
@@ -18,16 +20,13 @@ use std::io::{self, Read};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const TAIL_GUARD_SIZE: u64 = 1024;  // bytes
-const RECENTLY_MODIFIED_THRESHOLD: u64 = 2_000;  // 2 seconds in milliseconds
+const TAIL_GUARD_SIZE: u64 = 1024; // bytes
+const RECENTLY_MODIFIED_THRESHOLD: u64 = 2_000; // 2 seconds in milliseconds
 
-/// Safely read a log file with conditional tail guard.
+/// Reads a log and returns its bytes up to a safe end, and how many those are.
 ///
-/// Returns the file content (as bytes) and the safe byte count.
-/// If the file was recently modified (mtime <= 2s), applies tail guard
-/// to prevent indexing partial trailing writes.
-///
-/// LOCKED: Convert any SystemTimeError to io::ErrorKind::InvalidData deterministically.
+/// The caller gets an error when the file can not be read. A change time before
+/// 1970 gives an error of the kind InvalidData.
 pub fn safe_read_log(path: &Path) -> io::Result<(Vec<u8>, u64)> {
     let metadata = fs::metadata(path)?;
     let file_size = metadata.len();
@@ -49,17 +48,17 @@ pub fn safe_read_log(path: &Path) -> io::Result<(Vec<u8>, u64)> {
     let mut buffer = Vec::with_capacity(file_size as usize);
     file.read_to_end(&mut buffer)?;
 
-    // Safe-end selection (LOCKED, newline-based, deterministic):
+    // Choose where the text ends, always at a line break if there is one
     let safe_end = if is_recent {
         let safe_region_end = buffer.len().saturating_sub(TAIL_GUARD_SIZE as usize);
         match buffer[..safe_region_end].iter().rposition(|&b| b == b'\n') {
             Some(pos) => pos + 1,
-            None => 0,  // No newline in guarded region → index nothing this pass
+            None => 0, // No newline in guarded region -> index nothing this pass
         }
     } else {
         match buffer.iter().rposition(|&b| b == b'\n') {
             Some(pos) => pos + 1,
-            None => buffer.len(),  // No newline at all → index entire buffer
+            None => buffer.len(), // No newline at all -> index entire buffer
         }
     };
 
@@ -67,3 +66,5 @@ pub fn safe_read_log(path: &Path) -> io::Result<(Vec<u8>, u64)> {
 
     Ok((buffer, safe_end as u64))
 }
+
+// END OF FILE

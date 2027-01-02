@@ -1,0 +1,27 @@
+# The same, written before the code and not looked at one by one.
+stick the trash can in the lower left corner	ICON	trash	bottom left
+i want my pictures folder on the left	ICON	pictures	left
+could you place the wastebasket at the top right of the screen	ICON	trash	top right
+have the home folder sit in the upper left	ICON	home	top left
+drop a documents icon over on the right hand side	ICON	documents	right
+set the music folder at the bottom	ICON	music	bottom
+add a shortcut to firefox in the top left corner	ICON	firefox	top left
+shift the trash icon over to the right	ICON	trash	right
+i'd like an icon for my videos on the right side	ICON	videos	right
+put the home icon in the middle of the desktop	ICON	home	middle
+get my downloads folder on the desktop at the bottom left	ICON	downloads	bottom left
+please add a trash icon to my desktop, on the left	ICON	trash	left
+let me have the documents folder on the right edge	ICON	documents	right
+on the left side of the desktop, put a home icon	ICON	home	left
+bring the downloads icon to the top	ICON	downloads	top
+put thunderbird on the left	WINDOW	thunderbird	left
+move the terminal window to the right half	WINDOW	terminal	right
+put the browser on the right side of the screen	WINDOW	browser	right
+snap the calculator to the left	WINDOW	calculator	left
+move the clock to the top right	ELSE		
+put the newest messages at the bottom	ELSE		
+move the report to my documents folder	ELSE		
+what is on the right side of my desktop	ELSE		
+put the dock at the bottom	ELSE		
+is the trash full right now	ELSE		
+hang the bin bottom right	ICON	trash	bottom right

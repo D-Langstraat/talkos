@@ -1,0 +1,68 @@
+make a snapshot	make
+make a snapshot of the system	make
+take a snapshot now	make
+create a system restore point	make
+make a restore point	make
+take a picture of the system before I change something	make
+save the system as it is now	make
+back up the system before I try this	make
+make a snapshot before every update	before on
+make a restore point before each update	before on
+snapshots before updates please	before on
+turn on system snapshots	before on
+stop making snapshots	before off
+turn off snapshots	before off
+don't make a snapshot before updates	before off
+go back to before the update	back
+go back to the last snapshot	back
+put the system back to how it was before the update	back
+undo the update	back
+the update broke something, go back to before it	back
+roll back the update	back
+restore the system to yesterday	back
+system restore	back
+go back to the snapshot from Tuesday	back
+what snapshots do I have?	list
+show my snapshots	list
+list the restore points	list
+when was the last snapshot	list
+is there a snapshot from before the update	list
+delete all snapshots	forget
+remove the old snapshots	forget
+delete the snapshot from yesterday	forget
+what is a snapshot?	what
+what is a restore point	what
+how do snapshots work here?	what
+what if the computer does not start anymore after an update	what
+undo that	-
+go back	-
+put it back	-
+go back to the old layout	-
+restore notes.txt	-
+put my wallpaper back to how it was yesterday	-
+did the update work?	-
+back up my documents	-
+save this picture	-
+take a snapshot so i don't have to remember it	-
+take a picture of the screen	-
+turn the sound back up	-
+go back to the version of my essay from yesterday	-
+restart to finish the update	-
+turn off automatic updates	-
+back up the system	make
+system backup please	make
+make a backup of the system	make
+can you back up my whole system	make
+back up the operating system	make
+how do I back up the system	make
+back up the system before every update	before on
+stop backing up the system before updates	before off
+go back to the last system backup	back
+restore the last backup of the system	back
+show my system backups	list
+do I have a backup of the system	list
+delete my system backups	forget
+delete the last system backup	forget
+what is a system backup	what
+back up my files	-
+back up everything to the blue drive	-

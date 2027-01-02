@@ -1,0 +1,23 @@
+open firefox in icognito mode to google	firefox --private-window google.com
+open google in firefox in incognito mode	firefox --private-window google.com
+open an incognito firefox window and go to google	firefox --private-window google.com
+firefox incognito google	firefox --private-window google.com
+open chrome to google	google-chrome google.com
+open google in chrome	google-chrome google.com
+open google chrome in incognito	google-chrome --incognito
+open firefox full screen	firefox FULL
+open youtube in chrome on the right	google-chrome youtube.com RIGHT
+open firefox in a new window	firefox --new-window
+open firefox to how to boil an egg	firefox duckduckgo.com boil
+open notes.txt in the text editor	gnome-text-editor notes.txt
+open notes.txt with firefox	firefox notes.txt
+open the text editor with notes.txt on the left	gnome-text-editor notes.txt LEFT
+open files in my music folder	nautilus Music
+open downloads in files	nautilus Downloads
+open vlc with the birthday video	vlc birthday.mp4
+open firefx in private mode to youtube	firefox --private-window youtube.com
+open firefox	firefox
+open a private window	firefox --private-window
+open logo with gimp full screen	gimp logo.png FULL
+search for cheap tents in a private window	firefox --private-window tents
+open calculator full screen	gnome-calculator FULL

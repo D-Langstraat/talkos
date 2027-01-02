@@ -1,59 +1,40 @@
 // ============================================================================
-// TalkOS Core - Voice Input Module
-// File: voice_input.rs
+// File: talkos-core/src/core/voice_input/mod.rs
+// Module: Voice Input (interface)
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
-// This module defines the abstraction layer for capturing live audio from the
-// microphone and preparing it for speech-to-text (STT) inference. The goal of
-// the voice input subsystem is simple:
+// Defines what a microphone looks like to the rest of TalkOS: the trait that
+// every source of sound implements, the frames it gives out, and its errors.
 //
-//      Capture -> Normalize -> Buffer -> Emit AudioFrames
-//
-// The rest of the system (skills runtime, router, memory layer) should not
-// need to know anything about hardware details. They only receive clean,
-// timestamped audio frames.
-//
-// Right now this module contains **interfaces and stubs only**. The real audio
-// backend will be implemented once:
-//   - The OS can detect hardware
-//   - The STT inference module is wired
-//   - The user selects local vs cloud processing
-//
-// This file exists early so dependent modules can safely import the types
-// and traits without blocking compilation.
+//   - Why a trait: nothing else has to know about sound cards. It only gets
+//     frames of samples with a time.
+//   - How it fits in: core/speech_pipeline.rs passes the frames on to speech
+//     recognition in core/stt.
+//   - Sources: cpal_backend.rs records from a real microphone, and is only
+//     built with the "voice" feature. StubVoiceInputBackend records nothing.
+//   - Limits: this is for the older shell. A frame does not say how many
+//     channels it has.
 // ============================================================================
 
 use std::time::SystemTime;
 
-// ----------------------------------------------------------------------------
-// AudioFrame: The basic unit of raw voice data flowing through TalkOS.
-// ----------------------------------------------------------------------------
-//
-// Audio is chunked into small slices (e.g., 20-30 milliseconds). These slices
-// are uniform, timestamped, and contain normalized samples. This allows the
-// inference pipeline to operate on predictable, stream-friendly data.
-//
+/// A short piece of sound, about 30 milliseconds of it.
 #[derive(Debug, Clone)]
 pub struct AudioFrame {
-    /// Unique timestamp (OS monotonic time)
+    /// When the frame was put together, by the clock of the computer
     pub timestamp: SystemTime,
 
-    /// Normalized PCM samples (values typically in -1.0..1.0 range)
+    /// The samples, normally between -1.0 and 1.0. With two channels, left and
+    /// right come in turn.
     pub samples: Vec<f32>,
 
-    /// Sample rate in Hz (e.g., 16_000 or 48_000)
+    /// Samples a second for each channel (e.g., 16_000 or 48_000)
     pub sample_rate: u32,
 }
 
-// ----------------------------------------------------------------------------
-// VoiceInputError: Standardized error type for all microphone operations.
-// ----------------------------------------------------------------------------
-//
-// We avoid binding to any external audio library here. Instead, all concrete
-// backends (PulseAudio, WASAPI, ALSA, Linux Kernel driver hooks) will convert
-// their native errors into this enum.
-//
+/// What can go wrong with a microphone. Every backend turns the errors of its
+/// library into one of these.
 #[derive(Debug)]
 pub enum VoiceInputError {
     /// Microphone not found, not allowed, or currently in use.
@@ -66,58 +47,41 @@ pub enum VoiceInputError {
     InternalError(String),
 }
 
-// ----------------------------------------------------------------------------
-// VoiceInputBackend Trait
-// ----------------------------------------------------------------------------
-//
-// Every OS/platform-specific implementation (Linux ALSA, Windows WASAPI,
-// macOS CoreAudio, or even a mock test backend) must implement this trait.
-// This allows TalkOS Core to:
-//   - Start microphone capture
-//   - Stop it
-//   - Receive frames through a callback
-//
-// The callback-based design avoids over-buffering and reduces latency,
-// which is critical for real-time speech recognition.
-//
+// ============================================================================
+// Public API
+// ============================================================================
+
+/// What every source of sound can do.
+///
+/// Sound comes through a callback, so each frame can be used as soon as it is
+/// there.
 pub trait VoiceInputBackend {
-    /// Start capturing audio from the default microphone.
+    /// Starts to record from the default microphone.
     ///
-    /// The implementation must:
-    ///   - Begin streaming audio
-    ///   - Convert samples to normalized f32 PCM
-    ///   - Split into fixed-size frames
-    ///   - Invoke the provided callback for each frame
+    /// `on_frame` is called for every frame, with samples as f32 and every frame
+    /// of the same size. It may be called on another thread, which is why it has
+    /// to be Send and Sync. Returns an error if recording can not start.
     fn start_capture<F>(&self, on_frame: F) -> Result<(), VoiceInputError>
     where
         F: Fn(AudioFrame) + Send + Sync + 'static;
 
-    /// Stop capturing audio.
+    /// Stops recording. Returns an error if the device does not stop.
     fn stop_capture(&self) -> Result<(), VoiceInputError>;
 
-    /// Return true if the backend is actively capturing.
+    /// Returns true while it is recording.
     fn is_capturing(&self) -> bool;
 }
 
-// ----------------------------------------------------------------------------
-// StubVoiceInputBackend
-// ----------------------------------------------------------------------------
-//
-// During early development, we often want to compile and run the OS without
-// real microphone hardware configured. This stub backend satisfies the trait
-// but performs no audio operations.
-//
-// It allows:
-//   - Integration testing
-//   - Router and shell testing
-//   - CI pipelines without audio drivers
-//
+/// STUB: a microphone that never gives out any sound.
+///
+/// With it, code that needs a microphone can run where there is none.
+#[derive(Default)]
 pub struct StubVoiceInputBackend {
     active: std::sync::atomic::AtomicBool,
 }
 
 impl StubVoiceInputBackend {
-    /// Create a new stub backend.
+    /// Returns a stub that is not recording.
     pub fn new() -> Self {
         Self {
             active: std::sync::atomic::AtomicBool::new(false),
@@ -126,32 +90,37 @@ impl StubVoiceInputBackend {
 }
 
 impl VoiceInputBackend for StubVoiceInputBackend {
+    /// Marks the stub as recording. Never fails.
     fn start_capture<F>(&self, _on_frame: F) -> Result<(), VoiceInputError>
     where
         F: Fn(AudioFrame) + Send + Sync + 'static,
     {
         self.active.store(true, std::sync::atomic::Ordering::SeqCst);
-        // No-op, but system thinks audio is flowing.
+        // STUB: `on_frame` is never called, and it still says it records.
         Ok(())
     }
 
+    /// Marks the stub as not recording. Never fails.
     fn stop_capture(&self) -> Result<(), VoiceInputError> {
-        self.active.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.active
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         Ok(())
     }
 
+    /// Returns true between start and stop.
     fn is_capturing(&self) -> bool {
         self.active.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
-// Backend implementations
+// The real microphone. It needs the sound libraries of the system, so it is
+// only built on request.
+#[cfg(feature = "voice")]
 pub mod cpal_backend;
 
-// Re-export for convenience (used by talkos-shell)
+// A shorter path to the backend, for the older shell.
 #[allow(unused_imports)]
+#[cfg(feature = "voice")]
 pub use cpal_backend::CpalAudioBackend;
 
-// ============================================================================
 // END OF FILE
-// ============================================================================

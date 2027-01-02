@@ -21,7 +21,7 @@
 // Examples:
 //   "Tell me who invented TalkOS?" -> "who invented talkos"
 //   "What's TalkOS?"               -> "what is talkos"
-//   "Can you tell me about talk os" -> "tell me about talkos"
+//   "Can you tell me about talk os" -> "about talkos"
 // ============================================================================
 
 use std::collections::HashMap;
@@ -36,12 +36,14 @@ use std::collections::HashMap;
 ///   1. Convert to lowercase
 ///   2. Expand contractions (what's -> what is)
 ///   3. Normalize "talk os" -> "talkos"
-///   4. Remove common punctuation
-///   5. Strip leading conversational filler (tell me, can you, etc.)
-///   6. Strip trailing filler (right, please, etc.)
-///   7. Collapse multiple spaces to single space
+///   4. Replace punctuation with spaces
+///   5. Collapse multiple spaces to single space
+///   6. Strip leading conversational filler (tell me, can you, etc.)
+///   7. Strip trailing filler (right, please, etc.)
 ///
-/// This creates a canonical form for matching.
+/// This creates a canonical form for matching. Questions of the canon and the
+/// text of the user both go through it, so an expansion that is odd English
+/// does no harm: it is just as odd on both sides.
 pub fn normalize(text: &str) -> String {
     // Step 1: Convert to lowercase
     let mut normalized = text.to_lowercase();
@@ -78,6 +80,8 @@ pub fn normalize(text: &str) -> String {
 }
 
 /// Expand common contractions to their full forms
+///
+/// Only whole words are replaced, and the text has to be in lower case.
 fn expand_contractions(text: &str) -> String {
     let mut result = text.to_string();
 
@@ -98,22 +102,20 @@ fn expand_contractions(text: &str) -> String {
         ("that's", "that is"),
         ("thats", "that is"),
         ("it's", "it is"),
-        ("its", "it is"),  // Note: also possessive, but in questions usually contraction
+        ("its", "it is"), // Note: also possessive, but in questions usually contraction
         ("there's", "there is"),
         ("theres", "there is"),
         ("here's", "here is"),
         ("heres", "here is"),
-
         // Pronouns with verbs
         ("you're", "you are"),
         ("youre", "you are"),
         ("we're", "we are"),
-        ("were", "we are"),  // Ambiguous, but in questions usually contraction
+        ("were", "we are"), // Ambiguous, but in questions usually contraction
         ("they're", "they are"),
         ("theyre", "they are"),
         ("i'm", "i am"),
         ("im", "i am"),
-
         // Negatives
         ("don't", "do not"),
         ("dont", "do not"),
@@ -145,7 +147,6 @@ fn expand_contractions(text: &str) -> String {
         ("havent", "have not"),
         ("hadn't", "had not"),
         ("hadnt", "had not"),
-
         // Will/would/have contractions
         ("i'll", "i will"),
         ("ill", "i will"),
@@ -184,21 +185,27 @@ fn expand_contractions(text: &str) -> String {
     // Replace contractions with proper word boundary checking
     // We need to split by whitespace, check each word, and reassemble
     let words: Vec<&str> = result.split_whitespace().collect();
-    let expanded_words: Vec<String> = words.iter().map(|word| {
-        // Check if this word matches any contraction exactly
-        for (contraction, expansion) in &contractions {
-            if word == contraction {
-                return expansion.to_string();
+    let expanded_words: Vec<String> = words
+        .iter()
+        .map(|word| {
+            // Check if this word matches any contraction exactly
+            for (contraction, expansion) in &contractions {
+                if word == contraction {
+                    return expansion.to_string();
+                }
             }
-        }
-        (*word).to_string()
-    }).collect();
+            (*word).to_string()
+        })
+        .collect();
     result = expanded_words.join(" ");
 
     result
 }
 
 /// Strip leading conversational filler phrases
+///
+/// They are taken off again and again until none is left, so "okay so tell me
+/// who made this" becomes "who made this".
 fn strip_leading_filler(text: &str) -> String {
     let filler_phrases = [
         // Polite/conversational openers
@@ -229,7 +236,6 @@ fn strip_leading_filler(text: &str) -> String {
         "i need to know ",
         "just curious ",
         "quick question ",
-
         // Question markers that add no semantic value
         "let me ask you ",
         "i was wondering ",
@@ -245,7 +251,9 @@ fn strip_leading_filler(text: &str) -> String {
     while changed {
         changed = false;
         for filler in &filler_phrases {
-            if result.starts_with(filler) {
+            // "Everything" alone doesn't ask whether I know everything.
+            let rest = result.strip_prefix(filler);
+            if rest.is_some_and(|rest| *filler != "do you know " || rest.contains(' ')) {
                 result = result[filler.len()..].to_string();
                 changed = true;
                 break;
@@ -257,13 +265,10 @@ fn strip_leading_filler(text: &str) -> String {
 }
 
 /// Strip trailing conversational filler
+///
+/// Each phrase is tried once, in the order of the list.
 fn strip_trailing_filler(text: &str) -> String {
-    let filler_phrases = [
-        " right",
-        " please",
-        " thanks",
-        " thank you",
-    ];
+    let filler_phrases = [" right", " please", " thanks", " thank you"];
 
     let mut result = text.to_string();
 
@@ -296,6 +301,8 @@ pub struct AliasMatcher {
 
 impl AliasMatcher {
     /// Create a new alias matcher with no aliases
+    ///
+    /// It returns every text only normalized until aliases are added.
     pub fn new() -> Self {
         Self {
             aliases: HashMap::new(),
@@ -305,6 +312,9 @@ impl AliasMatcher {
     /// Add an alias mapping
     ///
     /// Both alias and canonical are normalized before storage.
+    ///
+    /// `alias` is another way to ask, `canonical` the question that it stands
+    /// for.
     pub fn add_alias(&mut self, alias: &str, canonical: &str) {
         let alias_norm = normalize(alias);
         let canonical_norm = normalize(canonical);
@@ -322,9 +332,20 @@ impl AliasMatcher {
             normalized
         }
     }
+
+    /// Returns the other phrasings of a question. `canonical` has to be
+    /// normalized already.
+    pub fn leading_to(&self, canonical: &str) -> Vec<&str> {
+        self.aliases
+            .iter()
+            .filter(|(_, to)| *to == canonical)
+            .map(|(alias, _)| alias.as_str())
+            .collect()
+    }
 }
 
 impl Default for AliasMatcher {
+    /// The same as `new`, for code that asks for a default value.
     fn default() -> Self {
         Self::new()
     }
@@ -338,19 +359,25 @@ impl Default for AliasMatcher {
 mod tests {
     use super::*;
 
+    /// Capitals and extra spaces are gone.
     #[test]
     fn test_normalize_basic() {
         assert_eq!(normalize("TalkOS"), "talkos");
         assert_eq!(normalize("  extra   spaces  "), "extra spaces");
     }
 
+    /// Question marks, commas and an apostrophe in a contraction are gone.
     #[test]
     fn test_normalize_punctuation() {
         assert_eq!(normalize("Who invented TalkOS?"), "who invented talkos");
         assert_eq!(normalize("What's TalkOS?"), "what is talkos");
-        assert_eq!(normalize("What is TalkOS, exactly?"), "what is talkos exactly");
+        assert_eq!(
+            normalize("What is TalkOS, exactly?"),
+            "what is talkos exactly"
+        );
     }
 
+    /// Contractions become whole words, with and without the apostrophe.
     #[test]
     fn test_normalize_contractions() {
         assert_eq!(normalize("what's talkos"), "what is talkos");
@@ -359,33 +386,51 @@ mod tests {
         assert_eq!(normalize("don't know"), "do not know");
     }
 
+    /// "Talk os" in two words is the same as "talkos".
     #[test]
     fn test_normalize_talk_os_spacing() {
         assert_eq!(normalize("what is talk os"), "what is talkos");
         assert_eq!(normalize("who invented talk os"), "who invented talkos");
     }
 
+    /// Polite words before a question are taken off.
     #[test]
     fn test_normalize_leading_filler() {
-        assert_eq!(normalize("tell me who invented talkos"), "who invented talkos");
-        assert_eq!(normalize("can you tell me what talkos is"), "what talkos is");
+        assert_eq!(
+            normalize("tell me who invented talkos"),
+            "who invented talkos"
+        );
+        assert_eq!(
+            normalize("can you tell me what talkos is"),
+            "what talkos is"
+        );
         assert_eq!(normalize("please explain talkos"), "explain talkos");
         assert_eq!(normalize("i want to know what this is"), "what this is");
         assert_eq!(normalize("hey what's talkos"), "what is talkos");
     }
 
+    /// Polite words behind a question are taken off.
     #[test]
     fn test_normalize_trailing_filler() {
-        assert_eq!(normalize("who invented talkos right"), "who invented talkos");
+        assert_eq!(
+            normalize("who invented talkos right"),
+            "who invented talkos"
+        );
         assert_eq!(normalize("what is talkos please"), "what is talkos");
     }
 
+    /// Several of them are taken off together, on both sides.
     #[test]
     fn test_normalize_multiple_fillers() {
-        assert_eq!(normalize("hey can you tell me what talkos is please"), "what talkos is");
+        assert_eq!(
+            normalize("hey can you tell me what talkos is please"),
+            "what talkos is"
+        );
         assert_eq!(normalize("okay so tell me who made this"), "who made this");
     }
 
+    /// An alias leads to its question, and any other text comes back
+    /// normalized.
     #[test]
     fn test_alias_matcher() {
         let mut matcher = AliasMatcher::new();
@@ -400,23 +445,15 @@ mod tests {
         );
 
         // Alias resolution
-        assert_eq!(
-            matcher.resolve("who made talkos"),
-            "who invented talkos"
-        );
+        assert_eq!(matcher.resolve("who made talkos"), "who invented talkos");
 
-        assert_eq!(
-            matcher.resolve("who created talkos"),
-            "who invented talkos"
-        );
+        assert_eq!(matcher.resolve("who created talkos"), "who invented talkos");
 
         // Unknown text (normalized but not aliased)
-        assert_eq!(
-            matcher.resolve("something else"),
-            "something else"
-        );
+        assert_eq!(matcher.resolve("something else"), "something else");
     }
 
+    /// An alias is found with polite words around it.
     #[test]
     fn test_alias_with_filler() {
         let mut matcher = AliasMatcher::new();
@@ -434,16 +471,21 @@ mod tests {
         );
     }
 
+    /// Texts as people speak them, with several things to clean up at once.
     #[test]
     fn test_comprehensive_normalization() {
         // Real voice input examples
         assert_eq!(normalize("Tell me, what's TalkOS?"), "what is talkos");
-        assert_eq!(normalize("Can you explain what talk os does?"), "explain what talkos does");
+        assert_eq!(
+            normalize("Can you explain what talk os does?"),
+            "explain what talkos does"
+        );
         assert_eq!(normalize("Hey, who's the creator?"), "who is the creator");
-        assert_eq!(normalize("I wanna know if you're a chatbot"), "if you are a chatbot");
+        assert_eq!(
+            normalize("I wanna know if you're a chatbot"),
+            "if you are a chatbot"
+        );
     }
 }
 
-// ============================================================================
 // END OF FILE
-// ============================================================================

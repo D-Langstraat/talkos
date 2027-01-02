@@ -1,0 +1,12 @@
+# What was said, what it asks for, the folder or bookmark, and a name when one was given. NONE is about something else.
+help me add the shared folder as a bookmark	ADD	shared folder	
+add my invoices to the sidebar	ADD	invoices	
+bookmark that folder	ADD	that folder	
+pin downloads to the sidebar of files	ADD	downloads	
+add the projects folder as a bookmark called Work	ADD	projects folder	Work
+remove the music bookmark	REMOVE	music	
+take downloads out of the sidebar	REMOVE	downloads	
+rename the share bookmark to Films	RENAME	share	Films
+what are my bookmarks	LIST		
+bookmark this page	NONE		
+add firefox to the dock	NONE		

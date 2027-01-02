@@ -1,0 +1,11 @@
+# What was said about TalkOS's own window, the part it is about (LINE, TALK or WINDOW), and where. NONE is about something else.
+move talkos chat bar to the bottom	LINE	bottom
+put the typing box at the bottom	LINE	bottom
+I want the line where I type at the top	LINE	top
+move the input field down to the bottom	LINE	bottom
+put the smart terminal on the left	WINDOW	left
+move yourself to the right	WINDOW	right
+move the clock to the bottom	NONE	
+put the dock at the bottom	NONE	
+move the chat about cars to the top	NONE	
+why is the chat bar at the bottom	NONE	

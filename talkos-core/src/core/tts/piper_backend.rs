@@ -1,98 +1,57 @@
 // ============================================================================
 // File: talkos-core/src/core/tts/piper_backend.rs
-// Module: Piper TTS Backend Implementation
+// Module: Piper Voice (backend)
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
-// Implements TtsBackend trait using Piper (neural TTS) as external binary.
+// Speaks with Piper, a program that makes a natural voice on this computer.
+// It implements TtsBackend for the older shell.
 //
-// Piper is a fast, local, neural text-to-speech system:
-//   - High-quality natural-sounding voices
-//   - Runs completely offline (no API calls)
-//   - Fast CPU inference using ONNX
-//   - Multiple language support
-//   - Much better quality than espeak-ng
-//
-// Requirements:
-//   - piper executable in PATH or specified location
-//   - ONNX voice model file (.onnx)
-//   - ONNX model config file (.onnx.json)
-//   - Audio player (Windows: built-in, Linux: aplay)
-//
-// Download:
-//   - Binary: https://github.com/rhasspy/piper/releases
-//   - Models: https://github.com/rhasspy/piper/releases/tag/2023.11.14-2
+//   - How it works: the text goes into piper, which writes a sound file. A
+//     player of the system plays that file, and then it is deleted.
+//   - Private: nothing leaves the computer. The sound file is in a folder
+//     that only the user can enter.
+//   - Needs the program piper, a voice file (.onnx, about 30 to 100 MB), the
+//     settings of that voice (.onnx.json) next to it, and on Linux the player
+//     aplay.
+//   - Where to get it: https://github.com/rhasspy/piper/releases
+//     The voices are at the release 2023.11.14-2 there.
+//   - Limits: the caller waits until the last word is spoken, and the first
+//     one comes only when the whole text is done.
 // ============================================================================
 
-use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use super::{TtsBackend, TtsError};
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::fs;
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
 
-use super::{TtsBackend, TtsError};
+// ============================================================================
+// Initialization
+// ============================================================================
 
-// ----------------------------------------------------------------------------
-// PiperTtsBackend
-// ----------------------------------------------------------------------------
-//
-// Neural TTS backend using Piper ONNX models.
-//
-// Features:
-//   - Natural-sounding speech (neural network)
-//   - Runs completely offline
-//   - Fast CPU inference (ONNX Runtime)
-//   - Multiple voices/languages available
-//   - High quality (~22kHz audio)
-//
-// Implementation Details:
-//   - Pipes text to piper via stdin
-//   - Piper outputs WAV file
-//   - Plays WAV using platform audio player
-//   - Cleans up temporary WAV files
-//
-// Workflow:
-//   1. echo "text" | piper --model model.onnx --output_file temp.wav
-//   2. Play temp.wav (PowerShell on Windows, aplay on Linux)
-//   3. Delete temp.wav
-//
-// Limitations:
-//   - Requires ONNX model files (~50-100MB per voice)
-//   - Slightly slower than espeak (neural inference)
-//   - Must have piper binary available
-//
-// ----------------------------------------------------------------------------
-
+/// The Piper voice: the program, its voice file and where the sound goes.
 pub struct PiperTtsBackend {
     initialized: Mutex<bool>,
-    piper_path: PathBuf,      // Path to piper executable
-    model_path: PathBuf,      // Path to .onnx model file
-    config_path: PathBuf,     // Path to .onnx.json config file
-    temp_dir: PathBuf,        // Directory for temporary WAV files
+    piper_path: PathBuf,  // Path to piper executable
+    model_path: PathBuf,  // Path to .onnx model file
+    config_path: PathBuf, // Path to .onnx.json config file
+    temp_dir: PathBuf,    // Directory for temporary WAV files
 }
 
 impl PiperTtsBackend {
-    /// Create a new Piper backend with specified paths.
+    /// Returns a voice from the paths of the program and of its voice file.
     ///
-    /// Args:
-    ///   piper_path - Path to piper executable (or just "piper" if in PATH)
-    ///   model_path - Path to .onnx model file
-    ///
-    /// The config file (.onnx.json) is expected to be alongside the model file.
-    ///
-    /// Example:
-    /// ```
-    /// let tts = PiperTtsBackend::new(
-    ///     "models/piper/piper",  // or "models/piper/piper.exe" on Windows
-    ///     "models/piper/en_US-lessac-medium.onnx"
-    /// );
-    /// ```
+    /// `piper_path` can be just "piper" if that is in PATH. The settings of the
+    /// voice are expected next to the voice file. Nothing is checked before
+    /// `initialize`.
     pub fn new<P: AsRef<Path>>(piper_path: P, model_path: P) -> Self {
         let model_path_buf = model_path.as_ref().to_path_buf();
         let config_path = Self::derive_config_path(&model_path_buf);
-        
-        // Use system temp directory for WAV files
-        let temp_dir = std::env::temp_dir();
+
+        // What is said out loud is for nobody else on this computer.
+        let temp_dir = crate::core::paths::runtime_dir();
 
         Self {
             initialized: Mutex::new(false),
@@ -103,22 +62,23 @@ impl PiperTtsBackend {
         }
     }
 
-    /// Derive config path from model path.
-    ///
-    /// Config files are always named the same as the model with .json appended.
-    /// e.g., "model.onnx" -> "model.onnx.json"
+    // ============================================================================
+    // Internal Helpers
+    // ============================================================================
+
+    /// Returns the path of the settings that belong to a voice file: the same name
+    /// with ".json" at the end, so "model.onnx" gives "model.onnx.json".
     fn derive_config_path(model_path: &Path) -> PathBuf {
         let mut config = model_path.as_os_str().to_owned();
         config.push(".json");
         PathBuf::from(config)
     }
 
-    /// Check if piper executable exists and is runnable.
+    /// Returns Ok if piper can be started, and an error that says where to get it
+    /// if not.
     fn check_piper_available(&self) -> Result<(), TtsError> {
-        // Try to run piper --version
-        let result = Command::new(&self.piper_path)
-            .arg("--version")
-            .output();
+        // Asking for the version is a harmless way to try it
+        let result = Command::new(&self.piper_path).arg("--version").output();
 
         match result {
             Ok(output) => {
@@ -138,7 +98,8 @@ impl PiperTtsBackend {
         }
     }
 
-    /// Check if model and config files exist.
+    /// Returns Ok if the voice file and its settings are both there, and an error
+    /// that names the missing one if not.
     fn check_model_files(&self) -> Result<(), TtsError> {
         // Check model file
         if !self.model_path.exists() {
@@ -159,26 +120,27 @@ impl PiperTtsBackend {
         Ok(())
     }
 
-    /// Generate a unique temporary WAV file path.
+    /// Returns the path for a new sound file, with the time in milliseconds in its
+    /// name. The file is not made here.
     fn get_temp_wav_path(&self) -> PathBuf {
         let timestamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_millis();
-        
+
         self.temp_dir.join(format!("talkos_tts_{}.wav", timestamp))
     }
 
-    /// Play a WAV file using the platform's audio player.
+    /// Plays a sound file and returns when it is over, or an error if that did not
+    /// work.
     ///
-    /// - Windows: Uses PowerShell's Start-Process with -Wait
-    /// - Linux/Unix: Uses aplay (ALSA player)
-    /// - macOS: Uses afplay
+    /// Every system has its own player: PowerShell on Windows, aplay on Linux and
+    /// afplay on macOS. The cfg lines keep only one of these parts when TalkOS is
+    /// built, and the others are not in the program at all.
     fn play_wav_file(&self, wav_path: &Path) -> Result<(), TtsError> {
         #[cfg(target_os = "windows")]
         {
-            // Windows: Use PowerShell to play the WAV file
-            // Start-Process blocks until playback completes with -Wait flag
+            // Windows: PlaySync returns when the sound is over
             let result = Command::new("powershell")
                 .arg("-Command")
                 .arg(format!(
@@ -210,7 +172,7 @@ impl PiperTtsBackend {
         {
             // Linux: Use aplay (ALSA player)
             let result = Command::new("aplay")
-                .arg("-q")  // Quiet mode
+                .arg("-q") // Quiet mode
                 .arg(wav_path)
                 .output();
 
@@ -236,9 +198,7 @@ impl PiperTtsBackend {
         #[cfg(target_os = "macos")]
         {
             // macOS: Use afplay (built-in)
-            let result = Command::new("afplay")
-                .arg(wav_path)
-                .output();
+            let result = Command::new("afplay").arg(wav_path).output();
 
             match result {
                 Ok(output) => {
@@ -262,13 +222,19 @@ impl PiperTtsBackend {
         #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
         {
             Err(TtsError::SynthesisFailed(
-                "Audio playback not supported on this platform".to_string()
+                "Audio playback not supported on this platform".to_string(),
             ))
         }
     }
 }
 
+// ============================================================================
+// Public API: The TtsBackend Trait
+// ============================================================================
+
 impl TtsBackend for PiperTtsBackend {
+    /// Checks that the program and the voice files are there. Returns an error
+    /// that says what is missing.
     fn initialize(&self) -> Result<(), TtsError> {
         // Check that piper executable exists
         self.check_piper_available()?;
@@ -283,6 +249,10 @@ impl TtsBackend for PiperTtsBackend {
         Ok(())
     }
 
+    /// Makes the sound, plays it, and returns when it is over.
+    ///
+    /// An empty text is no error and says nothing. Returns NotInitialized
+    /// before `initialize`, or an error if making or playing the sound failed.
     fn speak(&self, text: &str) -> Result<(), TtsError> {
         // Ensure backend is initialized
         if !self.is_initialized() {
@@ -294,7 +264,7 @@ impl TtsBackend for PiperTtsBackend {
             return Ok(());
         }
 
-        // Generate temporary WAV file path
+        // Where piper puts the sound
         let wav_path = self.get_temp_wav_path();
 
         // Start piper process
@@ -310,33 +280,29 @@ impl TtsBackend for PiperTtsBackend {
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| TtsError::CommandFailed(format!(
-                "Failed to spawn piper process: {}",
-                e
-            )))?;
+            .map_err(|e| {
+                TtsError::CommandFailed(format!("Failed to spawn piper process: {}", e))
+            })?;
 
-        // Write text to piper's stdin
+        // Write the text to piper. `take` moves the pipe into this block, so it
+        // is closed at its end. Piper takes that as the end of the text.
         if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(text.as_bytes())
-                .map_err(|e| TtsError::SynthesisFailed(format!(
-                    "Failed to write text to piper: {}",
-                    e
-                )))?;
+            stdin.write_all(text.as_bytes()).map_err(|e| {
+                TtsError::SynthesisFailed(format!("Failed to write text to piper: {}", e))
+            })?;
         }
 
         // Wait for piper to finish generating WAV
-        let output = child.wait_with_output()
-            .map_err(|e| TtsError::CommandFailed(format!(
-                "Failed to wait for piper: {}",
-                e
-            )))?;
+        let output = child
+            .wait_with_output()
+            .map_err(|e| TtsError::CommandFailed(format!("Failed to wait for piper: {}", e)))?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            
+
             // Clean up WAV file if it was created
             let _ = fs::remove_file(&wav_path);
-            
+
             return Err(TtsError::SynthesisFailed(format!(
                 "Piper synthesis failed: {}",
                 stderr
@@ -346,7 +312,7 @@ impl TtsBackend for PiperTtsBackend {
         // Check if WAV file was created
         if !wav_path.exists() {
             return Err(TtsError::SynthesisFailed(
-                "Piper did not generate WAV file".to_string()
+                "Piper did not generate WAV file".to_string(),
             ));
         }
 
@@ -362,68 +328,15 @@ impl TtsBackend for PiperTtsBackend {
         play_result
     }
 
+    /// Returns true after `initialize` worked.
     fn is_initialized(&self) -> bool {
         *self.initialized.lock().unwrap()
     }
 
+    /// Returns the name of this backend.
     fn name(&self) -> &str {
         "Piper"
     }
 }
 
-// ============================================================================
-// USAGE EXAMPLES
-// ============================================================================
-//
-// Basic usage (piper in PATH):
-// ```
-// let tts = PiperTtsBackend::new(
-//     "piper",
-//     "models/en_US-lessac-medium.onnx"
-// );
-// tts.initialize()?;
-// tts.speak("Hello, world!")?;
-// ```
-//
-// Custom piper path:
-// ```
-// let tts = PiperTtsBackend::new(
-//     "models/piper/piper",  // or "models/piper/piper.exe" on Windows
-//     "models/piper/en_US-amy-medium.onnx"
-// );
-// tts.initialize()?;
-// tts.speak("This sounds much better than espeak!")?;
-// ```
-//
-// Error handling:
-// ```
-// match tts.speak("Hello") {
-//     Ok(()) => println!("Speech completed"),
-//     Err(TtsError::NotInitialized) => eprintln!("TTS not initialized!"),
-//     Err(e) => eprintln!("TTS error: {}", e),
-// }
-// ```
-//
-// ============================================================================
-// RECOMMENDED VOICE MODELS
-// ============================================================================
-//
-// High Quality (English):
-//   - en_US-lessac-medium.onnx (male, clear, ~63MB)
-//   - en_US-amy-medium.onnx (female, natural, ~63MB)
-//   - en_GB-alan-medium.onnx (British male, ~63MB)
-//
-// Fast/Lightweight:
-//   - en_US-lessac-low.onnx (male, faster, ~28MB)
-//   - en_US-amy-low.onnx (female, faster, ~28MB)
-//
-// Download models from:
-//   https://github.com/rhasspy/piper/releases/tag/2023.11.14-2
-//
-// Each model requires both files:
-//   - model_name.onnx (neural network)
-//   - model_name.onnx.json (configuration)
-//
-// ============================================================================
 // END OF FILE
-// ============================================================================

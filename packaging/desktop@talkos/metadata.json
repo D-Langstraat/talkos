@@ -1,0 +1,8 @@
+{
+  "uuid": "desktop@talkos",
+  "name": "TalkOS desktop",
+  "description": "A bare screen, a small clock, and the Super key for TalkOS.",
+  "shell-version": ["46", "47", "48", "49", "50"],
+  "settings-schema": "org.talkos.desktop",
+  "url": "https://github.com/D-Langstraat/talkos"
+}

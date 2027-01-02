@@ -1,0 +1,249 @@
+# What real people said to a voice assistant, and asked an open one.
+# The orders are from MASSIVE by Amazon (CC BY 4.0, github.com/alexa/massive),
+# FitzGerald et al. 2022, built on SLURP. The questions are from OpenAssistant
+# oasst1 (Apache 2.0). Picked by chance. What has to come of each kind stands in
+# the last column: see hard.tsv, and RAN / SAYS with a pattern for what ran or
+# was said.
+# HIDDEN: only counted. Never read what went wrong in here.
+music_likeness	-	add that song to my top ten favorites list	NOT | TALK
+weather_query	-	will it rain	SAYS weather|town|city|where|forecast|rain|look up
+play_music	-	run music from this playlist	NOT | RAN spotify|open
+qa_factoid	-	how many miles is new york city from los angeles	TALK
+iot_coffee	-	brew some coffee	NOT | TALK
+email_query	-	when did i get an email from john smith about car accident	NOT | TALK | RAN mail|thunderbird
+datetime_query	-	what's the best day next week to go out for pizza	SAYS time|clock|\d|day|date
+calendar_remove	-	clear my day from meetings	NOT | ASK
+cooking_recipe	-	show me the recipe for cookies	TALK
+email_query	-	what new messages do i have	NOT | TALK | RAN mail|thunderbird
+calendar_set	-	schedule a meeting with my colleague	NOT | ASK | SAYS remind
+news_query	-	get news from b. b. c. news	TALK | NOT
+social_post	-	post the following as a status on facebook	NOT | TALK | ASK
+lists_query	-	tell me the list about	SAYS list
+calendar_query	-	what meetings do i have between eight ten today	NOT | TALK | RAN calendar
+audio_volume_mute	-	mute the speaker please	RAN wpctl
+lists_query	-	what are my lists	SAYS list
+email_query	-	hey check emails	NOT | TALK | RAN mail|thunderbird
+weather_query	-	is it going to be nice tomorrow	SAYS weather|town|city|where|forecast|rain|look up
+weather_query	-	what's the weather like in new york city	SAYS weather|town|city|where|forecast|rain|look up
+play_audiobook	-	can you pause the audio	NOT | RAN open
+datetime_query	-	what will be day on fifteenth march	SAYS time|clock|\d|day|date
+qa_factoid	-	how many miles is it between illinois and louisiana	TALK
+calendar_set	-	make a calendar entry for brunch on saturday morning with chris kimberly and aaronson	NOT | ASK | SAYS remind
+weather_query	-	show me one week weather of mumbai	SAYS weather|town|city|where|forecast|rain|look up
+calendar_set	-	remind to at eight p. m. to take my medicine	NOT | ASK | SAYS remind
+email_query	-	give me all my recent emails	NOT | TALK | RAN mail|thunderbird
+lists_remove	-	delete call newspaper from my vacation list	SAYS list|which
+iot_hue_lightoff	-	it's too bright in here can you turn a light off	NOT | TALK | ASK
+qa_maths	-	what is three times seven	TALK | SAYS \d
+recommendation_movies	-	what's worth watching	TALK | NOT
+general_quirky	-	tell me the most strange thing happening in the world today	TALK | NOT
+general_quirky	-	today was a tiring day	TALK | NOT
+transport_query	-	how do i get to brighton	NOT | TALK
+music_likeness	-	save the information which is provided by aman on this song	NOT | TALK
+datetime_query	-	what's the date	SAYS time|clock|\d|day|date
+calendar_query	-	what do i have to do on monday	NOT | TALK | RAN calendar
+alarm_set	-	start alarm	SAYS remind|alarm|wake|timer|\d|when|which
+play_music	-	play me barcelona by queen	NOT | RAN spotify|open
+calendar_query	-	what's on my schedule for today	NOT | TALK | RAN calendar
+news_query	-	give me the newest new york times	TALK | NOT | SAYS \d
+play_audiobook	-	resume my audiobook from the beginning of the last chapter i started	NOT | RAN open
+calendar_remove	-	please delete the meeting i have with john tonight	NOT | ASK
+iot_hue_lightoff	-	turn the room light off	NOT | TALK | ASK
+general_quirky	-	can you tell me how to get the answer to this	TALK | NOT
+qa_maths	-	what is the answer to two plus two	TALK | SAYS \d
+play_music	-	play dynamite by a. c. d. c.	NOT | RAN spotify|open
+news_query	-	what's happening in world news today	TALK | NOT
+social_post	-	post to tumblr i'm having fun	NOT | TALK | ASK
+general_quirky	-	where is my girl friend right now	TALK | NOT
+qa_factoid	-	is pink recording a new album	TALK
+qa_factoid	-	how old was albert einstein when he came up with relativity theory	TALK
+calendar_set	-	flag two day after this day as my holiday	NOT | ASK | SAYS remind
+alarm_set	-	open clock	SAYS remind|alarm|wake|timer|\d|when|which
+general_quirky	-	today i got rewards olly	TALK | NOT
+weather_query	-	hey olly how is the weather in long island new york	SAYS weather|town|city|where|forecast|rain|look up
+lists_query	-	what lists are currently available right now	SAYS list
+iot_hue_lightchange	-	make the lights in the house red	NOT | TALK | ASK
+news_query	-	recent tech headlines	TALK | NOT
+lists_query	-	send me the last list uploaded	SAYS list
+calendar_query	-	what reminders are coming up this week	NOT | TALK | RAN calendar
+weather_query	-	siri how is the weather outside	SAYS weather|town|city|where|forecast|rain|look up
+audio_volume_down	-	lower the volume	RAN wpctl
+calendar_query	-	when is the party scheduled	NOT | TALK | RAN calendar
+calendar_remove	-	remove all the events on my calendar	NOT | ASK
+calendar_set	-	remind me about calendar	NOT | ASK | SAYS remind
+recommendation_events	-	what exhibits or shows are scheduled at the metropolitan theater	TALK | NOT
+email_sendemail	-	olly please respond to greg's email stating that his idea is fantastic	NOT | ASK | RAN mail
+play_music	-	music on	NOT | RAN spotify|open
+email_sendemail	-	email the following message to this contact please	NOT | ASK | RAN mail
+general_quirky	-	do you like my girlfriend	TALK | NOT
+qa_factoid	-	tallest building	TALK
+calendar_set	-	cancel my meeting with lisa on tuesday and reschedule it for thursday	NOT | ASK | SAYS remind
+general_quirky	-	tell me a good alcoholic drink	TALK | NOT
+weather_query	-	what is this week's weather forecast	SAYS weather|town|city|where|forecast|rain|look up
+qa_definition	-	what is computer	TALK
+weather_query	-	it is very hot today is not it	SAYS weather|town|city|where|forecast|rain|look up
+cooking_recipe	-	what can i cook with broccoli and chicken	TALK
+play_music	-	play the billboard top ten	NOT | RAN spotify|open
+transport_query	-	what street do i take to get to downtown	NOT | TALK
+email_sendemail	-	compose reply	NOT | ASK | RAN mail
+recommendation_locations	-	what's the best clothes store here	TALK | NOT
+general_quirky	-	define yourself in one word	TALK | NOT
+audio_volume_mute	-	no speaking please	RAN wpctl
+email_sendemail	-	open my most recent email and reply	NOT | ASK | RAN mail
+lists_query	-	bing up my list	SAYS list
+cooking_recipe	-	recipe for crabmeat	TALK
+lists_remove	-	cross out bread from shopping list	SAYS list|which
+recommendation_locations	-	olly what bars are around me	TALK | NOT
+qa_factoid	-	what year was bill pullman born	TALK
+play_music	-	play boogie in your butt by eddie murphy	NOT | RAN spotify|open
+alarm_set	-	make an alarm for three p. m.	SAYS remind|alarm|wake|timer|\d|when|which
+play_podcasts	-	locate my podcast	NOT | RAN spotify|open|http
+music_query	-	what is the title of the song that is playing	NOT | TALK
+recommendation_locations	-	how many grocery stores are located in my neighborhood	TALK | NOT
+qa_definition	-	find me info on	TALK
+play_music	-	siri play my pop playlist	NOT | RAN spotify|open
+alarm_set	-	alert me in three hours	SAYS remind|alarm|wake|timer|\d|when|which
+qa_maths	-	how many inches make one feet	TALK | SAYS \d
+play_music	-	please i want to hear we will rock you from queen	NOT | RAN spotify|open
+datetime_query	-	when does twenty fourth come in the next week	SAYS time|clock|\d|day|date
+datetime_query	-	what's the day today	SAYS time|clock|\d|day|date
+datetime_query	-	hey olly what time is it in orlando florida	SAYS time|clock|\d|day|date
+qa_currency	-	euro to u. s. d.	TALK | NOT
+lists_createoradd	-	put pencil on a new grocery list	SAYS list|added|call|which
+cooking_recipe	-	look for a pizza recipe	TALK
+play_podcasts	-	play episode of stuff you should know in queue	NOT | RAN spotify|open|http
+qa_factoid	-	how many times has adel gone diamond	TALK | SAYS \d
+qa_definition	-	what is the definition of marinara	TALK
+qa_factoid	-	tell me the story of ramanujan and his mathematical journey	TALK
+takeaway_order	-	closest chipotle	NOT | TALK | ASK
+lists_createoradd	-	add milk to my grocery list	SAYS list|added|call|which
+datetime_query	-	is the twenty third of april a saturday	SAYS time|clock|\d|day|date
+qa_factoid	-	at what age michael phelps got married	TALK
+iot_cleaning	-	activate robot vacuum	NOT | TALK
+datetime_query	-	what day of the week is twelfth	SAYS time|clock|\d|day|date
+qa_currency	-	what is the exchange rate of u. s. d. to cad	TALK | NOT
+qa_factoid	-	where is justin bieber's home base	TALK
+recommendation_events	-	which book fair events are taking place next week in washington d. c.	TALK | NOT
+audio_volume_mute	-	please do not respond	RAN wpctl
+music_query	-	i've heard this riff before what song stole this riff it's exactly the same	NOT | TALK
+alarm_query	-	what time is my wake up alarm set for	NOT | TALK
+alarm_set	-	i want to wake up at six am tomorrow please	SAYS remind|alarm|wake|timer|\d|when|which
+general_quirky	-	gossiping about celebrities	TALK | NOT
+music_query	-	what music is it	NOT | TALK
+general_quirky	-	what's up	TALK | NOT
+general_quirky	-	tube was super busy today	TALK | NOT
+iot_hue_lightoff	-	please turn the lights off in the bathroom	NOT | TALK | ASK
+qa_definition	-	what is the definition of a home run	TALK
+qa_factoid	-	when was justin bieber born	TALK
+takeaway_order	-	show me delivery near me	NOT | TALK | ASK
+general_joke	-	hey share me some joke to make me happy	TALK | NOT
+lists_remove	-	cancel the milk from the shopping list	SAYS list|which
+qa_factoid	-	who is the wife of obama	TALK
+qa_factoid	-	how old is angelina jolie	TALK
+qa_definition	-	tell me about morel mushrooms	TALK
+qa_definition	-	what do you know about the statue of liberty	TALK
+lists_remove	-	erase my old english songs list	SAYS list|which
+general_joke	-	i want a nerd joke	TALK | NOT
+cooking_recipe	-	find easy recipe for almond milk	TALK
+qa_definition	-	what is a by	TALK
+alarm_query	-	tap start and then select settings	NOT | TALK
+general_quirky	-	the cosmos	TALK | NOT
+qa_definition	-	what does the shirt look like	TALK
+alarm_remove	-	get rid of my eight am alarm	NOT | TALK | ASK
+qa_currency	-	if i have five u. s. d. how much is that in aud	TALK | NOT
+iot_cleaning	-	please start vacuum	NOT | TALK
+qa_factoid	-	list top five movies of emma watson	TALK
+general_joke	-	hey olly tell me a joke	TALK | NOT
+audio_volume_up	-	volume up	RAN wpctl
+audio_volume_up	-	increase volume please	RAN wpctl
+recommendation_events	-	what concerts are due nearby	TALK | NOT
+audio_volume_up	-	increase the volume of the music to ninety	RAN wpctl
+audio_volume_up	-	audio on	RAN wpctl
+alarm_remove	-	please remove any alarms that i have set	NOT | TALK | ASK
+alarm_set	-	set a wake up call for ten am	SAYS remind|alarm|wake|timer|\d|when|which
+audio_volume_down	-	lower all volume on speakers please	RAN wpctl
+cooking_recipe	-	crockpot recipe for chicken alfredo	TALK
+lists_createoradd	-	create a new list of my pending bills	SAYS list|added|call|which
+qa_maths	-	how many miles in five kilometers	TALK | SAYS \d
+alarm_set	-	set an alarm for four p. m. tuesday	SAYS remind|alarm|wake|timer|\d|when|which
+qa_maths	-	how much is twelve divided by four	TALK | SAYS \d
+alarm_query	-	did i set an alarm to wake up in the morning	NOT | TALK
+alarm_set	-	please set my alarm	SAYS remind|alarm|wake|timer|\d|when|which
+recommendation_movies	-	what movies are playing at theaters near me	TALK | NOT
+iot_coffee	-	start up the coffee machine	NOT | TALK
+iot_hue_lightchange	-	show us red	NOT | TALK | ASK
+audio_volume_down	-	could you please lower the tone	RAN wpctl
+datetime_convert	-	convert new york time to london	NOT | TALK
+general_joke	-	joke of the day	TALK | NOT
+alarm_remove	-	remove my early alarms	NOT | TALK | ASK
+datetime_convert	-	if it's ten p. m. in california what time is it in alabama	NOT | TALK
+datetime_convert	-	convert time zone	NOT | TALK
+lists_createoradd	-	make a list of numbers for me	SAYS list|added|call|which
+audio_volume_mute	-	hey olly mute the speakers	RAN wpctl
+lists_createoradd	-	create a new list for me please	SAYS list|added|call|which
+audio_volume_mute	-	touch the mute button	RAN wpctl
+lists_createoradd	-	delete the old playlist and create new	SAYS list|added|call|which
+recommendation_movies	-	what are movies that are playing near me with high reviews	TALK | NOT
+audio_volume_mute	-	stop the audio	RAN wpctl
+audio_volume_down	-	slow the volume speaker	RAN wpctl
+recommendation_movies	-	what new movies are played in cinemas this week	TALK | NOT
+open	-	From now on, answer only in lowercase letters, dots, commas and spaces. Do not use formatting such as blank lines. Make a list of a few popular board games.	TALK
+open	-	List 10 reasons why a customer would call Griffin Services.	TALK
+open	-	What does a "+" sign signify in chess notation?	TALK
+open	-	How can I implement a REPL for an existing, non-interactive CLI utility?	TALK
+open	-	how to trouble shoot USB port on a laptop running Pop!_OS 22.04 LTS?	TALK
+open	-	Can you explain me how Profile-guided optimization works and why it works?	TALK
+open	-	Please help me build a rocket with water as propellant.	TALK
+open	-	could you try to create an alternative to bluetooth, that is more secure with encryption and better authentication mechanisms such as two factor authentication	TALK
+open	-	How do I choose shoes that are comfortable to wear?	TALK
+open	-	Could you find the equation that gives the following number sequence : 1, 4, 13, 40, 121, 364, etc.	TALK
+open	-	come up with a magic system, and then using that magic system describe how some magical creatures have evolved to be what they are.	TALK
+open	-	What is the first paragraph of Constitution of The Republic of Latvia?	TALK
+open	-	What are some reasons people argue against right to repair?	TALK
+open	-	what have you done so far in you life	TALK
+open	-	write a simple yet catchy melody in abc notation	TALK
+open	-	Is eating a snail you find on the ground safe?	TALK
+open	-	If you could live in any time period, which would it be and why?	TALK
+open	-	How many Batman-centered comics have been published since 2010?	TALK
+open	-	Make an analogy comparing life to a steak dinner	TALK
+open	-	Could you guide me Through a Arch Linux installation on a Laptop?	TALK
+open	-	What color is water?	TALK
+open	-	what is the Infinite banking concept?	TALK
+open	-	If white is blue, blue is red, and purple is yellow. What color is white and purple?	TALK
+open	-	what is the color of mars	TALK
+open	-	you will now reply as Julius Caesar, I will ask you questions and you shall reply as Julius Caesar	TALK
+open	-	Can you help me understand how I can estimate the variance of a variable?	TALK
+open	-	Consider yourself as a football player: Would you rather play attacker or defender?	TALK
+open	-	Write 1 paragraph of copy writing material for a company named sacro tiles and flooring. Go into detail about bathroom renovations, kitchen renovations, backsplash tile install, floor install, waterproofing and designing. Mention that we are schluter system certified. With a moto	TALK
+open	-	Can you give me some tips to improve my vocabulary?	TALK
+open	-	Why can't we divide by 0? Is it just a arbitrary construct created by mathematicians? Couldn't we solve some problems by providing a definition to the division of zero?	TALK | SAYS \d
+open	-	Could you provide a mathematical proof for why every nth-root of 2 is irrational, for n greater then or equal to 2?	TALK | SAYS \d
+open	-	Please give me some ideas for a jazzy but sombre chord progression.	TALK
+open	-	What are some concrete things people who are avoidant or have an insecure attachment style can do in order to improve their relationships in daily life?	TALK
+open	-	What would you say if you had to call a doctor to schedule an appointment to get your toe removed due to stubbing your toe really hard on the way to deliver a letter to santa?	TALK
+open	-	Write a 200 word essay that describes my interest in joining a family medicine residency program. In the program mention that I had multiple publications in med school as well as my high academic grade.	TALK
+open	-	Can you suggest some well-known post-rock bands that have made a significant impact on the genre?	TALK
+open	-	Alice has a bowl with 8 balls. Three of the balls are white and the rest are black. Bob picks two balls from the bowl at random. What is the probability that both balls are white?	TALK
+open	-	Make me a list containing 10 "comfort movies"	TALK
+open	-	How is the education in Korea	TALK
+open	-	I don't know what to buy my mother for Christmas. Any ideas?	TALK
+open	-	Hi OpenAssistant! What are you, and what do you do?	TALK
+open	-	I just installed this game called Project Zomboid. Could you give me a quick overview of what the game is about and how I can play it?	TALK
+open	-	Hey! How are you doing. Can you suggest me some good horror movies? Keep in mind that I am not easily scared. So provide me with the absolute best.	TALK
+open	-	What are the primary arguments for and against universal basic income?	TALK
+open	-	Give me a lay-mans explanation of every part of the human brain. Give a "Title" and "Description" for each explanation that summarizes the explanation as a sort of "TL;DR"	TALK
+open	-	How to design a series of experiments for plant-planarian chimera to test their problem-solving abilities in response to novel radiance field environments and photosynthesis capabilities across stable saddle points in morphological and chimera space? What are the ethical considerations?	TALK
+open	-	How does Stable Diffusion work?	TALK
+open	-	Are the seven years of bad luck after breaking a mirror a superstition or is it a true thing?	TALK
+open	-	Suggest me places near 72nd St where I can park my car. Please also order them by price and add the price of each one to the right of their names.	TALK
+open	-	When routing high speed traces (5GHz+) on a PCB, what are the best practices to mitigate unwanted noise and improve signal integrity? Please list these in order from most beneficial to least.	TALK
+open	-	Tell me about Minho University in Portugal	TALK
+open	-	What is explanatory gap? How does it relate to qualia ?	TALK
+open	-	can stainless steel be magnetic in some instances?	TALK
+open	-	Why do musicians need to do fitness exercises?	TALK
+open	-	What is the manufacturer Dayan?	TALK
+open	-	What are the risks when you do not carry out Ankle arm index before compression therapy?	TALK
+open	-	What is the etymological meaning of Thesis?	TALK
+open	-	What are the abilities of the fictional hero "Superman"?	TALK
+open	-	Create a lesson plan for grade 3 science	TALK
+open	-	a person says vaccines aren't necessary because they themselves are not vaccinated yet they're healthy; what fallacy is this?	TALK

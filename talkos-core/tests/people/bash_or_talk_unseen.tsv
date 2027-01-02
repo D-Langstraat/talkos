@@ -1,0 +1,104 @@
+# The same, by other people. Nobody looks at the misses, only at the number.
+bash	total=0\nfor d in /var/log/*; do\n  total=$((total + 1))\ndone\necho "there are $total logs, clear them all"
+bash	#!/usr/bin/env bash\n# turn off the wifi\necho "shut down the computer now"
+bash	files=$(ls ~/Downloads)\necho "$files"
+bash	until ping -c1 10.0.0.1; do sleep 2; done
+bash	if grep -q root /etc/passwd; then\n  echo "lock my screen"\nelse\n  echo "log out"\nfi
+bash	while true; do date; sleep 1; done
+bash	port=8080 node server.js
+bash	unset HISTFILE
+bash	alias ll='ls -l'
+bash	cat << 'END'\nempty the trash\nEND
+bash	backup() { cp -r "$1" /tmp; }\nbackup ~/work
+bash	[ -e a.txt ] || touch a.txt
+bash	free -m\nuptime\nlsblk
+bash	mkdir garden\ncd garden\ntouch seeds.txt
+bash	wget https://example.org/file.zip\nunzip file.zip
+bash	ip addr | grep inet
+bash	ls -1 | wc -l
+bash	lscpu | grep Model
+bash	find /etc -type f -mtime -7
+bash	grep -n "restart the computer" manual.txt
+bash	echo "play the radio" >> todo.md
+bash	echo turn the sound off
+bash	printf "delete all chats\n"
+bash	cal 2026
+bash	cp draft.odt draft-old.odt
+bash	git log --oneline -5
+bash	git clone https://example.org/tools.git
+bash	python3 -m http.server 8000
+bash	awk -F: '{ print $1 }' /etc/passwd | sort
+bash	sed -i 's/night/day/g' poem.txt
+bash	curl wttr.example.org
+bash	journalctl -u ssh --since today
+bash	ls /usr/share/applications
+bash	zip -r trip.zip Pictures/trip
+bash	ssh ana@192.168.0.4
+bash	echo ${#PATH}
+bash	pkill -f player
+bash	/usr/bin/env
+bash	false || echo "open the calculator"
+bash	xdg-open https://example.org
+bash	if true; then echo a
+bash	grep 'half a quote notes.txt
+bash	stat plan.txt
+bash	head -n 3 list.csv
+bash	sudo systemctl restart cups
+bash	```\ndf -h\necho "free up space"\n```
+bash	$ whoami
+bash	$ mkdir a\n$ ls a
+bash	sort < words.txt | uniq -c
+bash	env | sort
+bash	pwd; ls; date
+bash	mv notes.txt archive/ && ls archive
+bash	seq 1 5 | while read n; do echo "$n"; done
+unknown	fortunes --all
+unknown	toilet "hello there"
+unknown	ncdu ~/Videos
+unknown	cd ~/Music\nncdu .
+talk	open the calculator
+talk	who is on my wifi
+talk	date
+talk	find pictures of the dog
+talk	find everything about the boat trip
+talk	show me my newest files and open the first
+talk	how full is the disk
+talk	throw away the old zip files
+talk	make a file called plan
+talk	shut down in ten minutes
+talk	clear the trash please
+talk	put on some jazz
+talk	make the cursor larger
+talk	mute the sound and turn on dark mode
+talk	what does ls -la mean?
+talk	explain tar to me
+talk	sort these by size
+talk	time for bed
+talk	kill all windows
+talk	free space
+talk	cat videos
+talk	are my files backed up?
+talk	hi paco,\ncan you help me with my printer?\nit won't print
+talk	paint\nbrushes\ntape
+talk	turn on do not disturb\nthen play music
+talk	wake me at 7
+talk	write a letter to my landlord
+talk	get me blender
+talk	make it quieter
+talk	test my speakers
+talk	E: Unable to locate package gimpp
+talk	we paid $40 | they paid $30
+talk	cats > dogs
+talk	close the browser; it is slow
+talk	idea: a garden app
+talk	12 * 7
+talk	copy the last answer
+talk	watch the disk
+talk	screen goes black sometimes
+talk	last week's photos
+talk	last
+talk	top 5 biggest files
+talk	search for "rent 2026" in my documents
+talk	call me "captain"
+talk	move downloads
+talk	the wifi drops every hour - any idea

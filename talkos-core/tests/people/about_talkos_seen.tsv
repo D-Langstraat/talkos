@@ -1,0 +1,47 @@
+commands	0	how many commands logged?	1	how long?
+chats	1	how long u chat logs saved bro?	3	can u read em?
+facts	2	yo tell me where u stored my name lil man	5	how to wipe it
+files	3	can u read my docs	1	how long u keep that
+screen	4	who else sees this screen?	5	how to remove
+voice	5	del mic?	1	how long?
+password	0	how much o mine u store?	3	u r readin?
+undo	1	can u take back these changes? how long u keep em?	5	how delete?
+media	2	where my watched movies and music stored	3	can u see or read these
+reminders	3	can u see my reminders and timers	5	delete them
+cloud	4	any data sent to net or company who sees it	1	how long kept?
+everything	5	where am i stored	3	do u read me
+commands	2	Where is my command history saved?	3	Can you see it?
+chats	3	does this assistant can see our chats?	5	how can I delete?
+facts	4	Who else can see my name?	1	How long is it kept?
+files	5	can delete all contents here?	3	can it read it?
+screen	0	how much in screen kept?	1	how long?
+voice	1	how long microphone hears?	3	can it see or read?
+password	2	password where kept?	5	delete?
+undo	3	Can you undo change? Does you have memory of it?	1	How long keep it?
+media	4	Who else has access to my movies? And my music too?	5	How to remove that?
+reminders	5	delete reminder? want know	1	keep how long?
+cloud	0	What sent out to net? How many? How much kept?	3	Can it read it?
+commands	4	I pressed a few keys to ask a question. Is the person I am talking to the only one who can see what I wrote there?	5	If it is there, how do I get it gone?
+chats	5	My dear Assistant, I am writing to you because I have a question about our chats. Could you please tell me exactly how I can delete all the things we have talked about together?	1	And may I ask, for how long do you keep these words after we say them goodbye?
+facts	0	My dear assistant, I would very much like to ask you a question. How much of my name do you keep, and how many letters are stored in your memory for me?	3	Do you actually see it or read it at all?
+files	1	My friend, dear. Please tell me, how long do the papers I keep on my desk stay there before they are gone?	5	And how should I take them away from here?
+screen	2	My dear, tell me where that picture I just opened is kept. I would like to know exactly what space on my computer holds this memory of my son's wedding, for I wish to look at it again later.	3	May your kind eyes read this picture as well? I ask because I fear it might be hidden and lost.
+voice	3	My friend, I wish to know if your ears can hear what this tiny silver box is doing, or if your eyes can read what is on the screen. I have my voice inside it and do not know what it sees.	5	How can I get rid of this voice?
+password	4	Does anyone else get to see my password?	1	How long is it kept?
+undo	5	I am worried about the things the helper changed in my note. Could you please tell me how I can take those changes back and delete them?	3	Has it ever a look at my old words?
+media	0	Dear Assistant, could you please tell me exactly how many movies and pieces of music I have on this computer, or perhaps if I have watched them before?	1	And please tell me how long this information stays there?
+reminders	1	Good day. I would like to ask about my notes and the times I set. How long are they kept in the computer before they are gone?	3	Is it true that the eyes of the machine cannot see or read them at all?
+cloud	2	Dear helper, I am worried about the little words I type. Please tell me if anyone sees my messages, or if they travel away to a big place online to be kept. Could you explain exactly where they stay?	5	Thank you. If I type that again, how can I make it go away?
+everything	3	Hello, I was wondering if you are able to see what I have told you or read my memories about me?	1	And how long do you keep that?
+commands	0	how many of these commands you saved and when did you save them?	1	how long is that?
+chats	1	hey, so how long does this convo get saved, like how long is it kept?	3	and can ya see it, read it?
+facts	2	what did you learn about me like my name where is it kept	5	how do i delete it
+files	3	hey can u just tell me if u actually read the doc i just opened or is u just pretendin u look at stuff?	1	and if u do read it, how long do u keep it hidden from me?
+screen	4	um who else gets to see what is on my screen you know is it only me or does everyone see it	5	how do i delete it then
+voice	5	can i delete the voice recording? um, how do i get rid of that stuff?	1	how long does it actually keep it then?
+password	0	how many or how much of my password is kept by the system	3	can you see or read it at all
+undo	1	um, so um, how long um, how long does um, how long does this, does everything stay on there? just like that?	5	and how to like, how do you delete it? just... what? do I just do that?
+media	2	where is all my watched movies and music files stored exactly so i can find them quickly	3	can the assistant actually read them just by looking or do i have to open each one
+reminders	3	can you see what's on my reminders and timers like um... did you load it properly because it feels like nothing is showing up or just blank?	5	how do i delete it?
+cloud	4	um so is that data actually going onto the internet or like being sent off to that other company so does anyone else other than you get to see this thing right?	1	how long do they keep it sitting there then?
+everything	5	hey can you tell me how to get rid of this assistant thing that stores all my stuff inside the van or wherever?	3	and if it's even looking at what I say?

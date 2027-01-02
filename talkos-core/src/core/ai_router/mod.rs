@@ -24,9 +24,8 @@
 //   - InferenceRouter can swap backends without changing its public API.
 // ============================================================================
 
-use std::sync::Arc;
-
 use serde_json::Value;
+use std::sync::Arc;
 
 use crate::core::inference_router::{InferenceCall, InferenceMode, RouteDecision, UserRequest};
 use crate::core::memory::MemoryCache;
@@ -34,16 +33,22 @@ use crate::core::skills::registry::SkillRegistry;
 
 // Submodules: semantic scoring and argument extraction.
 // These are used by InferenceRouter, not by the LLM backends directly.
-pub mod embedding;
 pub mod arg_extract;
+pub mod embedding;
 
 // LLM client abstractions (request/response, error, trait).
 pub mod llm_client;
 
+// What really went out with a question, so that a person can look at it.
+pub mod sent;
+
 // Re-export convenience for external callers.
 // Commented out - currently unused
 // pub use arg_extract::{extract_args, ArgExtractionResult};
-pub use llm_client::{LlmChatMessage, LlmClient, LlmError, LlmRequest, LlmResponse, messages_to_prompt, validate_chat_messages};
+pub use llm_client::{
+    messages_to_prompt, validate_chat_messages, LlmChatMessage, LlmClient, LlmError, LlmRequest,
+    LlmResponse, Tool, ToolCall,
+};
 
 // ============================================================================
 // AI Router Configuration
@@ -208,6 +213,7 @@ impl LlmLocalRouter {
             stop_sequences: Vec::new(),
             messages: None,
             stream: false,
+            ..Default::default()
         }
     }
 
@@ -268,6 +274,7 @@ impl LlmCloudRouter {
             stop_sequences: Vec::new(),
             messages: None,
             stream: false,
+            ..Default::default()
         }
     }
 
@@ -295,12 +302,10 @@ impl AiRouterBackend for LlmCloudRouter {
                 prompt: response.text,
                 mode: InferenceMode::Cloud,
             }),
-            Err(_err) => {
-                RouteDecision::InferenceCall(InferenceCall {
-                    prompt: req.text.clone(),
-                    mode: InferenceMode::Auto,
-                })
-            }
+            Err(_err) => RouteDecision::InferenceCall(InferenceCall {
+                prompt: req.text.clone(),
+                mode: InferenceMode::Auto,
+            }),
         }
     }
 }

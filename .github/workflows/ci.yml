@@ -1,21 +1,24 @@
-# ============================================================
-# TalkOS Continuous Integration Workflow
-# ------------------------------------------------------------
-# This workflow keeps TalkOS healthy by checking:
-#   • Rust formatting
-#   • Rust linting (Clippy)
-#   • Rust build + tests
-#   • Python formatting (Black)
-#   • Python linting (Flake8)
-#   • Python tests (pytest — optional)
+# ============================================================================
+# File: .github/workflows/ci.yml
+# Module: Continuous Integration (GitHub Actions)
+# ----------------------------------------------------------------------------
+# PURPOSE
+# --------
+# Checks TalkOS on GitHub's computers:
+#   - Rust formatting
+#   - Rust linting (Clippy)
+#   - Rust build and tests
+#   - Python formatting (Black)
+#   - Python linting (Flake8)
+#   - Python tests (pytest). A failure there does not make the run fail.
 #
 # It runs automatically on:
-#   • pushes to main
-#   • all pull requests
+#   - pushes to main
+#   - all pull requests
 #
-# Designed to be safe even when the skills runtime has
-# no requirements.txt file yet.
-# ============================================================
+# Limit: the skills runtime has no requirements.txt yet. The step that installs
+# it is skipped until there is one.
+# ============================================================================
 
 name: TalkOS CI
 
@@ -40,6 +43,15 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      # cpal needs ALSA headers; whisper-rs builds C++ and generates bindings.
+      - name: Install audio build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libclang-dev cmake pkg-config
+
+      - name: Cache Rust build output
+        uses: Swatinem/rust-cache@v2
+
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
 
@@ -50,9 +62,31 @@ jobs:
         run: cargo build --workspace --all-targets
 
       - name: Run Rust tests
-        run: cargo test --workspace
-        continue-on-error: true
-
+        run: |
+          set -euo pipefail
+          # The talks take turns inside one program, so four programs beside
+          # each other are four times as quick. Every test runs once.
+          cargo test --workspace --exclude talkos-core
+          others=$(ls talkos-core/tests/*.rs | xargs -n1 basename -s .rs | grep -vx assistant)
+          cargo test -p talkos-core --lib --bins $(printf -- '--test %s ' $others)
+          cargo test -p talkos-core --doc
+          cargo test -p talkos-core --test assistant --no-run --message-format=json > built.json
+          talks=$(jq -r 'select(.executable != null and .target.name == "assistant") | .executable' built.json)
+          cd talkos-core
+          "$talks" --list --format terse | sed -n 's/: test$//p' > "$RUNNER_TEMP/all"
+          test "$(wc -l < "$RUNNER_TEMP/all")" -gt 300
+          running=()
+          for part in 0 1 2 3; do
+            awk "NR % 4 == $part" "$RUNNER_TEMP/all" > "$RUNNER_TEMP/part$part"
+            "$talks" --exact $(cat "$RUNNER_TEMP/part$part") > "$RUNNER_TEMP/part$part.log" 2>&1 &
+            running+=($!)
+          done
+          went=0
+          for part in 0 1 2 3; do
+            wait "${running[$part]}" || went=1
+            cat "$RUNNER_TEMP/part$part.log"
+          done
+          exit $went
 
   # ----------------------------------------------------------
   # PYTHON: Formatting, Linting, Tests
@@ -92,3 +126,5 @@ jobs:
       - name: Run Python tests
         run: pytest
         continue-on-error: true
+
+# END OF FILE

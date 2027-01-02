@@ -1,33 +1,25 @@
 // ============================================================================
 // File: talkos-core/src/core/skills/metadata.rs
-// Module: Skill Metadata Semantic OS Layer
+// Module: Skill Metadata
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
-// This module provides structured metadata describing each skill available
-// in TalkOS. It is used by the AI Router to understand:
+// Describes the built-in skills for the AI router: what there is, what it does,
+// what people say when they want it, and which arguments it takes.
 //
-//   - what skills exist
-//   - what they do
-//   - natural-language phrases associated with each skill
-//   - argument schema (JSON) for each skill's input parameters
+// ai_router/embedding.rs compares a message with these texts to find the skill
+// that fits, and ai_router/arg_extract.rs reads the arguments by them.
 //
-// This metadata allows semantic routing, LLM-based routing, and hybrid
-// inference systems to perform intent classification and parameter extraction.
-// Nothing here executes skills - it simply describes them.
+//   - Nothing here runs a skill. That is what the SkillRegistry does.
+//   - The ids are the names inside the router. The shell registers the skills
+//     under shorter ones, like "open_app" for "system.open_app".
 // ============================================================================
 
 use serde::Serialize;
 use serde_json::Value;
 
-// ----------------------------------------------------------------------------
-// SkillSpec
-// ----------------------------------------------------------------------------
-// The complete declarative description of a skill.
-//
-// This struct is intentionally simple, serializable, and static.
-// It is designed so that an LLM (local or cloud) can safely consume it.
-// ----------------------------------------------------------------------------
+/// The description of one skill. It can be turned into JSON, so that a language
+/// model can read it.
 #[derive(Debug, Clone, Serialize)]
 pub struct SkillSpec {
     /// Unique identifier ("system.help", "user.weather", ...)
@@ -46,22 +38,15 @@ pub struct SkillSpec {
     pub arg_schema: Value,
 }
 
-// ----------------------------------------------------------------------------
-// SkillLibrary
-// ----------------------------------------------------------------------------
-// A static registry of SkillSpec definitions.
-//
-// This is NOT the SkillRegistry (runtime skills). Instead, this is a purely
-// declarative semantic catalog used by the AI routing layer.
-// ----------------------------------------------------------------------------
+/// The descriptions of all built-in skills. This is not the SkillRegistry,
+/// which holds the skills themselves.
 pub struct SkillLibrary {
     pub specs: Vec<SkillSpec>,
 }
 
 impl SkillLibrary {
-    /// Construct a new static library of all built-in skills.
-    ///
-    /// When adding a new skill, simply add a new SkillSpec entry here.
+    /// Returns the descriptions of all built-in skills. A new skill needs an entry
+    /// here before the router can find it.
     pub fn builtin() -> Self {
         let specs = vec![
             // ----------------------------------------------------------------
@@ -70,15 +55,9 @@ impl SkillLibrary {
             SkillSpec {
                 id: "system.help",
                 description: "Shows a list of available skills and capabilities.",
-                sample_phrases: &[
-                    "help",
-                    "what can you do",
-                    "list commands",
-                    "show abilities",
-                ],
+                sample_phrases: &["help", "what can you do", "list commands", "show abilities"],
                 arg_schema: serde_json::json!({}),
             },
-
             // ----------------------------------------------------------------
             // OPEN APP
             // ----------------------------------------------------------------
@@ -98,7 +77,6 @@ impl SkillLibrary {
                     }
                 }),
             },
-
             // ----------------------------------------------------------------
             // WEATHER
             // ----------------------------------------------------------------
@@ -118,7 +96,6 @@ impl SkillLibrary {
                     }
                 }),
             },
-
             // ----------------------------------------------------------------
             // TIME NOW
             // ----------------------------------------------------------------
@@ -133,7 +110,6 @@ impl SkillLibrary {
                 ],
                 arg_schema: serde_json::json!({}),
             },
-
             // ----------------------------------------------------------------
             // LIST DIR
             // ----------------------------------------------------------------
@@ -153,7 +129,6 @@ impl SkillLibrary {
                     }
                 }),
             },
-
             // ----------------------------------------------------------------
             // MEMORY DUMP
             // ----------------------------------------------------------------
@@ -168,7 +143,6 @@ impl SkillLibrary {
                 ],
                 arg_schema: serde_json::json!({}),
             },
-
             // ----------------------------------------------------------------
             // CALC / MATH EVAL
             // ----------------------------------------------------------------
@@ -188,18 +162,13 @@ impl SkillLibrary {
                     }
                 }),
             },
-
             // ----------------------------------------------------------------
             // UUID
             // ----------------------------------------------------------------
             SkillSpec {
                 id: "system.uuid",
                 description: "Generates a new UUID.",
-                sample_phrases: &[
-                    "make a uuid",
-                    "generate id",
-                    "new unique id",
-                ],
+                sample_phrases: &["make a uuid", "generate id", "new unique id"],
                 arg_schema: serde_json::json!({}),
             },
         ];
@@ -207,12 +176,10 @@ impl SkillLibrary {
         SkillLibrary { specs }
     }
 
-    /// Expose skill specs as JSON for AI routing or debugging tools.
+    /// Returns all descriptions as JSON, for the router or for looking at them.
     pub fn as_json(&self) -> Value {
         serde_json::json!(self.specs)
     }
 }
 
-// ============================================================================
 // END OF FILE
-// ============================================================================

@@ -1,35 +1,15 @@
 // ============================================================================
 // File: talkos-core/src/core/skills/library.rs
-// Module: Skill Metadata Library
+// Module: Skill Metadata Library (not in use)
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
-// This module defines a machine-readable catalog of all built-in TalkOS
-// skills. Each skill is represented as a metadata struct that describes:
+// An older catalog of the built-in skills: for each one an id, a description,
+// other names, examples of what people say, and its arguments. It only
+// describes skills and never runs one.
 //
-//   - unique skill ID
-//   - natural-language description
-//   - alias keywords (for semantic routing)
-//   - argument schema (future use)
-//   - example user utterances
-//
-// WHY THIS MATTERS
-// ----------------
-// This library enables meaning-aware routing by giving the AI router,
-// semantic matcher, and help subsystems structured knowledge about the
-// capabilities of TalkOS.
-//
-// The router can:
-//   - rank skills semantically
-//   - choose skills without hard-coded rules
-//   - expose skills to inference engines safely
-//
-// The shell can:
-//   - render dynamic help menus
-//   - introspect capabilities at runtime
-//
-// Future development will allow dynamic skill registration and fully
-// self-describing skill systems.
+// This file is not part of the build, because skills/mod.rs does not name it.
+// The catalog in use is metadata.rs.
 // ============================================================================
 
 use serde::{Serialize, Deserialize};
@@ -40,12 +20,8 @@ use std::collections::HashMap;
 // Skill Metadata Model
 // ============================================================================
 
-/// Represents static, structured data about a single skill.
-///
-/// This metadata does NOT execute the skill. It only describes:
-///   - what the skill *is*
-///   - how it should be used
-///   - how it should be recognized semantically
+/// What is known about one skill. It does not run the skill; it says what the
+/// skill is, how it is used, and how to recognize that somebody means it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkillSpec {
     /// Skill identifier used internally by the router + registry.
@@ -60,7 +36,7 @@ pub struct SkillSpec {
     /// Example user expressions. These can improve semantic matching.
     pub examples: Vec<String>,
 
-    /// Placeholder for argument schema (future expansion).
+    /// The names and types of the arguments. Nothing checks them.
     pub args_schema: Value,
 }
 
@@ -68,12 +44,9 @@ pub struct SkillSpec {
 // Built-in Skill Library
 // ============================================================================
 
-/// Return a static list of all built-in skill metadata.
+/// Returns the description of every skill in this catalog.
 ///
-/// IMPORTANT:
-///   - This does not load or execute skills.
-///   - Registry handles the actual skill instances.
-///   - This metadata powers semantic routing and documentation.
+/// The skills themselves are not loaded here; that is what the registry does.
 pub fn builtin_skills() -> Vec<SkillSpec> {
     vec![
         SkillSpec {
@@ -177,14 +150,9 @@ pub fn builtin_skills() -> Vec<SkillSpec> {
 
 // ============================================================================
 // Skill Library as JSON
-// ----------------------------------------------------------------------------
-// Useful for:
-//
-//   - feeding into semantic router
-//   - exporting for help systems
-//   - debugging
-//   - eventual inference integrations
 // ============================================================================
+
+/// Returns the whole catalog as JSON, under "skills".
 pub fn builtin_skills_json() -> Value {
     serde_json::json!({
         "skills": builtin_skills()
@@ -195,6 +163,7 @@ pub fn builtin_skills_json() -> Value {
 // Convenience Map: ID -> SkillSpec
 // ============================================================================
 
+/// Returns the catalog as a map from the id of a skill to its description.
 pub fn builtin_skill_map() -> HashMap<String, SkillSpec> {
     let mut map = HashMap::new();
     for spec in builtin_skills() {
@@ -203,6 +172,4 @@ pub fn builtin_skill_map() -> HashMap<String, SkillSpec> {
     map
 }
 
-// ============================================================================
 // END OF FILE
-// ============================================================================

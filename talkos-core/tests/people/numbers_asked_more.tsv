@@ -1,0 +1,38 @@
+# A second list, made up later, with other people and other ways to say it.
+i drank 3, 5, 4, 6, 2, 4 and 5 coffees a day this week, whats my average	average 3 5 4 6 2 4 5
+how much is that together: 14.20 8.75 31 6.05	total 14.20 8.75 31 6.05 || = 60
+which is the biggest of 118 204 97 311 288	highest 118 204 97 311 288
+my dog weighed 11.2 11.5 11.1 13.9 11.4 kg on five visits, was one of them a mistake	outliers 11.2 11.5 11.1 13.9 11.4
+give me the usual numbers for 23 25 19 30 27 22 28	describe 23 25 19 30 27 22 28
+the bus came 2, 0, 7, 3, 1, 4 and 12 minutes late. what can i normally expect	describe 2 0 7 3 1 4 12 || average 2 0 7 3 1 4 12 || median 2 0 7 3 1 4 12
+do my prices jump around a lot? 4.10 4.15 3.95 4.20 4.05	spread 4.10 4.15 3.95 4.20 4.05
+i tasted 8 jars and they had 210 205 198 202 211 207 200 204 grams in them. what is the true weight of these jars, roughly	sure 210 205 198 202 211 207 200 204
+112 of 150 customers were happy, can i say that about all of them	sure 112 of 150
+17 out of 40 tulips came up. what does that say about the whole bag	sure 17 of 40
+how certain is an average made from 7 9 8 8 6 9	sure 7 9 8 8 6 9
+i am 90 percent sure is enough for me. my commute took 34 29 41 36 33	sure 34 29 41 36 33 at 90%
+team red scored 12 15 11 14 and team blue 9 13 10 8. is red really stronger or was it luck	differ 12 15 11 14 | 9 13 10 8
+is there a real difference between 101 99 103 98 and 107 104 109 106	differ 101 99 103 98 | 107 104 109 106
+the label promises 500 ml, i measured 492 497 501 488 495	differ 492 497 501 488 495 from 500
+my watch should tick 60 times a minute and i counted 61 60 62 61 63. is it off	differ 61 60 62 61 63 from 60
+9 of 50 bulbs from the cheap shop broke, and 3 of 60 from the other. is the cheap shop worse	differ 9 of 50 | 3 of 60
+people say half of all cats are left pawed. 34 of my 52 cats were	differ 34 of 52 from 50%
+my pulse was 82 79 85 80 before the holiday and 74 75 79 72 after it. did the holiday do anything	changed 82 79 85 80 | 74 75 79 72
+same five students, first test 54 61 48 70 66, second test 60 65 55 71 72. did they get better	changed 54 61 48 70 66 | 60 65 55 71 72
+does it cost more the farther i drive? km 5 10 20 40, euros 9 14 25 47	related 5 10 20 40 | 9 14 25 47
+rent goes with size here: 30 45 60 80 square meters cost 410 560 730 950. what would 70 cost	related 30 45 60 80 | 410 560 730 950 at 70
+my son is 6 7 8 9 and was 115 121 128 133 cm tall. how tall at 11	related 6 7 8 9 | 115 121 128 133 at 11
+in the morning 22 trains were on time and 8 late, in the evening 14 on time and 16 late. does the time of day matter	table 22 8 | 14 16
+12 girls and 18 boys chose football, 20 girls and 10 boys chose dance. is that by chance	table 12 18 | 20 10
+i roll a die 5 times. how likely is no six at all	odds 0 of 5 at 16.67% || odds 0 of 5 at 16.7% || odds 0 of 5 at 17%
+3 percent of the screws are bad. i take 50. chance that two at most are bad	odds at most 2 of 50 at 3%
+a player hits 70 percent of the shots. how likely are at least 9 hits of 10	odds at least 9 of 10 at 70%
+we get 4 complaints a week on average. how likely are more than 7 in one week	events at least 8 rate 4 || events more than 7 rate 4
+usually 2 storms a year. what is the chance for exactly 5	events 5 rate 2
+milk packs hold 1000 ml on average with a deviation of 5. how many of them have less than 990	below 990 mean 1000 sd 5
+scores have a mean of 500 and sd 100. what part is between 450 and 600	between 450 600 mean 500 sd 100
+who belongs to the best 10 percent when the average is 65 points and the spread 12	top 10% mean 65 sd 12
+i want to know what the town thinks, give or take 3 percent. how many people must i call	needed off 3%
+we choose 2 captains out of 9 players, how many pairs are possible	pick 2 of 9
+in how many ways can i take 5 books from a shelf of 20	pick 5 of 20
+what's 7 times 23	= 161

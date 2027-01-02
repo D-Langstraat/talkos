@@ -1,83 +1,105 @@
 // ============================================================================
 // File: talkos-core/src/core/prompt_builder.rs
-// Module: Prompt Builder - Layered System Prompt Assembly
+// Module: Prompt Builder
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
-// Builds the prompt for LLM requests by layering:
-//   1. prompt_guardrails.rs (safety, truthfulness, operational boundaries)
-//   2. prompt_builders.rs (this file) (OS UX, actionability, clarity)
-//   3. Character (tone, humor, "flavor")
-//   4. User Input (shell/smart terminal)
+// Puts the system prompt together. That is the text that tells the language
+// model how to behave, before it sees any message.
 //
-// The assembled prompt is prepended to conversation history and user input,
-// but is excluded from token accounting to preserve context window for
-// actual conversation.
+// The layers, in this order:
+//   1. The guardrails (characters/prompt_guardrails.rs)
+//   2. The character: who it is and how it sounds
+//   3. Product rules (PRODUCT_BEHAVIOR in this file), and what holds for the
+//      answers of the character in any case
+//   4. The settings of the user, only if TALKOS_PROMPT_USER_LAYER is on
+//
+//   - What the user typed is not part of it. The callers send that as
+//     messages of its own.
+//   - Tokens: the prompt is left out when the length of a conversation is
+//     counted. `estimate_tokens` gives its size.
 // ============================================================================
 
-use super::characters::{Character, CharacterSettings, prompt_guardrails::PROMPT_GUARDRAILS};
+use super::characters::{prompt_guardrails::PROMPT_GUARDRAILS, Character, CharacterSettings};
 
 // ----------------------------------------------------------------------------
-// Product Behavior Layer (Layer 2)
+// Product Behavior Layer (Layer 3)
 // ----------------------------------------------------------------------------
-// llm prompt layer 2 : This layer ensures TalkOS behaves itself.
-const PRODUCT_BEHAVIOR: &str =
-r#"
+// How TalkOS answers, whatever the character is. This text goes to the model.
+const PRODUCT_BEHAVIOR: &str = r#"
 Optimize for successful task completion.
 When helpful, give concrete steps or commands.
 Use tools or skills when appropriate; otherwise explain options and limits.
 Ask clarifying questions only when needed to proceed safely or correctly.
-Prefer short, scan-friendly answers.
-Default to 1 to 3 short sentences.
-Use lists only when they improve clarity.
-For open-ended philosophy questions, give a brief direct answer first, then ask one short question back.
+Answer the way someone who knows the matter well answers a friend: right, complete, and as long as the question deserves.
+A small question gets a sentence or two. An explanation, advice, a plan, code or a text gets all that it needs: the why, a concrete example or number, and what people trip over.
+Start with the answer itself. Have an opinion when they ask for one, and say why. Leave out padding, and never leave out something they need just to be short.
+When they ask for a text, write all of it, ready to use.
+Match the form to the question. A single fact or a result is a sentence, also when the question is long and full of numbers. Several things or steps go in a real list, one a line. Anything else is plain paragraphs. No headings, tables or lists inside lists.
 "#;
 
-// Toggle for Layer 4 (user overrides) during prompt tuning.
-// Default is off unless TALKOS_PROMPT_USER_LAYER is set to 1/true/yes/on.
+/// Returns true if layer 4 (the settings of the user) goes into the prompt.
+///
+/// It is off unless TALKOS_PROMPT_USER_LAYER is set to 1, true, yes or on.
 fn user_layer_enabled() -> bool {
     match std::env::var("TALKOS_PROMPT_USER_LAYER") {
-        Ok(value) => matches!(value.as_str(), "1" | "true" | "TRUE" | "yes" | "YES" | "on" | "ON"),
+        Ok(value) => matches!(
+            value.as_str(),
+            "1" | "true" | "TRUE" | "yes" | "YES" | "on" | "ON"
+        ),
         Err(_) => false,
     }
 }
+/// Builds the system prompt for one character with the settings of the user.
+///
+/// It only borrows both, for as long as `'a` lasts, so nothing is copied.
 pub struct PromptBuilder<'a> {
     character: &'a dyn Character,
     settings: &'a CharacterSettings,
+    has_character: bool,
 }
 
 impl<'a> PromptBuilder<'a> {
-    /// Create a new prompt builder
+    /// Makes a builder for this character and these settings, with its tone on.
     pub fn new(character: &'a dyn Character, settings: &'a CharacterSettings) -> Self {
         Self {
             character,
             settings,
+            has_character: true,
         }
     }
 
-    /// Build the complete layered system prompt
+    /// Turns the tone of the character on or off, and returns the builder. When it
+    /// is off, only the tone is left out: the other rules of the character stay.
+    pub fn with_character(mut self, has_character: bool) -> Self {
+        self.has_character = has_character;
+        self
+    }
+
+    /// Puts all layers together and returns the system prompt.
     ///
-    /// Returns a string containing:
-    ///   Layer 1: Guardrails
-    ///   Layer 2: Product behavior
-    ///   Layer 3: Character personality
-    ///   Layer 4: User in and overrides (overrides are turned off for now)
+    /// The order is the one in the file header. Layer 4 is left out unless its
+    /// variable turns it on.
     pub fn build(&self) -> String {
         let mut prompt = String::new();
 
-        // Layer 1: Kernel (non-negotiable)
+        // Layer 1: Guardrails. They come first and are never left out.
         prompt.push_str(PROMPT_GUARDRAILS);
         prompt.push_str("\n\n");
 
-        // Layer 2: Product behavior
+        // Layer 2: Who it is. It is left out when its tone is turned off.
+        if self.has_character {
+            prompt.push_str(self.character.character_layer_prompt());
+            prompt.push_str("\n\n");
+        }
+
+        // Layer 3: Product behavior, and the ways that stay in any case
         prompt.push_str(PRODUCT_BEHAVIOR);
         prompt.push_str("\n\n");
-
-        // Layer 3: Character personality
-        prompt.push_str(self.character.character_layer_prompt());
+        prompt.push_str(self.character.ways());
         prompt.push_str("\n\n");
 
-        // Layer 4: User overrides and current settings
+        // Layer 4: Settings of the user
         if user_layer_enabled() {
             prompt.push_str(&self.build_user_layer());
         }
@@ -85,7 +107,8 @@ impl<'a> PromptBuilder<'a> {
         prompt
     }
 
-    /// Build Layer 4: User overrides and current settings
+    /// Returns layer 4: the values of the sliders, the modes that are on, and the
+    /// temporary instructions if there are any.
     fn build_user_layer(&self) -> String {
         let mut layer = String::from("# Current Session Settings\n\n");
 
@@ -111,7 +134,7 @@ impl<'a> PromptBuilder<'a> {
             "- Proactivity: {}/5\n",
             self.settings.effective_proactivity(self.character)
         ));
-        layer.push_str("\n");
+        layer.push('\n');
 
         // Mode flags
         if self.settings.no_jokes || self.settings.serious_mode {
@@ -120,9 +143,11 @@ impl<'a> PromptBuilder<'a> {
                 layer.push_str("- **NO JOKES MODE**: Disable all humor\n");
             }
             if self.settings.serious_mode {
-                layer.push_str("- **SERIOUS MODE**: Minimize personality, maximize professionalism\n");
+                layer.push_str(
+                    "- **SERIOUS MODE**: Minimize personality, maximize professionalism\n",
+                );
             }
-            layer.push_str("\n");
+            layer.push('\n');
         }
 
         // Temporary instructions
@@ -138,16 +163,13 @@ impl<'a> PromptBuilder<'a> {
         layer
     }
 
-    /// Estimate token count of the system prompt
+    /// Returns about how many tokens the system prompt has.
     ///
-    /// This is excluded from conversation token limits since it's infrastructure.
-    /// Uses the same ~4 chars/token heuristic as ConversationHistory.
+    /// It counts four bytes for a token, which is a rough rule for English text.
     pub fn estimate_tokens(&self) -> usize {
         let prompt = self.build();
-        (prompt.len() + 3) / 4
+        prompt.len().div_ceil(4)
     }
 }
 
-// ============================================================================
 // END OF FILE
-// ============================================================================

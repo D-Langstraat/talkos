@@ -1,0 +1,25 @@
+# Nobody looks at which of these go wrong. Only the count is told.
+if I type 55 open the calculator	55	open the calculator
+when i write "lunch" you should pause the music	lunch	pause the music
+play my running mix whenever i say let's go	let's go	play my running mix
+as soon as I say bedtime turn off the screen	bedtime	turn off the screen
+anytime i enter 0 I'd like you to empty the trash	0	empty the trash
+every time i say morning, tell me the weather and open my mail	morning	tell me the weather and open my mail
+i want you to lock the screen when i type xx	xx	lock the screen
+use br as a shortcut for take a break reminder in 20 minutes	br	take a break reminder in 20 minutes
+create a shortcut called notes that opens my notes folder	notes	my notes folder
+could you show my photos if i send pics	pics	show my photos
+when I send the word home then open my home folder	home	open my home folder
+if i hit 3 please take a screenshot	3	take a screenshot
+when i say quiet mute the sound	quiet	mute the sound
+make "wk" the shortcut for start my work apps	wk	start my work apps
+can you start the backup each time I type bk	bk	start the backup
+when I type ll run ls -la	ll	run ls -la
+which shortcuts do i have	LIST	
+delete my 55 shortcut	REMOVE	55
+get rid of all shortcuts	REMOVE	ALL
+when I say something wrong, tell me	NONE	
+what do you do when I say goodbye	NONE	
+if I use sudo will it break	NONE	
+when I press play the music stops	NONE	
+i type slowly when i write letters	NONE	

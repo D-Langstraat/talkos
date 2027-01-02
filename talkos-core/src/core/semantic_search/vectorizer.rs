@@ -2,32 +2,41 @@
 // File: talkos-core/src/core/semantic_search/vectorizer.rs
 // Module: Feature-Hashed Fixed Vectorizer
 // ----------------------------------------------------------------------------
-// PURPOSE (ST-0205)
+// PURPOSE
 // --------
-// Convert token lists into fixed-dim L2-normalized vectors so brute-force
-// cosine search works now and HNSW can be added later without changing
-// vector format.
+// Turns text into a vector of a fixed width, so that search can compare texts
+// by numbers (ST-0205). No model is needed: this works on every computer and
+// always gives the same result.
+//
+// Each word is hashed, and the hash decides which of the 4096 places it counts
+// in. Two texts are close when they share words. Text with the same meaning in
+// other words is not found this way; meaning.rs does that.
 //
 // This vectorizer:
 //   1. Uses feature hashing with blake3 for deterministic hashing
 //   2. Applies sqrt(tf) weighting per token
 //   3. Produces 4096-dim f32 vectors
 //   4. L2-normalizes the final vector
+//
+// The search service compares a question with every stored vector. database.rs
+// saves them in the form of packed.rs.
 // ============================================================================
 
-use std::collections::HashMap;
-use blake3;
-
 use super::tokenizer::tokenize;
+use blake3;
+use std::collections::HashMap;
 
 // ============================================================================
 // Constants
 // ============================================================================
 
 /// Fixed dimension for all vectors (locked decision: ST-0205)
+///
+/// Vectors of another width can not be compared with the stored ones.
 pub const VECTOR_DIMS: usize = 4096;
 
-/// Vector version (locked decision: ST-0205)
+/// Vector version (locked decision: ST-0205). It is saved with each vector, so
+/// that vectors made in another way are not mixed up with these.
 pub const VECTOR_VERSION: u32 = 1;
 
 // ============================================================================
@@ -43,8 +52,7 @@ fn hash64(token: &str) -> u64 {
     let bytes = hash.as_bytes();
     // Take first 8 bytes as u64 (little-endian)
     u64::from_le_bytes([
-        bytes[0], bytes[1], bytes[2], bytes[3],
-        bytes[4], bytes[5], bytes[6], bytes[7],
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
     ])
 }
 
@@ -83,6 +91,11 @@ pub fn vectorize_tokens(tokens: &[String]) -> Vec<f32> {
     for (token, count) in tf.iter() {
         let hash = hash64(token);
         let idx = (hash % dims as u64) as usize;
+        // Two words can fall into the same place. Because half of all words
+        // count as negative, such accidents cancel out on average, instead of
+        // making every text a little more alike. The place comes from the low
+        // bits of the hash and the sign from the top one, so they do not
+        // depend on each other.
         let sign = if ((hash >> 63) & 1) == 0 { 1.0 } else { -1.0 };
         let weight = (*count as f32).sqrt();
         vec[idx] += sign * weight;
@@ -125,7 +138,7 @@ pub fn vectorize_text(text: &str) -> Vec<f32> {
 /// * `b` - Second vector
 ///
 /// # Returns
-/// Cosine similarity in range [-1.0, 1.0] (typically [0.0, 1.0] for normalized vectors)
+/// Cosine similarity in range [-1.0, 1.0], or 0.0 if one vector is all zeros
 ///
 /// # Panics
 /// Panics if vectors have different lengths
@@ -147,9 +160,9 @@ pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
 // Serialization Helpers
 // ============================================================================
 
-/// Serialize a vector to raw f32 bytes (little-endian).
+/// Serialize a vector to raw f32 bytes (little-endian), four for each number.
 ///
-/// Format: raw f32 bytes, little-endian, length = dims * 4
+/// This is the whole form of a stored vector; packed.rs can read it.
 ///
 /// # Arguments
 /// * `v` - Vector to serialize
@@ -172,7 +185,7 @@ pub fn serialize_f32_le(v: &[f32]) -> Vec<u8> {
 /// # Returns
 /// Vector of f32 values, or error if bytes length is not a multiple of 4
 pub fn deserialize_f32_le(bytes: &[u8]) -> Result<Vec<f32>, String> {
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return Err(format!(
             "Byte length {} is not a multiple of 4 (f32 size)",
             bytes.len()
@@ -180,10 +193,8 @@ pub fn deserialize_f32_le(bytes: &[u8]) -> Result<Vec<f32>, String> {
     }
 
     let mut vec = Vec::with_capacity(bytes.len() / 4);
-    for chunk in bytes.chunks_exact(4) {
-        let value = f32::from_le_bytes([
-            chunk[0], chunk[1], chunk[2], chunk[3],
-        ]);
+    for chunk in bytes.as_chunks::<4>().0 {
+        let value = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
         vec.push(value);
     }
     Ok(vec)
@@ -197,6 +208,7 @@ pub fn deserialize_f32_le(bytes: &[u8]) -> Result<Vec<f32>, String> {
 mod tests {
     use super::*;
 
+    /// Two words give a vector of the full width.
     #[test]
     fn test_vectorize_tokens_produces_correct_length() {
         let tokens = vec!["hello".to_string(), "world".to_string()];
@@ -204,12 +216,14 @@ mod tests {
         assert_eq!(vec.len(), VECTOR_DIMS);
     }
 
+    /// A text gives a vector of the full width.
     #[test]
     fn test_vectorize_text_produces_correct_length() {
         let vec = vectorize_text("hello world");
         assert_eq!(vec.len(), VECTOR_DIMS);
     }
 
+    /// No tokens give a vector of zeros, not NaN.
     #[test]
     fn test_vectorize_empty_tokens() {
         let vec = vectorize_tokens(&[]);
@@ -218,6 +232,7 @@ mod tests {
         assert!(vec.iter().all(|&x| x == 0.0));
     }
 
+    /// An empty text gives a vector of zeros.
     #[test]
     fn test_vectorize_empty_text() {
         let vec = vectorize_text("");
@@ -226,6 +241,7 @@ mod tests {
         assert!(vec.iter().all(|&x| x == 0.0));
     }
 
+    /// The vector has a length of one.
     #[test]
     fn test_vectorize_normalized() {
         let tokens = vec!["hello".to_string(), "world".to_string(), "test".to_string()];
@@ -233,9 +249,14 @@ mod tests {
 
         // Check that vector is normalized (L2 norm should be ~1.0)
         let norm: f32 = vec.iter().map(|x| x * x).sum::<f32>().sqrt();
-        assert!((norm - 1.0).abs() < 1e-5, "Vector should be L2-normalized, norm = {}", norm);
+        assert!(
+            (norm - 1.0).abs() < 1e-5,
+            "Vector should be L2-normalized, norm = {}",
+            norm
+        );
     }
 
+    /// The same text gives exactly the same vector twice.
     #[test]
     fn test_vectorize_deterministic() {
         let text = "tts router selects backend based on config";
@@ -249,12 +270,13 @@ mod tests {
         }
     }
 
+    /// A text with the same words is closer than one with other words.
     #[test]
     fn test_cosine_similarity_ranking() {
         // Test texts from ST-0205 requirements
         let text_a = "tts router selects backend based on config";
-        let text_b = "router selects backend based on configuration";  // similar
-        let text_c = "banana bicycle quantum wallpaper";  // unrelated
+        let text_b = "router selects backend based on configuration"; // similar
+        let text_c = "banana bicycle quantum wallpaper"; // unrelated
 
         let v_a = vectorize_text(text_a);
         let v_b = vectorize_text(text_b);
@@ -267,7 +289,8 @@ mod tests {
         assert!(
             s_ab > s_ac,
             "Similar texts (s_ab={}) should have higher cosine similarity than unrelated (s_ac={})",
-            s_ab, s_ac
+            s_ab,
+            s_ac
         );
 
         // Optionally check that the difference is noticeable
@@ -280,14 +303,19 @@ mod tests {
         );
     }
 
+    /// A vector compared with itself gives one.
     #[test]
     fn test_cosine_same_vector() {
         let vec = vectorize_text("hello world");
         let similarity = cosine(&vec, &vec);
         // Cosine of a vector with itself should be 1.0 (for normalized vectors)
-        assert!((similarity - 1.0).abs() < 1e-5, "Cosine of vector with itself should be 1.0");
+        assert!(
+            (similarity - 1.0).abs() < 1e-5,
+            "Cosine of vector with itself should be 1.0"
+        );
     }
 
+    /// Texts without a common word stay in the valid range.
     #[test]
     fn test_cosine_orthogonal_vectors() {
         // Create two vectors with different tokens (likely orthogonal)
@@ -296,9 +324,10 @@ mod tests {
         let similarity = cosine(&vec1, &vec2);
 
         // Should be between -1 and 1
-        assert!(similarity >= -1.0 && similarity <= 1.0);
+        assert!((-1.0..=1.0).contains(&similarity));
     }
 
+    /// Zeros compared with zeros give 0, not NaN.
     #[test]
     fn test_cosine_zero_vectors() {
         let zero_vec = vec![0.0f32; VECTOR_DIMS];
@@ -306,6 +335,7 @@ mod tests {
         assert_eq!(similarity, 0.0);
     }
 
+    /// A vector is the same after writing and reading it.
     #[test]
     fn test_serialize_deserialize_roundtrip() {
         let original = vectorize_text("hello world test vectorization");
@@ -318,6 +348,7 @@ mod tests {
         }
     }
 
+    /// Bytes that do not divide into numbers of four bytes give an error.
     #[test]
     fn test_deserialize_invalid_length() {
         let invalid_bytes = vec![0u8; 7]; // Not a multiple of 4
@@ -325,6 +356,7 @@ mod tests {
         assert!(result.is_err());
     }
 
+    /// The same token gives the same hash twice.
     #[test]
     fn test_hash64_deterministic() {
         let token = "test_token";
@@ -333,6 +365,7 @@ mod tests {
         assert_eq!(hash1, hash2, "Hash should be deterministic");
     }
 
+    /// Two different tokens give different hashes.
     #[test]
     fn test_hash64_different_tokens() {
         let hash1 = hash64("token1");
@@ -341,11 +374,17 @@ mod tests {
         assert_ne!(hash1, hash2);
     }
 
+    /// A repeated word changes only the length of the vector, and after scaling
+    /// it points the same way.
     #[test]
     fn test_tf_weighting() {
         // Test that repeated tokens contribute more weight
         let tokens_single = vec!["hello".to_string()];
-        let tokens_repeated = vec!["hello".to_string(), "hello".to_string(), "hello".to_string()];
+        let tokens_repeated = vec![
+            "hello".to_string(),
+            "hello".to_string(),
+            "hello".to_string(),
+        ];
 
         let vec_single = vectorize_tokens(&tokens_single);
         let vec_repeated = vectorize_tokens(&tokens_repeated);
@@ -363,7 +402,11 @@ mod tests {
         // but after normalization, they should point in the same direction
         let similarity = cosine(&vec_single, &vec_repeated);
         // They should be very similar (same direction, different magnitudes before normalization)
-        assert!(similarity > 0.9, "Repeated tokens should produce similar direction");
+        assert!(
+            similarity > 0.9,
+            "Repeated tokens should produce similar direction"
+        );
     }
 }
 
+// END OF FILE

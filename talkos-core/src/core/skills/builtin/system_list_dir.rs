@@ -1,38 +1,32 @@
 // ============================================================================
 // File: talkos-core/src/core/skills/builtin/system_list_dir.rs
-// Module: Built-in Skill - system.list_dir (v3.1)
+// Module: Built-in Skill: List Directory
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
-// Enumerates files and directories at a given filesystem path.
+// Lists the files and folders in a folder, with their full path, their size and
+// the time they were last changed.
 //
-// Features:
-//   * file + directory entries
-//   * canonical absolute paths
-//   * size for files
-//   * RFC 3339 modified timestamps
-//   * optional recursion (args["recursive"] = true)
-//   * protection against symlink loops
+// Arguments:
+//   - "path", or else "raw": the folder. It is needed.
+//   - "recursive": true lists everything below it too. Usually false.
 //
-// Supported args:
-//   * args["path"]       : explicit path string
-//   * args["raw"]        : alternate input path
-//   * args["recursive"]  : boolean (default false)
+// Limits: the size is only given for files. A folder that can not be read is
+// skipped in a recursive listing.
 // ============================================================================
 
+use crate::core::skills::skill::{SkillBackend, SkillResult};
+use chrono::{DateTime, Local};
+use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
-use chrono::{DateTime, Local};
-use serde_json::{json, Value};
-
-use crate::core::skills::skill::{SkillBackend, SkillResult};
-
 // ============================================================================
-// Helper: metadata for a single filesystem entry
+// Internal Helpers
 // ============================================================================
-// Note: Scaffolded for future detailed file metadata feature, not currently used
+/// Returns what is known about one file or folder, as JSON. If it can not be
+/// looked at, it still gets an entry, with "unknown" for the kind and the time.
 #[allow(dead_code)]
 fn entry_metadata(path: &Path) -> Value {
     let name = path
@@ -75,13 +69,10 @@ fn entry_metadata(path: &Path) -> Value {
     })
 }
 
-// ============================================================================
-// Recursive directory walk (loop-safe)
-// ----------------------------------------------------------------------------
-// Uses visited set of canonical paths to avoid infinite loops caused by
-// symlinks or unusual directory structures.
-// ============================================================================
-// Note: Scaffolded for future recursive listing feature, not currently used
+/// Adds everything below `root` to `out`.
+///
+/// `visited` holds the real path of each folder that was read. A link can lead
+/// back to a folder above it, and without this list the walk would never end.
 #[allow(dead_code)]
 fn walk_recursive(root: &Path, out: &mut Vec<Value>, visited: &mut HashSet<String>) {
     let canonical = match root.canonicalize() {
@@ -102,29 +93,32 @@ fn walk_recursive(root: &Path, out: &mut Vec<Value>, visited: &mut HashSet<Strin
         Err(_) => return,
     };
 
-    for entry_res in read {
-        if let Ok(entry) = entry_res {
-            let path = entry.path();
-            out.push(entry_metadata(&path));
+    for entry in read.flatten() {
+        let path = entry.path();
+        out.push(entry_metadata(&path));
 
-            if path.is_dir() {
-                walk_recursive(&path, out, visited);
-            }
+        if path.is_dir() {
+            walk_recursive(&path, out, visited);
         }
     }
 }
 
 // ============================================================================
-// Skill Implementation
+// Public API
 // ============================================================================
 
+/// The skill that lists a folder. It holds no data.
 pub struct ListDirSkill;
 
 impl SkillBackend for ListDirSkill {
+    /// Returns the fixed name of this skill.
     fn id(&self) -> &'static str {
         "list_dir"
     }
 
+    /// Returns the entries of the folder, sorted by name. A missing or unknown
+    /// path gives an error, and so does a folder that can not be read, unless
+    /// the listing is recursive.
     fn execute(&self, args: Value) -> SkillResult {
         // Extract path string
         let path_str = args
@@ -165,16 +159,17 @@ impl SkillBackend for ListDirSkill {
                 }
             };
 
-            for entry_res in read {
-                if let Ok(entry) = entry_res {
-                    entries.push(entry_metadata(&entry.path()));
-                }
+            for entry in read.flatten() {
+                entries.push(entry_metadata(&entry.path()));
             }
         }
 
-        // Order alphabetically by name
+        // Sorted, because the disk gives them in no useful order
         entries.sort_by(|a, b| {
-            a["name"].as_str().unwrap_or("").cmp(b["name"].as_str().unwrap_or(""))
+            a["name"]
+                .as_str()
+                .unwrap_or("")
+                .cmp(b["name"].as_str().unwrap_or(""))
         });
 
         let data = json!({
@@ -194,6 +189,4 @@ impl SkillBackend for ListDirSkill {
     }
 }
 
-// ============================================================================
 // END OF FILE
-// ============================================================================

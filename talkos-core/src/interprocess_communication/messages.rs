@@ -1,55 +1,45 @@
-// -------------------------------------------------------------
+// ============================================================================
 // File: talkos-core/src/interprocess_communication/messages.rs
-// -------------------------------------------------------------
-// TalkOS IPC Message Types (v1.0)
+// Module: IPC Message Types
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// The messages that go between the parts of the older TalkOS:
 //
-// This module defines the structured messages that move between
-// TalkOS processes:
+//   - ShellToCoreMessage: what the shell asks for.
+//   - CoreToShellMessage: what the core answers.
+//   - CoreToSkillsMessage and SkillsToCoreMessage: for skills in Python.
+//     STUB: no code sends these yet.
+//   - IpcMessage: one type around all four.
 //
-//   - talkos-shell  -> talkos-core
-//   - talkos-core   -> talkos-shell
-//   - talkos-core   -> skills runtime (Python)
-//   - skills runtime -> talkos-core
-//
-// v1.0 upgrades included (per project selection):
-//   A) Metadata expansion for all messages
-//   B) Core -> Shell event channel (Say/Display/Notify/Debug/LogEvent)
-//   C) Memory operations via IPC
-//   D) Inference status messages (async/streaming ready)
-//   E) Session control (Start/End/Reset/ClearMemory)
-//   G) Move toward stronger types (IDs, log levels, display kinds, memory ops)
-//
-// We keep JSON for some flexible payloads (skill args/results),
-// but introduce strong enums for stable OS contracts.
-// -------------------------------------------------------------
+//   - Why types and not free JSON: a message that lacks something does not
+//     even build. Free JSON is only used where the content differs from skill
+//     to skill.
+//   - How it fits in: bus.rs answers the messages. The types for searching
+//     are also used directly by core/semantic_search.
+//   - Limits: some messages exist without a sender, because they were made
+//     for later. The docs below say which.
+// ============================================================================
 
 use serde::{Deserialize, Serialize};
 
 use crate::core::inference_router::RouteDecision;
 
-/// A unique identifier for a conversation / session.
-///
-/// Using a String keeps early prototypes flexible.
-/// Later this can become a UUID newtype.
+// ============================================================================
+// Public API: Shared Types
+// ============================================================================
+
+/// The identifier of a conversation. Any text will do.
 pub type ConversationId = String;
 
-/// A unique identifier for a single request.
-///
-/// Shell can generate this so Core responses can be matched.
-/// Later this can become a UUID newtype.
+/// The identifier of one request. The shell chooses it, and the answer carries
+/// the same one, so that the two can be matched.
 pub type RequestId = String;
 
-/// Optional metadata carried by IPC messages.
+/// Optional facts about a message, such as when it was sent and how the input
+/// arrived.
 ///
-/// This is used for future-proofing:
-///   - timestamps
-///   - source tagging
-///   - input mode (voice/text)
-///   - device identity
-///   - locale
-///
-/// This metadata is optional so we don't force every caller
-/// to build it during early prototyping.
+/// Every field may be missing, so a sender only gives what it knows.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct IpcMeta {
     /// ISO-8601 UTC timestamp string (ex: "2025-11-24T23:03:10Z").
@@ -68,9 +58,7 @@ pub struct IpcMeta {
     pub locale: Option<String>,
 }
 
-/// Log levels for system events.
-///
-/// These are stable OS primitives and should not change often.
+/// How important an event is.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum LogLevel {
     Debug,
@@ -79,9 +67,8 @@ pub enum LogLevel {
     Error,
 }
 
-/// Simple display targets for shell output.
-///
-/// This lets Core remain UI-agnostic while still expressing intent.
+/// How the shell should show a text. The core only says what it means, and the
+/// shell decides how that looks.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum DisplayKind {
     /// Plain text output in the shell.
@@ -94,20 +81,25 @@ pub enum DisplayKind {
     Debug,
 }
 
-/// Memory operations that can be requested over IPC.
+/// What can be asked of the memory, which keeps values by a key and a list of
+/// events.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum MemoryOp {
+    /// Get the value of a key.
     GetKey { key: String },
+    /// Store a value under a key.
     SetKey { key: String, value: String },
+    /// Forget a key.
     DeleteKey { key: String },
+    /// Forget all keys. The events stay.
     ClearKv,
+    /// Get the newest events, at most this many.
     RecentEvents { limit: usize },
 }
 
-/// Inference lifecycle messages for async + streaming.
+/// How far a model is with an answer.
 ///
-/// Not required for v1 routing, but this makes the protocol
-/// ready when inference becomes non-blocking.
+/// STUB: meant for answers that come piece by piece. No code sends it yet.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum InferenceStatus {
     Started,
@@ -116,13 +108,11 @@ pub enum InferenceStatus {
     Failed { message: String },
 }
 
-// -------------------------------------------------------------
-// Semantic Search Types (ST-0102)
-// -------------------------------------------------------------
+// ============================================================================
+// Public API: Types for Searching
+// ============================================================================
 
-/// Source type for semantic search results.
-///
-/// Future-proof enum to support searching across different data sources.
+/// Where a search result comes from.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SearchSource {
     /// Source code files (.rs, .py, .ts, etc.)
@@ -134,43 +124,52 @@ pub enum SearchSource {
     /// System logs and debug output
     Logs,
 
-    /// Conversation history and past interactions
+    /// Commands typed into the shell
     History,
+
+    /// Past conversations, a few messages at a time
+    Chat,
+
+    /// Summaries of past conversations
+    ChatSummary,
 }
 
 impl SearchSource {
-    /// Canonical DB string representation (lowercase)
+    /// Returns the name of the source as it stands in the database.
     pub fn db_str(&self) -> &'static str {
         match self {
             SearchSource::Code => "code",
             SearchSource::Docs => "docs",
             SearchSource::Logs => "logs",
             SearchSource::History => "history",
+            SearchSource::Chat => "chat",
+            SearchSource::ChatSummary => "chat_summary",
         }
     }
 
-    /// Parse from DB string (inverse of db_str)
+    /// Returns the source for a name from the database. It undoes `db_str`. An
+    /// unknown name gives an error text.
     pub fn from_db_str(s: &str) -> Result<Self, String> {
         match s {
             "code" => Ok(SearchSource::Code),
             "docs" => Ok(SearchSource::Docs),
             "logs" => Ok(SearchSource::Logs),
             "history" => Ok(SearchSource::History),
+            "chat" => Ok(SearchSource::Chat),
+            "chat_summary" => Ok(SearchSource::ChatSummary),
             _ => Err(format!("Unknown source: {}", s)),
         }
     }
 }
 
-/// Scope configuration for semantic search queries.
-///
-/// All fields optional - None means "no filter" (search everything).
+/// Where to search. A field that is None leaves nothing out.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SearchScope {
     /// Filter by source types (e.g., only Code, or Code + Docs).
     /// None or empty = search all sources.
     pub sources: Option<Vec<SearchSource>>,
 
-    /// Optional workspace identifier (future: multi-workspace support).
+    /// Optional workspace identifier.
     /// None = search all workspaces.
     pub workspace: Option<String>,
 
@@ -179,19 +178,17 @@ pub struct SearchScope {
     pub path_prefix: Option<String>,
 
     /// Optional minimum time filter (UTC epoch milliseconds).
-    /// Only applies to Logs/History sources. Code/Docs are unaffected.
+    /// Only applies to logs, history and chats. Code/Docs are unaffected.
     /// None = no time filtering.
     pub min_time_utc_ms: Option<i64>,
 
     /// Optional maximum time filter (UTC epoch milliseconds).
-    /// Reserved for future use (unused in M5).
+    /// STUB: nothing reads this yet.
     /// None = no time filtering.
     pub max_time_utc_ms: Option<i64>,
 }
 
-/// Options for semantic search behavior.
-///
-/// Controls ranking and filtering of search results.
+/// How many results to return, and how good they have to be.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchOptions {
     /// Maximum number of results to return (default: 10).
@@ -203,6 +200,7 @@ pub struct SearchOptions {
 }
 
 impl Default for SearchOptions {
+    /// Returns the usual options: at most 10 results, however weak they are.
     fn default() -> Self {
         Self {
             top_k: 10,
@@ -211,17 +209,15 @@ impl Default for SearchOptions {
     }
 }
 
-/// A single search result.
-///
-/// Represents a matched code snippet, doc section, log entry, or history item.
+/// One place that fits a search: a piece of a file, a log, the history or a
+/// chat.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchResult {
-    /// Source type (Code, Docs, Logs, History).
-    /// RECOMMENDED: prevents future API breakage when adding new sources.
+    /// Where it comes from.
     pub source: SearchSource,
 
     /// File path relative to repository root (for Code/Docs).
-    /// For Logs/History, this may be a synthetic identifier.
+    /// For the other sources, this may be a synthetic identifier.
     pub path: String,
 
     /// Optional workspace identifier (e.g., "talkos-core").
@@ -241,7 +237,12 @@ pub struct SearchResult {
     pub snippet: String,
 }
 
-/// Messages sent **to** TalkOS Core from the Shell.
+// ============================================================================
+// Public API: Shell and Core
+// ============================================================================
+
+/// What the shell asks of the core. Each variant is one kind of request, and
+/// most carry the number of the request and of the conversation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ShellToCoreMessage {
     /// A raw user input event from the shell.
@@ -253,7 +254,7 @@ pub enum ShellToCoreMessage {
         /// Optional metadata (speech vs typed, device, locale, timestamps).
         meta: Option<IpcMeta>,
 
-        /// Free-form extra data for future upgrades.
+        /// Free-form extra data, passed on to the router.
         extra: serde_json::Value,
     },
 
@@ -277,7 +278,8 @@ pub enum ShellToCoreMessage {
         meta: Option<IpcMeta>,
     },
 
-    /// Shell requests a reset of short-term context.
+    /// Shell requests a reset. Today this forgets all keys of the memory,
+    /// whatever conversation is named.
     ResetSession {
         conversation_id: ConversationId,
         meta: Option<IpcMeta>,
@@ -291,6 +293,7 @@ pub enum ShellToCoreMessage {
     },
 
     /// Shell is signaling that the user/session is done.
+    /// STUB: the core answers with an error.
     Shutdown {
         conversation_id: ConversationId,
         meta: Option<IpcMeta>,
@@ -310,16 +313,18 @@ pub enum ShellToCoreMessage {
     SemanticIndexRequest {
         request_id: RequestId,
         conversation_id: ConversationId,
-        /// Optional target for targeted indexing (ST-0802).
-        /// None = index all (current behavior).
-        /// Some("logs") = index logs only.
-        /// Some("history") = index history only (ST-0803).
+        /// What to index: "logs", "history", or "chat" for past
+        /// conversations. None means everything.
         target: Option<String>,
         meta: Option<IpcMeta>,
     },
 }
 
-/// Messages sent **from** TalkOS Core back to the Shell.
+/// What the core answers.
+///
+/// The core sends RouteResult, LogEvent, MemoryResponse, Error,
+/// SemanticSearchResults and SemanticIndexResults. The other variants are a
+/// STUB: they have a form, and no code sends them yet.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum CoreToShellMessage {
     /// Core has finished routing and returns its decision.
@@ -384,10 +389,11 @@ pub enum CoreToShellMessage {
         request_id: RequestId,
         conversation_id: ConversationId,
 
-        /// Either a value or an explanation of why it is missing.
+        /// The value of the key. None when there is none, when it could not be
+        /// read, and for requests that ask for no value.
         value: Option<String>,
 
-        /// For RecentEvents requests, Core can serialize events here.
+        /// The events as JSON, for a RecentEvents request.
         events_json: Option<serde_json::Value>,
 
         meta: Option<IpcMeta>,
@@ -439,7 +445,14 @@ pub enum IndexStatus {
     Err(String),
 }
 
-/// Messages Core sends to the Python skills runtime.
+// ============================================================================
+// Integration Points: Skills in Python
+// ============================================================================
+
+/// What the core asks of the skills in Python.
+///
+/// STUB: no code sends these yet. The skills in core/skills are called
+/// directly.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum CoreToSkillsMessage {
     /// Ask the skills runtime to run a skill with structured args.
@@ -451,7 +464,7 @@ pub enum CoreToSkillsMessage {
         meta: Option<IpcMeta>,
     },
 
-    /// Optional future: ping skills runtime to confirm liveness.
+    /// Ask if the skills are still running.
     Ping {
         request_id: RequestId,
         conversation_id: ConversationId,
@@ -459,7 +472,9 @@ pub enum CoreToSkillsMessage {
     },
 }
 
-/// Messages the Python skills runtime sends back to Core.
+/// What the skills in Python answer.
+///
+/// STUB: no code sends these yet, and the bus refuses them.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum SkillsToCoreMessage {
     /// Skill finished successfully with a JSON-like result.
@@ -480,7 +495,7 @@ pub enum SkillsToCoreMessage {
         meta: Option<IpcMeta>,
     },
 
-    /// Optional future: response to Ping.
+    /// The answer to Ping.
     Pong {
         request_id: RequestId,
         conversation_id: ConversationId,
@@ -488,10 +503,12 @@ pub enum SkillsToCoreMessage {
     },
 }
 
-/// A top-level wrapper for all IPC traffic.
-///
-/// This gives the IPC bus one type to read/write, while still
-/// preserving strong sub-enums for each direction.
+// ============================================================================
+// Public API: The Envelope
+// ============================================================================
+
+/// Any message, whatever its direction. The bus takes and returns only this
+/// type, and sees from the variant who speaks to whom.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum IpcMessage {
     ShellToCore(ShellToCoreMessage),
@@ -499,3 +516,5 @@ pub enum IpcMessage {
     CoreToSkills(CoreToSkillsMessage),
     SkillsToCore(SkillsToCoreMessage),
 }
+
+// END OF FILE

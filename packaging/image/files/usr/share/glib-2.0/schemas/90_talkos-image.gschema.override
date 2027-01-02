@@ -1,0 +1,37 @@
+# ============================================================================
+# File: packaging/image/files/usr/share/glib-2.0/schemas/90_talkos-image.gschema.override
+# Module: Bare Screen on the Stick (GSettings override)
+# ----------------------------------------------------------------------------
+# PURPOSE
+# --------
+# Nothing around the windows from the first login, for every account on the
+# stick image.
+#
+#   - The high number in the file name makes GLib read it after Ubuntu's own
+#     override files, so these defaults win.
+#   - The shell settings are there twice because Ubuntu's session has its own
+#     defaults in the ":ubuntu" group, which come before the general ones.
+#   - "ding" is the extension that puts icons on Ubuntu's desktop. It is off.
+#   - Only the stick image has this file. The normal package does not.
+# ============================================================================
+
+[org.gnome.shell]
+enabled-extensions=['ubuntu-dock@ubuntu.com', 'desktop@talkos']
+disabled-extensions=['ding@rastersoft.com']
+start-in-overview=false
+
+[org.gnome.shell:ubuntu]
+enabled-extensions=['ubuntu-dock@ubuntu.com', 'desktop@talkos']
+disabled-extensions=['ding@rastersoft.com']
+start-in-overview=false
+
+[org.gnome.shell.extensions.dash-to-dock]
+manualhide=true
+
+[org.talkos.desktop]
+hide-top-bar=true
+show-clock=true
+skip-overview=true
+icons-hidden=true
+
+# END OF FILE

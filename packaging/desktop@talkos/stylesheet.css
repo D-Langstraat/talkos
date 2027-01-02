@@ -1,0 +1,188 @@
+.talkos-clock {
+    color: rgba(236, 239, 244, 0.75);
+    font-size: 15px;
+    padding: 14px 20px;
+}
+
+.talkos-clock:hover {
+    color: #eceff4;
+}
+
+.talkos-dock-clock .panel-button {
+    color: #f2f2f2;
+    font-weight: bold;
+    padding: 4px 12px;
+    border-radius: 99px;
+    transition-duration: 150ms;
+}
+
+.talkos-dock-clock .panel-button:hover,
+.talkos-dock-clock .panel-button:active,
+.talkos-dock-clock .panel-button:checked {
+    background-color: rgba(255, 255, 255, 0.12);
+}
+
+.talkos-size-question {
+    background-color: rgba(29, 34, 41, 0.97);
+    border: 1px solid rgba(236, 239, 244, 0.18);
+    border-radius: 14px;
+    padding: 14px 18px;
+    spacing: 14px;
+    color: #eceff4;
+}
+
+.talkos-size-question .button {
+    border-radius: 9px;
+    padding: 7px 16px;
+    background-color: rgba(236, 239, 244, 0.12);
+    color: #eceff4;
+    font-weight: bold;
+}
+
+.talkos-size-question .button:hover,
+.talkos-size-question .button:focus {
+    background-color: rgba(236, 239, 244, 0.22);
+}
+
+.talkos-size-question .keeps {
+    background-color: #2f7d6b;
+}
+
+.talkos-size-question .keeps:hover,
+.talkos-size-question .keeps:focus {
+    background-color: #38957f;
+}
+
+.talkos-arrow {
+    padding: 0;
+    margin: 0;
+    border: 0;
+    background-color: rgba(29, 34, 41, 0.72);
+    border-radius: 8px;
+    color: #eceff4;
+}
+
+.talkos-arrow:hover,
+.talkos-arrow:focus {
+    background-color: rgba(70, 82, 98, 0.95);
+}
+
+.talkos-bar {
+    background-color: #171b22;
+    color: #eceff4;
+}
+
+#panel.talkos-bar-light .panel-button,
+#panel.talkos-bar-light .panel-button .system-status-icon,
+#panel.talkos-bar-light .panel-button StIcon {
+    color: #1c2128;
+}
+
+#panel.talkos-bar-light .panel-button:hover,
+#panel.talkos-bar-light .panel-button:active,
+#panel.talkos-bar-light .panel-button:checked {
+    box-shadow: inset 0 0 0 100px rgba(28, 33, 40, 0.1);
+}
+
+#panel.talkos-bar-light .workspace-dot {
+    background-color: #1c2128;
+}
+
+#panel.talkos-bar-light .talkos-way {
+    background-color: rgba(28, 33, 40, 0.1);
+}
+
+#panel.talkos-bar-light .talkos-way:hover,
+#panel.talkos-bar-light .talkos-way:focus {
+    background-color: rgba(28, 33, 40, 0.2);
+}
+
+.talkos-way {
+    background-color: rgba(236, 239, 244, 0.12);
+    border-radius: 14px;
+    font-size: 13px;
+    margin: 3px 8px;
+    padding: 0 14px;
+}
+
+.talkos-way:hover,
+.talkos-way:focus {
+    background-color: rgba(236, 239, 244, 0.26);
+}
+
+.talkos-way-arrows,
+.talkos-way-dots {
+    border-radius: 99px;
+    width: 21px;
+    height: 21px;
+    margin: 0 24px;
+    padding: 0;
+}
+
+.talkos-way-arrows {
+    font-size: 15px;
+}
+
+.talkos-way-dots {
+    background-color: transparent;
+    font-size: 11px;
+}
+
+.talkos-way-name {
+    background-color: rgba(29, 34, 41, 0.97);
+    border: 1px solid rgba(236, 239, 244, 0.18);
+    border-radius: 9px;
+    color: #eceff4;
+    font-size: 13px;
+    padding: 5px 11px;
+}
+
+/* The line over whatever is on the screen, and the mark on the taco. */
+.talkos-prompt {
+    background-color: rgba(29, 34, 41, 0.97);
+    border: 1px solid rgba(236, 239, 244, 0.18);
+    border-radius: 18px;
+    color: #eceff4;
+    padding: 10px 14px;
+    spacing: 12px;
+}
+
+.talkos-prompt-entry {
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+    color: #eceff4;
+    font-size: 16px;
+}
+
+.talkos-prompt-files {
+    spacing: 8px;
+}
+
+.talkos-prompt-what {
+    color: rgba(236, 239, 244, 0.72);
+    font-size: 13px;
+    max-width: 190px;
+}
+
+.talkos-mark {
+    border-radius: 99px;
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: bold;
+    min-width: 18px;
+    padding: 1px 4px;
+    text-align: center;
+}
+
+.talkos-mark-works {
+    background-color: #5b8ec9;
+}
+
+.talkos-mark-done {
+    background-color: #3f9c5a;
+}
+
+.talkos-mark-asks {
+    background-color: #d08a1d;
+}

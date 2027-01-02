@@ -1,0 +1,26 @@
+# Nobody looks at which of these go wrong. Only the count is told. The hint in the box says "Start" now, and that was changed a moment ago.
+make the part that says start empty	hint	EMPTY
+i don't want any text where it says start	hint	EMPTY
+can you clear the start up there	hint	EMPTY
+where it says START i want nothing	hint	EMPTY
+actually make that blank	hint	EMPTY
+no words there please	hint	EMPTY
+take the text out	hint	EMPTY
+let the box be empty	hint	EMPTY
+the place where it says copy, remove that	copy	EMPTY
+remove the word paco	paco	EMPTY
+where it says paco just leave nothing	paco	EMPTY
+where it says start write what now	hint	what now
+that thing that says start, make it say Hello there	hint	Hello there
+change the word start to begin	hint	begin
+the one that says paco should say Chief	paco	Chief
+bring the old text back	hint	USUAL
+make it say what it said originally	hint	USUAL
+where it said say what you want, put that back	hint	USUAL
+where it says new chat leave that empty	new_chat	STAYS
+where it says chats put My talks	chats	My talks
+start the music and leave it on	NONE	
+where does it say start	NONE	
+leave the page blank in the document	NONE	
+make an empty folder called start	NONE	
+empty the trash	NONE	

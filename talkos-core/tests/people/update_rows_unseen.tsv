@@ -1,0 +1,32 @@
+snaps=away	refresh the snap apps automatically while I'm gone
+snaps=never	never touch my snaps
+snaps=never	leave the snap apps alone, I'll update them myself
+snaps=ask	check with me before updating any snap apps
+snaps=themselves	let the snaps handle their own updates again
+flatpaks=away	keep my flatpaks up to date when nobody's here
+flatpaks=ask	ask me before you update the flatpaks
+clean=away	clean up after updates when I'm away
+clean=never	don't clean up after updates
+clean=ask	ask me before you clean up after an update
+firmware=ask	tell me when there's new firmware
+firmware=never	never bother with firmware updates
+system=never	don't update ubuntu by yourself
+only system=away	update only talkos while I'm away
+all=away	do all the updates overnight
+all=never	no automatic updates at all please
+now:snaps	just update the snaps
+now:flatpaks	update my flatpak apps now
+now:firmware	install the firmware update
+what	what's waiting to be updated?
+what	which updates would you install?
+away:15	I'm away after 15 minutes
+away:30	count me as gone after half an hour
+away:60	wait an hour before you start any updates
+away:7	let away mean 7 minutes
+no	what is a snap
+no	remind me in 15 minutes to update the spreadsheet
+no	open the snap store
+no	remove the firefox snap
+no	take a snapshot
+no	clean up my desktop
+no	what firmware version do i have

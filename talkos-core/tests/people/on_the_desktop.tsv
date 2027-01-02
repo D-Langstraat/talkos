@@ -1,0 +1,11 @@
+# What was said, what it asks for (ICON an icon on the desktop, WINDOW the window of an app, ELSE anything else), the thing, and where.
+put a home folder on the right	ICON	home	right
+put a home folder on the desktop right side	ICON	home	right
+put a home icon on the desktop	ICON	home	
+add the trash to the bottom right corner	ICON	trash	bottom right
+move the home icon to the left	ICON	home	left
+place my downloads on the left side of the desktop	ICON	downloads	left
+put firefox on the right	WINDOW	firefox	right
+put the calculator window on the left	WINDOW	calculator	left
+put the dock on the right	ELSE		
+put notes.txt in my documents	ELSE		

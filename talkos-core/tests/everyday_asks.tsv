@@ -1,0 +1,75 @@
+# Things people really said to TalkOS, word for word, with the names changed.
+# ask <tab> what the answer has to hold, or "runs: " and what has to run. A
+# "model" in the third column needs a real model, so only packaging/asks.py tries it.
+terminal	runs: Terminal
+open terminal	runs: Terminal
+term	runs: Terminal
+ternamal	runs: Terminal
+open browser	runs: firefox
+home	runs: home
+this should open home	runs: home
+downloads	runs: Downloads
+show me my directory	runs: home
+open firefox in incognito mode	runs: --private-window
+when did i install this os?	set up on
+what version of talk os is this?	TalkOS
+who is the inventor of talk os	invented by
+how do you remember my chat input?	database
+how are chats stored	database
+how long do you keep my chats	Until you delete
+are my chats kept forever	Until you delete
+where do i get help	Ask me
+what file is taxes in?	inside Finance
+where is taxes	inside Finance
+which folder has the lease	Documents
+can i ask you to start a new chat	start|page|slate|kept|new|empty
+update screen lock to 2 hours	2 hours
+update screen lock to 2 hours, then undo that	Undone|back
+change the desktop background to all black	black now
+i want to change to cloud for voice	key
+what can you do	my skills
+what skills do you have	skills
+show our full chat	all of it
+what do the keys do?	Windows key
+what do you know about me?	remember
+what do you store?	all I keep
+build a folder for me at home called Money	Made it
+make a folder called Trips and then undo that	gone again
+whats taking up space	biggest
+is my internet working	connected
+make everything dark	dark
+undo that	back
+what's 15% of 80	12
+take me home	runs: home
+get me to my documents	runs: Documents
+volume	volume|speakers
+wallpaper	background
+private chat	write nothing down
+do you save this chat?	private
+end it	gone
+capital of georgia	Tbilisi	model
+what's the capital of georgia the state	Atlanta	model
+tell me a joke		model
+write a two line poem about rain		model
+what is a container in linux		model
+why is the sky blue	light	model
+how do i see which programs use the most memory	memory	model
+remove home shortcut form deskotp	home icon is off
+remove it again i regret everything	off
+ok put it back	back
+nah remove it lol	off
+open ubunta task bar at bottom	bottom
+notepad	Text Editor|notepad
+logout	log you out
+make icons in taskbar centered	middle
+move time to bottom right	bottom right
+change my default browser	only program here
+turn on remote desktop	page for it
+turn the clock off	The clock is gone
+turn teh clock off	gone from the bar
+turn the clock on	back
+open firefox to google	runs: www.google.com
+update apps	newest version of everything
+no	
+was the update succesful?	no update this month
+did it also clean old uneeded files?	needed

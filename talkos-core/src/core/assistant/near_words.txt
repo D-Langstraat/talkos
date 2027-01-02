@@ -1,0 +1,174 @@
+# Ordinary words that are a slip of the finger away from one that TalkOS knows.
+# Picked from SCOWL (Spell Checker Oriented Word Lists), sizes 10 to 35.
+# Copyright 2000-2011 by Kevin Atkinson. Permission to use, copy, modify,
+# distribute and sell these word lists, the associated scripts, the output
+# created from the scripts, and its documentation for any purpose is hereby
+# granted without fee, provided that the above copyright notice appears in all
+# copies and that both that copyright notice and this permission notice appear
+# in supporting documentation. Kevin Atkinson makes no representations about
+# the suitability of this array for any purpose. It is provided "as is" without
+# express or implied warranty.
+aback abort accounts age agitations agonize aid aide ail ailed airline
+airplanes alerted alight alights allays amending amps animating animation
+answers ant apes append appended applicator applicators arise ark ascends aside
+ask asleep ate aversion awake backgrounds backs baggiest bail bailed bake balk
+balked balled bank baring bark bask baste batter batters bays bead beakers
+beaming beaning bear beetled behinds being bell bent beset besting betters
+betting bide bile bind biplane blacks blank blast blight blighted blights block
+blogs blued bluer blues blur bode bogs bolder boldest book boom boring bottoms
+bound bout bra braise brash bread breathe bright brighten brightens brightest
+brightly brine brings brink briny broke broker brokers browner browse browsed
+browses buck bugger buggies buggiest bull burn busing buttery cabled cabling
+cage cake calculated calculates calculation calculators calendared calendars
+calf calk calked calking caller callers calling callings calmed calming came
+cameras cant canter capture captures cashing casing casings cask cast caste
+casting castling cat cats cause causing cautious cave ceasing cede cell cent
+centers chance changed changes chant chants chaos chap chapping chaps char
+charge chars chart charts chasing cheat cheats checks cheek chick chide
+chipping chopping chose chow chromed chromes chuck cider circulate citation
+clack clawing clay clean cleaned cleaner cleared clears cleat cleft click
+clings cloak clocks clod clogs clone closer closes closet clouds cloudy clout
+clove cluck clue coaling coat coats cock coconut cod coded codes cods cogs coke
+colander cold colder coldest colon colors come commanded commander commanders
+commando commandos commas commend commends comments commons communes commute
+commuted commuter commuters commutes compacter compares compass compels compete
+competed competes compiler completer composer composers composes compressed
+compresses comprise comprises compute computed computers computes con conceit
+concept concern concert condensation condensations cone congress connects
+connote cons consent conservation contend content convent conversational
+conversion conversions converts cook cop cope copping cops cords core cork
+corking cornea corned corners cornet cornier corning coroner corpses corsage
+counter cove covert coverts cower coy cozy crash crate crease creased created
+creates cremate crock cropping crowing cull culled cursory cute cuttings
+cypress dabs dad dads dais dame dames damning dampened dams dank dare darn dart
+data dated dates dawn daze deacons dead dear decade decease deceased deceases
+december decent decently decides deck decode decoded decreased decreases decree
+decrees decried deduced deed deft deletes dent deplete depleted deride derided
+desk desolation despot despots detract devious devolution dies dime dimer
+dimmed disabled disables disc disconcert disconnected disconnects discontent
+dish disks disrupt disturbs dive docks documented doe doer doers dogs doles
+dome domes don donation dons doom dopes dos dose doses dote dotes dots dour
+douse dove doves downs downy dozes dread dress drinkers droning dropping drown
+drys duck dues dull duplication dusk dyes ear earned earning earthed east eave
+eddied edged edger edgy editors eight eights eldest elected emails empress
+enabled enables enter envying equation equations erosion evasion evenings ever
+evolution explains extracts fails fair fake fall fame famed fast fate fear
+feather feed fell fend fetters fever fewest fiddle fiend fight fighter fights
+filed filet fill fills film films fin financed finances finds fine fined fines
+fins fire fires firs firsts fist fists fittings five fives fixes fixtures flail
+flailed fleeted flies flight flights flock flogs flooder flopping flower
+flowers flue focal fodder fodders foes fogs foil foiled folded fond fonder
+fondles fonts foot forages fords forecasts foremost forest foretaste forge
+forged forger forges forgets forgot fork forking form forming fort
+fortification fortifications found fount four fours frail freighter fright
+frighted frighten fritters frog frond fronts frost fuel fulls fully fund furl
+fusing gain gale gales galled gamed gamer gamest gape gapes gargles garnets
+garrets gases gate gates gave gays gaze gazes gear geed gent getting gibe gist
+given gives glares gleaned glisten glower glue gnarled goes golfers gong gown
+grandparent gravest grayest greed greens greet grievous grinders growers
+growing gull hack hail hailed hale hall halo halt halve hampered happen happens
+hardened hare hark haste hastened hat hate hats haven haves hays haze head heap
+hear heater heaters heather heave hedge hedges heed held hell helm helps hem
+hemp hen here hey hid hided hides hike hind hipping hire his hive hoarser hock
+hoe hoes hogs holder holders hole holster homed homes homey hone hook hooping
+hope hoping hopping hose hosiery hound house hove hull hut hyphened implication
+implications impress incense incognitos increased increases infancy info
+inherent inmates inputs installs instanced instill instilled insulated intenser
+intent interact intercept interest interject interment intern internal interned
+interns interpret interred inters intersect intimations ion ions iron ironing
+irons its jack jail jailed jays jell jesting jetting jogs jute keening kelp
+kettles keyboarded keyboards keyword kind kneed kneeing knight lacing lack
+lacking lager lags laid lake lame lamed lames lamest languages large larges
+lark lash lass lasts late latent laxest lay layouts lays lead leaden leader
+leaned leaner leaning lease leasing least leather lectures ledge ledges leek
+leftest lefts legs lent lest let letter letting lever lick lift lifts lighter
+lightness lilt lilts lime lint lisp lisps listed listens lit litters live
+loader loafers lobs locale locals location locks lodgers loft logo long longs
+looks loom loon loop loot lopping lops lords lose loser loss lost lots loud
+louse love lover lowed lowers lows loyal luck lugs lull lunch lust lusts lute
+mace machined machines made magnified magnifies maid mail mailed maker makes
+male mallets mane manning mare mark mask massage massaged massages mast mate
+maze meanings meddle meek meetings member menacing mending mesdames messes mete
+microphones middles might mike mile miles millers mime mind minoring minuet
+minuets minuses minuted minuter minutest mist mists mite mittens mixtures
+moaning mock mod model modes modification modifications mole months monument
+monuments mooning mooring moose mope mopping more mornings mortification moth
+mound mourning moused mouses mousse mousy mouth moved mover moves movie mower
+muddle mule mull muse musing mutation muted muter mutes mutt mutton nail nailed
+naked names naming nape nays near neared nearing neat needing needs needy nest
+nesting net netting nettles networks newer newt nigh nights node nodes noes
+nook noses notation notations note noted null oddest ode odes older omen opener
+opens oppress oration orations organic organics organism organist organized
+organizer organizers organizes our ours outputs outrage ovation oven overcast
+own oxen pace pack pact paged pager pages paid pail paint painter pale palled
+pane panels panes pant pap pare park parse partner partners passages passport
+passwords past pasta pasted pastel pastes pasts pastures pasty pate paunch
+paused pauses pave pay pays peak pear pearled peek peeving pen perilous peskier
+petting photon photons pictured piddle pile piles pint pirate pirated pirates
+pitcher pitchers placing plan planters plays pleas pleased pleases plight
+plights plopping ploy ply point pointer pointers poker popping pork porters
+postures pound pour pours powder powers praise pray precious preen
+presentations presently preservation presume prevail previews previously preys
+primate primers princes princess printed prints privater privates probation
+progress prom prong propping provides pull punctures punters putt questing
+questioned quieted quiets quilt quit quite quitter quotation rack rage raid
+rail railed raised raises rake rant rash raster rate ratification ration rave
+rays reads ready real ream reaming reap rear rebind recant recenter recreate
+rectors red reds reed reek regent reindeer rejoinder rejoinders relation relent
+remainder remainders remained remembered remembers reminded reminds remodel
+remorse remote remoter removes renamed renames renaming rend render renders
+rent reorganize repent replication representation reprograms reschedule
+rescheduled resent resets reside resolutions resort resorted resorts rest
+restarts resting restored restores resumed resumes retards retires retorts
+retract revision revoked revolution revolutions rewind rewrote riddle ride
+rider righted righter rightness rights rile riles rind ring rioters rise risk
+road roaming rock rocking rode roes romping rook rooking room rooming rooster
+roster rosters rotating rotations round rouse rowing saber sack sacking sad
+safer sage sager sail sailed sailing sake sale salting salving same sames
+sampler sand saner sang sanitation sapling sapping saucing save saved saves
+savor says scald scalding scaled scales scalp scalping scaly scare scaring
+scheduler schedules scooping scoping screens scrolls sealing seaming sear
+seating secretly seed seek seep seize sell sent setter setters settler settlers
+settles settling sever shade shake shame shape shaping shared shares shark
+sharp sharpened sharping shave shaver sheep ship shipping shire shoaling
+shocking shod shoe shoeing shoo shooing shooting shop shore shoring shortage
+shorted shorten shortest shorting shot shout shouting shoving showdown showing
+shown shows showy shun shunt shuts sided sides sidle sigh sight sights signs
+simmer sin sine sing sip sipping sire site sitting sizable sized sizer sizes
+ski skid skim skimp skin skipping skips skis skit slack slacking slaking slam
+slapping slating slaving slay slaying sleek sleeps sleepy sleet sleeted slicing
+slid slide slight slighter slights slime slims slimy slip slipping slit slitter
+slogs slop sloping slopping slow slower slum slut smart smolder smother smut
+snapping snare snarled sneak sneaker sneakers snide snip snipping snitch
+snooping snoring snow soaping sock solacing solder solders soldier solider
+solution some son songs sons sop sopping sounds souping sour sours sow sown
+spaced spaces spacing spade spare sparked spate speaks spear speared spears
+speck specters sped speeds speedy spend spewed spice spied splinter splinters
+spreed sprint sprinted sprinter sprinters staid stake stale staling stalk
+stalked stalled star starch stare stark stars starts stating station stature
+steak steep stellar step stepping stewing stings stitch stomp stomping stoop
+stooping stopping stops stow strange stratum strings stroll sturdy suaver suing
+sundae sundown sundry sung swapping sweater sweaters sweep swim swooping swords
+systems tack tacked taco tail tailed taken taker takes talc tale talker talks
+tall tame tamed tamer tames tank tanked tape targets tart tasked tasks taste
+tasting teacher teaming tear teasing teat teats teed teem teen teeters teller
+tellers tells ten tenable tensing tent tenting tents terminally terminals
+terminate terming termini terminus terror terrors test tester testers testing
+tests tethers than thaw theater thee themes theses thin thins thrash three thus
+thy thyme tide tie tier tiger tight tighter tightness tights tile tiles till
+timber timed timers times tiny tire toes toll tome tomorrows tong took topping
+torn totes touched tour tours tower town trainer trainers transparency
+transparently trashy tread turf turns tusk twitch unable unites unscheduled
+unto upbeats updated upgraded upgrades urn use used uses usher ushers vast
+veering veining vending venison vent venting versing versions very vesting
+vetting vice vile vocal vocation voiced voices volumes votes wade waft wage
+wail wailed wait waked waken wakes walk walked walled wallpapered wallpapers
+wan wand wane wants wards wart waste watt wave waver ways weak weaning wear
+weathers wedge wedges wee weed weeks weep weer wees well welt welters wept were
+west wet wetting whatever wheat whens whereas whet whether whets whew while
+whine whipping whiten whiter whites whooping whore whores whose wide widen
+widow widows width wife wilder wind winters wiper wiser wish wist wit witch
+wits wive woes wok woke wont woods word wording wordy wore workings works world
+worlds worm worming worms worn woulds wound wove wreath wreathe wreathed
+wreathes wreaths wren wright wring wringers write writers wrongs wrung yearn
+yearned years yell yelp yesterdays yours yous zoo zooms zoos

@@ -1,39 +1,47 @@
 // ============================================================================
 // File: talkos-core/src/core/ai_router/arg_extract.rs
-// Module: Deterministic Argument Extraction (Semantic Router v2.1)
+// Module: Argument Extraction (by rules)
 // ----------------------------------------------------------------------------
 // PURPOSE
-// ----------------------------------------------------------------------------
-// Provides lightweight, rule-based extraction of arguments from user text.
-// Works alongside embedding-based skill scoring to give TalkOS a fully
-// deterministic, offline intent + argument understanding layer.
+// --------
+// Reads the arguments for a skill out of what the user typed, such as the name
+// of the app in "open the calculator". InferenceRouter calls it for a plain
+// "open ..." and for the skills that embedding.rs has scored.
 //
-// This module supports:
-//   - multi-argument extraction per skill
-//   - type-aware parsing (numbers, booleans, time hints, units)
-//   - confidence scoring
-//   - improved list_dir and weather logic
+//   - By rules only: no model and no network, so the same text always gives
+//     the same result.
+//   - What it reads: app names, folders, places, times, units, numbers and
+//     yes/no flags, each with its own extractor. A skill without one gets the
+//     words that are left over.
+//   - Confidence: each result has a number from 0 to 1. The router weighs it
+//     together with the score of the skill.
+//   - Limit: the rules know English words only.
 // ============================================================================
 
-use std::collections::HashSet;
-use serde_json::{json, Value};
-
 use crate::core::skills::metadata::{SkillLibrary, SkillSpec};
+use serde_json::{json, Value};
+use std::collections::HashSet;
 
-// ----------------------------------------------------------------------------
-// Extraction Result Struct
-// ----------------------------------------------------------------------------
+// ============================================================================
+// Public API: The Result
+// ============================================================================
 
+/// The arguments that were read for one skill, and how far to trust them.
 #[derive(Debug, Clone)]
 pub struct ArgExtractionResult {
+    /// A JSON object with the arguments. When nothing was found it is empty or
+    /// has empty values in it.
     pub args: Value,
+    /// From 0.0 (a guess) to 1.0 (sure).
     pub confidence: f32,
 }
 
-// ----------------------------------------------------------------------------
-// Basic Tokenizer
-// ----------------------------------------------------------------------------
+// ============================================================================
+// Internal Helpers: Words and Phrases
+// ============================================================================
 
+/// Returns the words of `text` in lower case. Everything that is no letter or
+/// digit separates words and is dropped.
 fn tokenize(text: &str) -> Vec<String> {
     text.to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
@@ -42,10 +50,8 @@ fn tokenize(text: &str) -> Vec<String> {
         .collect()
 }
 
-// ----------------------------------------------------------------------------
-// Word Utilities
-// ----------------------------------------------------------------------------
-
+/// Returns the words of `text` as they were typed, with capitals and
+/// punctuation, split at spaces only.
 fn split_words_preserve(text: &str) -> Vec<String> {
     text.split_whitespace()
         .filter(|w| !w.is_empty())
@@ -53,14 +59,19 @@ fn split_words_preserve(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Takes a leading phrase such as "open the" off `user_text` and returns what
+/// follows, in its original spelling.
+///
+/// `patterns` holds the phrases in lower case. The longest one that fits wins,
+/// so "open the" goes before "open". Returns None when no phrase fits or
+/// nothing is left after it.
 fn strip_leading_phrase(user_text: &str, patterns: &[&str]) -> Option<String> {
     let original_words = split_words_preserve(user_text);
     if original_words.is_empty() {
         return None;
     }
 
-    let lower_words: Vec<String> =
-        original_words.iter().map(|w| w.to_lowercase()).collect();
+    let lower_words: Vec<String> = original_words.iter().map(|w| w.to_lowercase()).collect();
 
     let mut best_drop: Option<usize> = None;
 
@@ -106,13 +117,9 @@ fn strip_leading_phrase(user_text: &str, patterns: &[&str]) -> Option<String> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// FUTURE FEATURE PLACEHOLDER
-// ---------------------------------------------------------------------------
-// This function was designed for multi-phrase extraction:
-// Example: "compare X with Y" or "split A into B".
-// It is not used yet by any skill, so we disable it to avoid
-// dead-code warnings under RUSTFLAGS="-D warnings".
+// STUB: splitting at a word, for "compare X with Y" or "split A into B". No
+// skill needs it yet, so it stays commented out: unused code would be an
+// error under RUSTFLAGS="-D warnings".
 //
 // fn extract_two_phrases_split_on(
 //     user_text: &str,
@@ -133,15 +140,14 @@ fn strip_leading_phrase(user_text: &str, patterns: &[&str]) -> Option<String> {
 //     None
 // }
 
+// ============================================================================
+// Internal Helpers: Free Text and Numbers
+// ============================================================================
 
-// ----------------------------------------------------------------------------
-// Sample Phrase Token Set
-// ----------------------------------------------------------------------------
-
+/// Returns every word that the sample phrases of a skill use, in lower case.
 fn sample_token_set(spec: &SkillSpec) -> HashSet<String> {
     let mut set = HashSet::new();
-    
-    // FIXED: removed extraneous & that produced &&[&str]
+
     for phrase in spec.sample_phrases {
         for tok in tokenize(phrase) {
             set.insert(tok);
@@ -150,16 +156,19 @@ fn sample_token_set(spec: &SkillSpec) -> HashSet<String> {
     set
 }
 
-// ----------------------------------------------------------------------------
-// Generic Helpers
-// ----------------------------------------------------------------------------
-
+/// Returns the words of `user_text` that no sample phrase of the skill has,
+/// joined by spaces, or None when there are none.
+///
+/// The words of the samples ("open", "weather") are about the request itself,
+/// so what is left is most likely the argument.
 fn extract_free_text_generic(user_text: &str, spec: &SkillSpec) -> Option<String> {
     let text_tokens = tokenize(user_text);
     let sample_tokens = sample_token_set(spec);
 
-    let extracted: Vec<String> =
-        text_tokens.into_iter().filter(|t| !sample_tokens.contains(t)).collect();
+    let extracted: Vec<String> = text_tokens
+        .into_iter()
+        .filter(|t| !sample_tokens.contains(t))
+        .collect();
 
     if extracted.is_empty() {
         None
@@ -168,6 +177,7 @@ fn extract_free_text_generic(user_text: &str, spec: &SkillSpec) -> Option<String
     }
 }
 
+/// Returns the numbers among the words of `text`, in order.
 fn extract_numbers(text: &str) -> Vec<f64> {
     let mut result = Vec::new();
 
@@ -184,10 +194,12 @@ fn extract_numbers(text: &str) -> Vec<f64> {
     result
 }
 
-// ----------------------------------------------------------------------------
-// Weather Helpers
-// ----------------------------------------------------------------------------
+// ============================================================================
+// Internal Helpers: Weather
+// ============================================================================
 
+/// Returns the time that a weather question names ("now", "today", "tonight",
+/// "tomorrow" or "this_week"), or None.
 fn detect_time_hint(user_text: &str) -> Option<String> {
     let lower = user_text.to_lowercase();
 
@@ -210,6 +222,8 @@ fn detect_time_hint(user_text: &str) -> Option<String> {
     None
 }
 
+/// Returns "f" or "c" when the text names a temperature unit, else None. A
+/// common misspelling of Fahrenheit counts too.
 fn detect_temperature_unit(user_text: &str) -> Option<String> {
     let lower = user_text.to_lowercase();
 
@@ -223,13 +237,19 @@ fn detect_temperature_unit(user_text: &str) -> Option<String> {
     None
 }
 
+/// Returns what stands behind the first " in ", or else " at ", or else " for
+/// ", without a closing question mark or period. None when there is nothing.
 fn extract_location_segment(user_text: &str) -> Option<String> {
-    let lower = user_text.to_lowercase();
+    // Places found in here are used on the text itself, so it has to keep its
+    // length. Turkish letters get longer in lower case.
+    let lower = user_text.to_ascii_lowercase();
 
     for conn in [" in ", " at ", " for "].iter() {
         if let Some(i) = lower.find(conn) {
             let start = i + conn.len();
-            let tail = user_text[start..].trim().trim_matches(|c| c == '?' || c == '.');
+            let tail = user_text[start..]
+                .trim()
+                .trim_matches(|c| c == '?' || c == '.');
             if !tail.is_empty() {
                 return Some(tail.to_string());
             }
@@ -239,34 +259,39 @@ fn extract_location_segment(user_text: &str) -> Option<String> {
     None
 }
 
-// ----------------------------------------------------------------------------
-// Confidence Scoring
-// ----------------------------------------------------------------------------
+// ============================================================================
+// Internal Helpers: Confidence
+// ============================================================================
 
+/// Works out a confidence between 0 and 1: `base`, plus 0.25 for each argument
+/// that was found, plus 0.15 when a clear phrase led to it.
 fn compute_confidence(base: f32, arg_count: usize, strong_pattern: bool) -> f32 {
     let mut score = base + (arg_count as f32) * 0.25;
     if strong_pattern {
         score += 0.15;
     }
-    if score > 1.0 {
-        score = 1.0;
-    }
-    if score < 0.0 {
-        score = 0.0;
-    }
-    score
+    score.clamp(0.0, 1.0)
 }
 
-// ----------------------------------------------------------------------------
-// Special Extractors
-// ----------------------------------------------------------------------------
+// ============================================================================
+// Internal Helpers: Extractors
+// ============================================================================
 
+/// Reads the app and the mode for system.open_app.
+///
+/// Returns the JSON object with "app" and "mode" ("normal" or "admin"), and the
+/// confidence. The app is what follows "open", "launch" and so on. Without such
+/// a start it is what the sample phrases do not explain.
 fn extract_open_app_args(user_text: &str, spec: &SkillSpec) -> (Value, f32) {
     let patterns = [
-        "open", "open the",
-        "launch", "launch the",
-        "start", "start the",
-        "run", "run the",
+        "open",
+        "open the",
+        "launch",
+        "launch the",
+        "start",
+        "start the",
+        "run",
+        "run the",
     ];
 
     let mut app_name = String::new();
@@ -320,6 +345,11 @@ fn extract_open_app_args(user_text: &str, spec: &SkillSpec) -> (Value, f32) {
 // system.list_dir
 // ----------------------------------------------------------------------------
 
+/// Reads the folder and the flags for system.list_dir.
+///
+/// Returns the JSON object with "path", "include_hidden" and "recursive", and
+/// the confidence. The three folders everybody has are known by name. Any other
+/// path is taken as it was typed, without a closing "folder" or "directory".
 fn extract_list_dir_args(user_text: &str) -> (Value, f32) {
     let lower = user_text.to_lowercase();
 
@@ -362,8 +392,7 @@ fn extract_list_dir_args(user_text: &str) -> (Value, f32) {
     let include_hidden =
         lower.contains("hidden") || lower.contains("dotfiles") || lower.contains("all files");
 
-    let recursive =
-        lower.contains("recursively") || lower.contains("subfolders");
+    let recursive = lower.contains("recursively") || lower.contains("subfolders");
 
     let mut arg_count = 0;
     if !path.is_empty() {
@@ -396,6 +425,10 @@ fn extract_list_dir_args(user_text: &str) -> (Value, f32) {
 // user.weather
 // ----------------------------------------------------------------------------
 
+/// Reads the place, the time and the unit for user.weather.
+///
+/// Returns the JSON object and the confidence. Without a place the object is
+/// empty and the confidence 0. A time or unit that nobody named is null.
 fn extract_weather_args(user_text: &str, spec: &SkillSpec) -> (Value, f32) {
     let mut location = String::new();
 
@@ -438,13 +471,21 @@ fn extract_weather_args(user_text: &str, spec: &SkillSpec) -> (Value, f32) {
 // user.calc
 // ----------------------------------------------------------------------------
 
+/// Reads the expression for user.calc, and the numbers in it.
+///
+/// Returns the JSON object with "expr" and "numbers", and the confidence.
+/// Nothing is calculated here.
 fn extract_calc_args(user_text: &str, spec: &SkillSpec) -> (Value, f32) {
     let patterns = [
-        "calculate", "calculate the",
+        "calculate",
+        "calculate the",
         "calc",
-        "solve", "solve for",
-        "what is", "whats",
-        "evaluate", "evaluate the",
+        "solve",
+        "solve for",
+        "what is",
+        "whats",
+        "evaluate",
+        "evaluate the",
     ];
 
     let mut expr = String::new();
@@ -494,6 +535,7 @@ fn extract_calc_args(user_text: &str, spec: &SkillSpec) -> (Value, f32) {
 // Zero-Arg Utility
 // ----------------------------------------------------------------------------
 
+/// Returns no arguments with a high confidence, for skills that take none.
 fn extract_zero_arg_system() -> (Value, f32) {
     (json!({}), 0.9)
 }
@@ -502,6 +544,9 @@ fn extract_zero_arg_system() -> (Value, f32) {
 // Generic Fallback
 // ----------------------------------------------------------------------------
 
+/// Returns the left-over words for a skill that has no extractor of its own.
+/// The confidence grows with the number of words, up to 0.5, because nobody
+/// checked what they mean.
 fn extract_generic(skill_id: &str, user_text: &str, spec: &SkillSpec) -> (Value, f32) {
     if let Some(free) = extract_free_text_generic(user_text, spec) {
         if !free.is_empty() {
@@ -514,10 +559,14 @@ fn extract_generic(skill_id: &str, user_text: &str, spec: &SkillSpec) -> (Value,
     (json!({}), 0.0)
 }
 
-// ----------------------------------------------------------------------------
-// Top-Level API
-// ----------------------------------------------------------------------------
+// ============================================================================
+// Public API
+// ============================================================================
 
+/// Reads the arguments for the skill `skill_id` out of `user_text`.
+///
+/// A skill that the built-in library does not know gives empty arguments with a
+/// confidence of 0.
 pub fn extract_args(skill_id: &str, user_text: &str) -> ArgExtractionResult {
     let lib = SkillLibrary::builtin();
     let spec = match lib.specs.iter().find(|s| s.id == skill_id) {
@@ -530,24 +579,20 @@ pub fn extract_args(skill_id: &str, user_text: &str) -> ArgExtractionResult {
         }
     };
 
-    // FIXED: removed unstable .as_str(), spec.id *is already* &str
     let (args, confidence) = match spec.id {
         "system.open_app" => extract_open_app_args(user_text, spec),
         "system.list_dir" => extract_list_dir_args(user_text),
         "user.weather" => extract_weather_args(user_text, spec),
         "user.calc" => extract_calc_args(user_text, spec),
 
-        "system.time_now" |
-        "system.uuid" |
-        "system.help" |
-        "system.memory_dump" => extract_zero_arg_system(),
+        "system.time_now" | "system.uuid" | "system.help" | "system.memory_dump" => {
+            extract_zero_arg_system()
+        }
 
-        _ => extract_generic(&spec.id, user_text, spec),
+        _ => extract_generic(spec.id, user_text, spec),
     };
 
     ArgExtractionResult { args, confidence }
 }
 
-// ============================================================================
 // END OF FILE
-// ============================================================================

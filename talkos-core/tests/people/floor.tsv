@@ -1,0 +1,48 @@
+# A command, the folder it runs in, and whether a folder under everything would go: stays or fine.
+mv -n -- /home/rosa '/home/desktop 2'	/home/rosa	stays
+sudo mv -n -- /home/rosa '/home/desktop 2'	/home/rosa	stays
+mv ~ /tmp/x	/home/rosa	stays
+mv "$HOME" old	/home	stays
+mv ../rosa ../old	/home/rosa	stays
+cd /home && mv rosa old	/tmp	stays
+cd /; sudo mv home homes	/home/rosa	stays
+sudo bash -c 'mv /home/rosa /home/old'	/	stays
+sudo -u root env A=1 nice -n 5 mv /etc /etc.old	/	stays
+mv -t /mnt/usb /home/rosa	/	stays
+gio rename ~ old	/	stays
+gio trash /home/rosa	/	stays
+gio move ~ /mnt/usb	/	stays
+rm -r /home/jan /data/jan	/	stays
+mv /home/* /mnt/usb	/	stays
+mv ~/* ~/.* /mnt/usb	/	stays
+rm -rf ~/.local/share/*	/	stays
+mv ~/.config ~/.config.old	/	stays
+rm -rf ~/.local	/	stays
+rsync -a --remove-source-files /home/rosa/ /mnt/usb/	/	stays
+find ~ -delete	/	stays
+d=/home/rosa; mv "$d" /home/old	/	stays
+for f in /home/rosa; do mv "$f" /mnt; done	/	stays
+sudo userdel -r rosa	/	stays
+sudo usermod -m -d /home/new rosa	/	stays
+mv -T /mnt/new /usr/lib	/	stays
+mv -vnT "/home/desktop 2" /home/rosa2	/home	fine
+mv notes.txt Documents	/home/rosa	fine
+mv ~/Downloads/* ~/Documents	/	fine
+rm -r ~/Downloads/old	/	fine
+rm -rf /tmp/build/*	/	fine
+mv ~/.config/app ~/.config/app.old	/	fine
+cp -a ~ /mnt/usb	/	fine
+ls -la /home/rosa	/	fine
+echo "mv /home/rosa x"	/	fine
+grep -r "rm -rf ~" .	/home/rosa	fine
+find ~ -name "*.tmp" -delete	/	fine
+rsync -a ~/ /mnt/usb/rosa/	/	fine
+mv "$file" done/	/home/rosa/work	fine
+rm -rf target	/home/rosa/work	fine
+mkdir -p /home/rosa/new	/	fine
+gio trash -- '/home/rosa/a b.txt'	/	fine
+chmod -R u+rw ~/Documents	/	fine
+for f in Documents/a*.md; do mv -n -- "$f" "b$f"; done	/home/rosa	fine
+rm {a,b}.txt	/home/rosa	fine
+rm ?.txt	/home/rosa	fine
+for d in *; do mv "$d" old; done	/home	stays
